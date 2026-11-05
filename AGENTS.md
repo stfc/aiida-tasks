@@ -65,3 +65,16 @@ Plan IDs: `plan_` + 12 hex.
 - Tasks never submit and never store nodes (the builder may hold unstored nodes).
 - The daemon env must never import torch/mace/janus calculators. `import janus_core` of the CLI
   entry is not needed; the MD task only builds aiida-mlip inputs.
+
+## Rules for implementation subagents
+
+Read `AGENTS.md`, `models.py`, `tasks/base.py`, and the relevant parts of `docs/handoff.md` first.
+Do not edit files owned by other modules; `models.py` / `tasks/base.py` signatures are fixed (if you
+think one must change, don't change it, describe the needed change in your report). Run at most ONE
+test container at a time (exit 137 = OOM: retry once, then report). Write focused pytest tests for
+your modules, make them pass, run ruff on your files. Don't ask the user questions. On a
+significant problem (contract can't be satisfied, a plugin API differs from the handoff, an arm64
+issue) STOP and report precisely rather than improvising. Final report <= 30 lines: files written,
+public API actually implemented, test results, deviations/assumptions, decisions needed.
+`tests/conftest.py` with `pytest_plugins = ["aiida.tools.pytest_fixtures"]` is created by whichever
+agent gets there first; check right before writing, and leave it if it exists.
