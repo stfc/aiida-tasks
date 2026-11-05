@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiida-tasks"
+version = "0.0.1"
+description = "Plan, approve and run AiiDA task chains (MLIP-MD to EXAFS) for LLM agents and other clients"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "aiida-core>=2.9,<3",
+    "aiida-feff>=0.1.0a1",
+    "aiida-mlip>=0.5",
+    "pydantic>=2.6",
+    "pyyaml>=6",
+    "click>=8",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "httpx>=0.27",
+    "mcp>=1.2",
+    "ase>=3.22",
+    "pymatgen>=2024.1,<2026",
+]
+
+[project.optional-dependencies]
+testing = ["pytest>=8", "pytest-asyncio"]
+
+[project.scripts]
+aiida-tasks = "aiida_tasks.adapters.cli:main"
+
+[project.entry-points."aiida_tasks.tasks"]
+"md.mlip.v1" = "aiida_tasks.tasks.md_mlip:MdMlipTask"
+"exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+aiida_tasks = ["presets/*.yaml", "approve_page.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
