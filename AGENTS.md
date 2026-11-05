@@ -78,3 +78,29 @@ issue) STOP and report precisely rather than improvising. Final report <= 30 lin
 public API actually implemented, test results, deviations/assumptions, decisions needed.
 `tests/conftest.py` with `pytest_plugins = ["aiida.tools.pytest_fixtures"]` is created by whichever
 agent gets there first; check right before writing, and leave it if it exists.
+
+## Transport design (deviation from handoff section 4, deliberate for the prototype)
+
+One service process holds the AiiDA profile (so plan writes stay serialised on one worker thread).
+- `adapters/http.py`: `create_app(core, tokens) -> FastAPI`. Bearer auth. Routes: `POST /search_tasks`,
+  `POST /propose_run`, `GET /plans/{id}` (= check), `GET /plans?states=&task_id=&since=&active=`,
+  `GET /results/{uuid}`, approver-only `POST /plans/{id}/approve|continue|stop`, `GET /health`,
+  `GET /approve/{plan_id}` (approval page, no auth to load; the person pastes the approver token
+  into the page, which calls the approver routes with it), `GET /openapi.json`. Errors: `ErrorResponse`.
+- `client.py`: `TasksClient(base_url, token)` mirroring the core method names
+  (`search_tasks, propose_run, check, list_chains, get_result, approve, continue_, stop`), returns the
+  same pydantic models, raises `TaskError` from `ErrorResponse`.
+- `adapters/mcp.py`: `build_mcp(backend) -> FastMCP` exposing ONLY search_tasks, propose_run, check,
+  list_chains, get_result (never approver ops). `backend` is the core or a `TasksClient` (duck-typed).
+  Mounted by `serve` at `/mcp` (streamable HTTP, agent token); `aiida-tasks mcp` runs it over stdio
+  proxying to the HTTP API with the agent token.
+- `adapters/cli.py` (click) talks to the service via `TasksClient`, except admin commands that
+  run in-process (`serve`, `token`, `init-config`, `compute`, `doctor`). `approve|continue|stop` read
+  the approver token from config. `service.py`: `build_service(settings) -> (core, app, reconciler)`.
+- `compute.py`: apply the compute presets (Computers and Codes) with AiiDA's API.
+
+Core API (`core.py`, class `AiidaTasks`), all returning models.py types: `search_tasks(query=None)`,
+`propose_run(plan: PlanSpec)`, `approve(plan_id)`, `check(plan_id)`, `advance(plan_id)`,
+`continue_(plan_id, override_flags=None)`, `stop(plan_id)`, `list_chains(states=None, task_id=None,
+since=None, active=False)`, `get_result(uuid)`, `reconcile()`; `block_task(task_id, reason)`.
+`TaskError` carries `.issues` and `.status`.

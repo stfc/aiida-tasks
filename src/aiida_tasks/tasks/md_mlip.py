@@ -10,6 +10,7 @@ import math
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
+import numpy as np
 from pydantic import Field
 
 from aiida_tasks.models import Envelope, Issue, Model, StructureSource
@@ -242,13 +243,16 @@ class MdMlipTask(Task):
         structure: ResolvedStructure | None = None,
     ) -> Prediction:
         n_frames = _n_frames(inputs.steps, _traj_every(inputs))
-        traj_shape: dict[str, Any] = {"n_frames": n_frames}
+        traj_shape: dict[str, Any] = {"n_frames": n_frames, "periodic": None}
         natoms = None
         stored_bytes = None
         if structure is not None:
             symbols = structure.atoms.get_chemical_symbols()
             natoms = len(symbols)
-            traj_shape.update(symbols=symbols, natoms=natoms)
+            periodic = bool(structure.atoms.pbc.any()) and bool(
+                np.any(structure.atoms.cell.array != 0)
+            )
+            traj_shape.update(symbols=symbols, natoms=natoms, periodic=periodic)
             # float64 xyz, stored twice: traj_file and traj_output.
             stored_bytes = natoms * n_frames * 3 * 8 * 2
         return Prediction(

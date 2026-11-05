@@ -9,6 +9,7 @@ import pytest
 from aiida.common.links import LinkType
 from aiida.engine import ProcessState
 from aiida.orm import CalcJobNode, Dict, Str, StructureData, TrajectoryData
+from ase import Atoms
 from ase.build import bulk
 from pydantic import ValidationError
 
@@ -164,8 +165,25 @@ def test_predict_shapes_and_bytes_use_structure_atoms():
 
 def test_predict_without_structure_has_no_atom_numbers():
     prediction = MdMlipTask().predict(_inputs(steps=100, traj_every=10), {}, None)
-    assert prediction.shapes["traj_output"] == {"n_frames": 11}
+    assert prediction.shapes["traj_output"] == {"n_frames": 11, "periodic": None}
     assert prediction.stored_bytes is None
+
+
+def test_predict_periodic_flag_needs_pbc_and_a_nonzero_cell():
+    task = MdMlipTask()
+    inputs = _inputs(steps=100, traj_every=10)
+
+    periodic = task.predict(inputs, {}, _structure()).shapes["traj_output"]["periodic"]
+    assert periodic is True
+
+    molecule = bulk("Si", "diamond", a=5.43)
+    molecule.pbc = False
+    cluster = ResolvedStructure(atoms=molecule, source={"cif": "x"})
+    assert task.predict(inputs, {}, cluster).shapes["traj_output"]["periodic"] is False
+
+    zero_cell = Atoms("Si2", positions=[[0, 0, 0], [1, 1, 1]], pbc=True)
+    no_cell = ResolvedStructure(atoms=zero_cell, source={"cif": "x"})
+    assert task.predict(inputs, {}, no_cell).shapes["traj_output"]["periodic"] is False
 
 
 def test_task_declares_its_contract():
