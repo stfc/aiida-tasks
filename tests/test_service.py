@@ -24,6 +24,7 @@ LOOPBACK = "http://127.0.0.1:8765"
 PRESETS = {
     "computers": {
         "localhost": {
+            "enabled": True,
             "hostname": "localhost",
             "transport": "core.local",
             "scheduler": "core.direct",
@@ -34,7 +35,7 @@ PRESETS = {
             "kind": "containerized",
             "computer": "localhost",
             "image_name": "janus-mace:0.9.9",
-            "engine_command": "docker run -i -v $PWD:/workdir:rw -w /workdir {image_name}",
+            "engine_command": "/usr/local/bin/janus-docker {image_name}",
             "filepath_executable": "janus",
         }
     },
@@ -71,6 +72,25 @@ def janus_code(aiida_profile_clean, tmp_path):
 
 def test_janus_version_inside_range_passes(aiida_profile_clean, janus_code, tmp_path):
     runner = FakeRunner(stdout="janus-core 0.9.9\n")
+    ok, message = check_janus_version(_settings(tmp_path), runner=runner)
+    assert ok, message
+    assert runner.calls == [["docker", "run", "--rm", "janus-mace:0.9.9", "janus", "--version"]]
+
+
+def test_janus_check_ignores_the_engine_command(aiida_profile_clean, tmp_path):
+    runner = FakeRunner(stdout="janus-core 0.9.9\n")
+    apply_presets(
+        {
+            "computers": PRESETS["computers"],
+            "codes": {
+                "janus@localhost": {
+                    **PRESETS["codes"]["janus@localhost"],
+                    "engine_command": "podman run --rm {image_name}",
+                }
+            },
+        },
+        work_dir_base=tmp_path / "other",
+    )
     ok, message = check_janus_version(_settings(tmp_path), runner=runner)
     assert ok, message
     assert runner.calls == [["docker", "run", "--rm", "janus-mace:0.9.9", "janus", "--version"]]

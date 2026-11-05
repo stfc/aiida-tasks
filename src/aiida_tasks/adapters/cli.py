@@ -435,13 +435,19 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
 
 def _aiida_checks(settings: Settings, add: Callable[[str, bool, str], None]) -> None:
     from aiida import orm
-    from aiida.engine.daemon.client import get_daemon_client
     from aiida.manage import get_manager
+
+    from aiida_tasks.core import daemon_probe_for
 
     if settings.daemon_check:
         try:
-            running = get_daemon_client().is_daemon_running
-            detail = "running" if running else "not running; start with verdi daemon start"
+            running = daemon_probe_for(settings)()
+            if running:
+                detail = "running"
+            elif settings.daemon_heartbeat_file is None:
+                detail = "not running; start with verdi daemon start"
+            else:
+                detail = f"no recent heartbeat in {settings.daemon_heartbeat_file}"
             add("daemon", running, detail)
         except Exception as exc:
             add("daemon", False, f"{type(exc).__name__}: {exc}")

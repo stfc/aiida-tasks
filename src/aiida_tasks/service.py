@@ -116,6 +116,7 @@ def allowed_hosts_from_env(environ: Mapping[str, str] | None = None) -> list[str
 def check_janus_version(settings: Settings, runner: Runner = subprocess.run) -> tuple[bool, str]:
     """Run `janus --version` in the janus image and compare it with aiida-mlip's requirement.
 
+    Calls the docker CLI directly, not the code's engine_command, which aiida-core shell-quotes.
     Returns (ok, message). Needs the AiiDA profile loaded on the calling thread.
     """
     from aiida import orm
@@ -134,9 +135,8 @@ def check_janus_version(settings: Settings, runner: Runner = subprocess.run) -> 
         required = _janus_requirement()
     except RuntimeError as exc:
         return False, str(exc)
-    engine = code.engine_command.split()[0]
     image = code.image_name
-    cmd = [engine, "run", "--rm", image, str(code.filepath_executable), "--version"]
+    cmd = ["docker", "run", "--rm", image, str(code.filepath_executable), "--version"]
     try:
         result = runner(cmd, capture_output=True, text=True, timeout=JANUS_CHECK_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:

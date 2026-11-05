@@ -7,16 +7,30 @@ PROFILE="${AIIDA_TASKS_PROFILE:-aiida-tasks}"
 CONFIG_DIR="${AIIDA_TASKS_CONFIG_DIR:-/config}"
 WORK_DIR="${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}"
 
+# verdi echoes its arguments and settings, so a password can reach the log. Its output is dropped; on failure
+# only a generic line is printed.
+run_quiet() {
+    label="$1"
+    shift
+    "$@" >/dev/null 2>&1 || {
+        status=$?
+        echo "init: $label failed (exit $status); its output is hidden because it can contain secrets" >&2
+        exit 1
+    }
+    echo "init: $label done"
+}
+
 mkdir -p "$WORK_DIR"
 
 if verdi profile show "$PROFILE" >/dev/null 2>&1; then
     echo "init: AiiDA profile '$PROFILE' exists, skipping setup"
 else
     echo "init: creating AiiDA profile '$PROFILE' (core.psql_dos, RabbitMQ broker)"
-    verdi profile setup core.psql_dos \
+    run_quiet "profile setup" verdi profile setup core.psql_dos \
         --non-interactive \
         --profile-name "$PROFILE" \
         --set-as-default \
+        --email "${AIIDA_USER_EMAIL:-aiida-tasks@localhost}" \
         --first-name "${AIIDA_USER_FIRST_NAME:-Service}" \
         --last-name "${AIIDA_USER_LAST_NAME:-Account}" \
         --institution "${AIIDA_USER_INSTITUTION:-aiida-tasks}" \
@@ -27,13 +41,18 @@ else
         --database-password "$POSTGRES_PASSWORD" \
         --database-name aiida \
         --repository-uri file:///var/lib/aiida-repo \
-        --broker core.rabbitmq \
-        --broker-protocol amqp \
-        --broker-host rabbitmq \
-        --broker-port 5672 \
-        --broker-username "$RABBITMQ_USER" \
-        --broker-password "$RABBITMQ_PASSWORD"
+        --broker none
 fi
+
+# aiida-core 2.9 sets the RabbitMQ settings here, not in profile setup. Idempotent; fails if the broker is unreachable.
+run_quiet "broker configuration" verdi -p "$PROFILE" profile configure-broker core.rabbitmq \
+    --non-interactive \
+    --broker-protocol amqp \
+    --broker-host rabbitmq \
+    --broker-port 5672 \
+    --broker-virtual-host "" \
+    --broker-username "$RABBITMQ_USER" \
+    --broker-password "$RABBITMQ_PASSWORD"
 
 # Idempotent: creates missing files only. Token files are created 0600 and never rotated here.
 aiida-tasks init-config --dir "$CONFIG_DIR"

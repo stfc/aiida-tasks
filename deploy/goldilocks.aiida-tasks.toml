@@ -1,0 +1,5 @@
+# Appended to goldilocks' config.toml by goldilocks-init when it has no [aiida_tasks] section. Enabling and the
+# URL come from the environment in docker-compose.goldilocks.yml; only the token file paths live here.
+[aiida_tasks]
+agent_token_file = "/home/goldilocks/.config/goldilocks/aiida-agent.token"
+approver_token_file = "/home/goldilocks/.config/goldilocks/aiida-approver.token"

@@ -4,28 +4,36 @@
 #   docker compose -f deploy/docker-compose.yml up -d
 #   docker compose -f deploy/docker-compose.yml --profile build build janus-image   # MD task, once
 #
+# Shared hosts: pass -p to pick the project name (keeps containers, networks and volumes apart from other
+# projects), and use deploy/docker-compose.goldilocks.yml to add the goldilocks chat UI (deploy/README.md).
+#
 # The daemon and the service share the host Docker engine (docker.sock), and the work folder is bind-mounted
 # at the same absolute path on the host and in the containers: the MACE step runs as a sibling container with
 # that folder as its working directory.
 
-name: aiida-tasks
+name: ${COMPOSE_PROJECT_NAME:-aiida_tasks_prototype}
 
 x-runtime-build: &runtime-build
   context: ..
   dockerfile: deploy/Dockerfile.service
+  args:
+    AIIDA_UID: ${AIIDA_UID:-1000}
+    AIIDA_GID: ${AIIDA_GID:-1000}
   additional_contexts:
     feff: ${FEFF_SRC:-../../stfc_aiida-feff}
     mlip: ${MLIP_SRC:-../../aiida-mlip}
 
-x-work-mount: &work-mount "${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}"
+x-work-mount: &work-mount "${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}"
 
 x-runtime-env: &runtime-env
   AIIDA_PATH: /aiida
   AIIDA_TASKS_CONFIG: /config/config.yaml
   AIIDA_TASKS_CONFIG_DIR: /config
   AIIDA_TASKS_PROFILE: ${AIIDA_TASKS_PROFILE:-aiida-tasks}
-  AIIDA_TASKS_WORK_DIR: ${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}
+  AIIDA_TASKS_WORK_DIR: ${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}
   AIIDA_TASKS_BASE_URL: ${AIIDA_TASKS_BASE_URL:-http://127.0.0.1:8765}
+  # The daemon touches this file while its worker runs; the service reads it (the daemon is in another container).
+  AIIDA_TASKS_DAEMON_HEARTBEAT: /config/daemon.heartbeat
   MP_API_KEY: ${MP_API_KEY:-}
 
 services:

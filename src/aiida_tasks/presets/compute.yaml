@@ -1,10 +1,12 @@
 # Compute presets, applied by `aiida-tasks compute apply` with AiiDA's API (handoff section 13).
-# Existing Computers and Codes are skipped, so re-running is safe.
+# Existing Computers and Codes are skipped, so re-running is safe. Only computers with `enabled: true`
+# are created, and codes on other computers are skipped too.
 # Code keys are "label@computer". Relative filepath_executable values are looked up on PATH
 # on the computer, so they are not checked when the code is stored.
 
 computers:
   localhost:
+    enabled: true
     hostname: localhost
     description: This machine, direct execution.
     transport: core.local
@@ -15,6 +17,7 @@ computers:
   # Created by `compute apply`, never configured here. Per user:
   #   aiida-tasks compute configure scarf --username <user> --ssh-alias <Host entry in ~/.ssh/config>
   scarf:
+    enabled: false              # set true once the SCARF account and image paths are confirmed
     hostname: scarf.rl.ac.uk
     description: SCARF (STFC) Slurm cluster over SSH.
     transport: core.ssh_async
@@ -27,7 +30,9 @@ codes:
     kind: containerized
     computer: localhost
     image_name: aiida-tasks-janus:latest   # janus-core must satisfy the range aiida-mlip requires
-    engine_command: docker run --rm --user $(id -u):$(id -g) -v $PWD:/workdir:rw -w /workdir {image_name}
+    # aiida-core shell-quotes every word of engine_command, so the wrapper (deploy/janus-docker.sh, in the
+    # daemon and service images) does the expansion: it runs docker with the job's folder as /workdir.
+    engine_command: /usr/local/bin/janus-docker {image_name}
     filepath_executable: janus
     default_calc_job_plugin: mlip.md
     prepend_text: ""
@@ -47,7 +52,8 @@ codes:
     prepend_text: ""
     description: Python for the post-processing steps.
 
-  # Inactive SCARF roles. Enable once the image and executable paths on SCARF are confirmed.
+  # Inactive SCARF roles. Enable with computers.scarf.enabled once the image and executable paths on SCARF
+  # are confirmed.
   # janus@scarf:
   #   kind: containerized
   #   computer: scarf

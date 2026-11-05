@@ -1,0 +1,57 @@
+# goldilocks chat UI on top of the aiida-tasks stack, in local mode (see deploy/README.md,
+# "Full prototype on a shared VM").
+#
+#   docker compose -p goldilocks_aiida -f deploy/docker-compose.yml -f deploy/docker-compose.goldilocks.yml \
+#     --env-file deploy/.env up -d
+#
+# GOLDILOCKS_SRC in deploy/.env is the goldilocks-agent checkout to build; its own Dockerfile is used.
+# goldilocks reaches the service at http://service:8765 on the compose network and holds the approver token,
+# which is why this must never run with GOLDILOCKS_AGENT_SHARED_DEPLOYMENT set.
+#
+# Tokens: goldilocks reads its token files only if they are mode 0600, and the aiida-tasks files are owned by the
+# aiida uid, not the goldilocks user. goldilocks-init (root, one-shot) copies them into goldilocks' home volume,
+# owned by the goldilocks user. The aiida_config volume stays read-only.
+
+services:
+  goldilocks-init:
+    build:
+      context: ${GOLDILOCKS_SRC:?set GOLDILOCKS_SRC in deploy/.env}
+    image: goldilocks-aiida-prototype:latest
+    user: "0:0"
+    entrypoint: ["sh", "/init/goldilocks-init.sh"]
+    restart: "no"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - goldilocks_home:/home/goldilocks
+      - aiida_config:/aiida-config:ro
+      - ./entrypoint-goldilocks-init.sh:/init/goldilocks-init.sh:ro
+      - ./goldilocks.aiida-tasks.toml:/init/aiida-tasks.toml:ro
+
+  goldilocks:
+    build:
+      context: ${GOLDILOCKS_SRC:?set GOLDILOCKS_SRC in deploy/.env}
+    image: goldilocks-aiida-prototype:latest
+    restart: unless-stopped
+    depends_on:
+      goldilocks-init:
+        condition: service_completed_successfully
+      service:
+        condition: service_healthy
+    environment:
+      # Local mode: the approver token is used. GOLDILOCKS_AGENT_SHARED_DEPLOYMENT stays unset on purpose.
+      GOLDILOCKS_AIIDA_TASKS_ENABLED: "1"
+      GOLDILOCKS_AIIDA_TASKS_URL: http://service:8765
+      # Cloud models (chosen in the UI) use the keys entered in the UI, stored in the goldilocks_home volume.
+      # Ollama is not part of this stack; GOLDILOCKS_AGENT_MODEL is deliberately unset.
+      GOLDILOCKS_CORE_PATH: /opt/goldilocks-core
+    ports:
+      - "127.0.0.1:${GOLDILOCKS_PORT:-8080}:8080"
+    volumes:
+      - goldilocks_home:/home/goldilocks
+      - goldilocks_core_venv:/opt/goldilocks-core/.venv
+
+volumes:
+  goldilocks_home:
+  goldilocks_core_venv:

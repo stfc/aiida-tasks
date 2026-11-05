@@ -27,23 +27,35 @@ def apply_presets(
 ) -> dict[str, list[str]]:
     """Create the Computers, then the Codes, described by a preset YAML file or dict.
 
+    Only computers with `enabled: true` are created; codes on other computers are skipped.
     `work_dir_base` becomes the work directory of computers whose preset sets `workdir: null`.
-    Returns the labels created and the labels that already existed, per kind.
+    A stored Code whose kind, engine command or image differs from the preset is superseded (see
+    `_supersede`). Returns the labels per outcome.
     """
     presets = _load_presets(path_or_dict)
+    computers = presets.get("computers", {})
+    disabled = {label for label, spec in computers.items() if not spec.get("enabled", False)}
     report: dict[str, list[str]] = {
         "computers_created": [],
         "computers_existing": [],
+        "computers_skipped": sorted(disabled),
         "codes_created": [],
         "codes_existing": [],
+        "codes_updated": [],
+        "codes_skipped": [],
     }
-    for label, spec in presets.get("computers", {}).items():
+    for label, spec in computers.items():
+        if label in disabled:
+            continue
         created = _ensure_computer(label, spec, work_dir_base)
         report["computers_created" if created else "computers_existing"].append(label)
     for key, spec in presets.get("codes", {}).items():
         label, computer_label = _split_code_key(key)
-        created = _ensure_code(label, computer_label, spec)
-        report["codes_created" if created else "codes_existing"].append(key)
+        if computer_label in disabled:
+            report["codes_skipped"].append(key)
+            continue
+        status = _ensure_code(label, computer_label, spec)
+        report[f"codes_{status}"].append(key)
     return report
 
 
@@ -164,12 +176,19 @@ def _ensure_computer(
     return True
 
 
-def _ensure_code(label: str, computer_label: str, spec: dict[str, Any]) -> bool:
+def _ensure_code(label: str, computer_label: str, spec: dict[str, Any]) -> str:
+    """Return "created", "existing" or "updated" (the stored Code was superseded by the preset)."""
+    kind = spec.get("kind", "installed")
+    if kind not in ("installed", "containerized"):
+        raise ValueError(f"code {label}@{computer_label}: unknown kind {kind!r}")
     try:
-        orm.load_code(f"{label}@{computer_label}")
-        return False
+        existing: orm.InstalledCode | None = orm.load_code(f"{label}@{computer_label}")  # type: ignore[assignment]
     except NotExistent:
-        pass
+        existing = None
+    if existing is not None:
+        if not _code_differs(existing, spec):
+            return "existing"
+        _supersede(existing)
     common: dict[str, Any] = {
         "label": label,
         "computer": orm.load_computer(computer_label),
@@ -177,18 +196,36 @@ def _ensure_code(label: str, computer_label: str, spec: dict[str, Any]) -> bool:
         "description": spec.get("description", ""),
         "prepend_text": spec.get("prepend_text", ""),
     }
-    if spec.get("kind", "installed") == "containerized":
+    if kind == "containerized":
         code: orm.InstalledCode = orm.ContainerizedCode(
             engine_command=spec["engine_command"], image_name=spec["image_name"], **common
         )
-    elif spec.get("kind", "installed") == "installed":
-        code = orm.InstalledCode(**common)
     else:
-        raise ValueError(f"code {label}@{computer_label}: unknown kind {spec.get('kind')!r}")
+        code = orm.InstalledCode(**common)
     if spec.get("default_calc_job_plugin"):
         code.default_calc_job_plugin = spec["default_calc_job_plugin"]
     code.store()
-    return True
+    return "updated" if existing is not None else "created"
+
+
+def _code_differs(code: orm.InstalledCode, spec: dict[str, Any]) -> bool:
+    if spec.get("kind", "installed") != "containerized":
+        return isinstance(code, orm.ContainerizedCode)
+    return (
+        not isinstance(code, orm.ContainerizedCode)
+        or code.engine_command != spec["engine_command"]
+        or code.image_name != spec["image_name"]
+    )
+
+
+def _supersede(code: orm.InstalledCode) -> None:
+    """Rename and hide a stored Code so that a new one can take its label.
+
+    AiiDA does not allow attributes of a stored node to change, and deleting it would remove
+    provenance of earlier calculations, so the old Code stays and is only hidden.
+    """
+    code.label = f"{code.label}-superseded-{code.pk}"
+    code.is_hidden = True
 
 
 def _split_code_key(key: str) -> tuple[str, str]:

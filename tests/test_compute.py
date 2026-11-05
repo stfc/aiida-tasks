@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 from aiida import orm
 from aiida.common.exceptions import NotExistent
@@ -11,12 +13,14 @@ from aiida_tasks.compute import PRESET_PATH, apply_presets, configure_ssh
 SMALL_PRESETS = {
     "computers": {
         "localhost": {
+            "enabled": True,
             "hostname": "localhost",
             "transport": "core.local",
             "scheduler": "core.direct",
             "workdir": None,
         },
         "scarf": {
+            "enabled": True,
             "hostname": "scarf.rl.ac.uk",
             "transport": "core.ssh_async",
             "scheduler": "core.slurm",
@@ -28,7 +32,7 @@ SMALL_PRESETS = {
             "kind": "containerized",
             "computer": "localhost",
             "image_name": "janus-mace:test",
-            "engine_command": "docker run -i -v $PWD:/workdir:rw -w /workdir {image_name}",
+            "engine_command": "/usr/local/bin/janus-docker {image_name}",
             "filepath_executable": "janus",
             "default_calc_job_plugin": "mlip.md",
             "prepend_text": "module load test",
@@ -52,6 +56,7 @@ def test_apply_presets_is_idempotent(aiida_profile_clean, tmp_path):
     second = apply_presets(SMALL_PRESETS, work_dir_base=work)
     assert second["computers_created"] == []
     assert second["codes_created"] == []
+    assert second["codes_updated"] == []
     assert second["computers_existing"] == ["localhost", "scarf"]
     assert second["codes_existing"] == ["janus@localhost", "feff@localhost"]
     assert len(orm.QueryBuilder().append(orm.Code).all()) == 2
@@ -74,7 +79,7 @@ def test_container_code_has_image_and_engine_command(aiida_profile_clean, tmp_pa
     code = orm.load_code("janus@localhost")
     assert isinstance(code, orm.ContainerizedCode)
     assert code.image_name == "janus-mace:test"
-    assert code.engine_command == "docker run -i -v $PWD:/workdir:rw -w /workdir {image_name}"
+    assert code.engine_command == "/usr/local/bin/janus-docker {image_name}"
     assert code.default_calc_job_plugin == "mlip.md"
     assert code.prepend_text == "module load test"
 
@@ -90,16 +95,105 @@ def test_installed_code_uses_relative_executable(aiida_profile_clean, tmp_path):
 def test_packaged_presets_apply_and_repeat(aiida_profile_clean, tmp_path):
     first = apply_presets(PRESET_PATH, work_dir_base=tmp_path / "work")
     assert "janus@localhost" in first["codes_created"]
-    assert "scarf" in first["computers_created"]
     second = apply_presets(PRESET_PATH, work_dir_base=tmp_path / "work")
     assert second["codes_created"] == []
     assert second["computers_created"] == []
     code = orm.load_code("janus@localhost")
     assert code.image_name == "aiida-tasks-janus:latest"
-    assert code.engine_command == (
-        "docker run --rm --user $(id -u):$(id -g) -v $PWD:/workdir:rw -w /workdir {image_name}"
-    )
+    assert code.engine_command == "/usr/local/bin/janus-docker {image_name}"
     assert orm.load_computer("localhost").get_workdir() == str(tmp_path / "work")
+
+
+def test_packaged_presets_create_only_enabled_computers(aiida_profile_clean, tmp_path):
+    first = apply_presets(PRESET_PATH, work_dir_base=tmp_path / "work")
+    assert first["computers_created"] == ["localhost"]
+    assert first["computers_skipped"] == ["scarf"]
+    assert first["codes_skipped"] == []
+    with pytest.raises(NotExistent):
+        orm.load_computer("scarf")
+
+
+def test_disabled_computer_is_skipped_and_its_codes_too(aiida_profile_clean, tmp_path):
+    presets = {
+        "computers": {
+            "localhost": {
+                "enabled": True,
+                "hostname": "localhost",
+                "transport": "core.local",
+                "scheduler": "core.direct",
+            },
+            "scarf": {
+                "enabled": False,
+                "hostname": "scarf.rl.ac.uk",
+                "transport": "core.ssh_async",
+                "scheduler": "core.slurm",
+            },
+        },
+        "codes": {
+            "feff@localhost": {"computer": "localhost", "filepath_executable": "feff"},
+            "feff@scarf": {"computer": "scarf", "filepath_executable": "feff"},
+        },
+    }
+    report = apply_presets(presets, work_dir_base=tmp_path / "work")
+    assert report["computers_skipped"] == ["scarf"]
+    assert report["codes_created"] == ["feff@localhost"]
+    assert report["codes_skipped"] == ["feff@scarf"]
+    with pytest.raises(NotExistent):
+        orm.load_code("feff@scarf")
+
+
+def test_changed_engine_command_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    old_pk = orm.load_code("janus@localhost").pk
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["janus@localhost"]["engine_command"] = "docker run --rm {image_name}"
+
+    report = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert report["codes_updated"] == ["janus@localhost"]
+    assert report["codes_existing"] == ["feff@localhost"]
+    code = orm.load_code("janus@localhost")
+    assert code.pk != old_pk
+    assert code.engine_command == "docker run --rm {image_name}"
+
+    old = orm.load_code(old_pk)
+    assert old.label == f"janus-superseded-{old_pk}"
+    assert old.is_hidden
+    assert old.engine_command == "/usr/local/bin/janus-docker {image_name}"
+
+    again = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert again["codes_updated"] == []
+    assert again["codes_existing"] == ["janus@localhost", "feff@localhost"]
+
+
+def test_changed_image_name_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["janus@localhost"]["image_name"] = "janus-mace:other"
+    report = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert report["codes_updated"] == ["janus@localhost"]
+    assert orm.load_code("janus@localhost").image_name == "janus-mace:other"
+
+
+def test_kind_change_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["janus@localhost"] = {
+        "kind": "installed",
+        "computer": "localhost",
+        "filepath_executable": "janus",
+    }
+    report = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert report["codes_updated"] == ["janus@localhost"]
+    assert not isinstance(orm.load_code("janus@localhost"), orm.ContainerizedCode)
+
+
+def test_unknown_code_kind_is_rejected_before_anything_changes(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["janus@localhost"]["kind"] = "docker"
+    with pytest.raises(ValueError, match="unknown kind"):
+        apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert orm.load_code("janus@localhost").engine_command.endswith("{image_name}")
 
 
 def test_configure_ssh_stores_alias_and_username(aiida_profile_clean, tmp_path):

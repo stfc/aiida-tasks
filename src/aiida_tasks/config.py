@@ -14,6 +14,7 @@ from aiida_tasks.models import Model
 CONFIG_ENV = "AIIDA_TASKS_CONFIG"
 BASE_URL_ENV = "AIIDA_TASKS_BASE_URL"
 WORK_DIR_ENV = "AIIDA_TASKS_WORK_DIR"
+DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 
@@ -31,20 +32,29 @@ class Settings(Model):
     mp_api_key_env: str = "MP_API_KEY"
     daemon_check: bool = True
     work_dir: Path = DEFAULT_WORK_DIR  # localhost work directory; same absolute path on the host
+    # File the daemon touches while its worker runs. Set when the daemon is in another container, so
+    # the local daemon client cannot see it. None: ask the local daemon client.
+    daemon_heartbeat_file: Path | None = None
 
     @field_validator(
-        "plan_db", "policy_path", "agent_token_file", "approver_token_file", "work_dir"
+        "plan_db",
+        "policy_path",
+        "agent_token_file",
+        "approver_token_file",
+        "work_dir",
+        "daemon_heartbeat_file",
     )
     @classmethod
-    def _expand_user(cls, value: Path) -> Path:
-        return value.expanduser()
+    def _expand_user(cls, value: Path | None) -> Path | None:
+        return None if value is None else value.expanduser()
 
 
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     """Read the YAML at `path`, else `$AIIDA_TASKS_CONFIG`, else ~/.config/aiida-tasks/config.yaml.
 
-    `$AIIDA_TASKS_BASE_URL` and `$AIIDA_TASKS_WORK_DIR`, when set, override `base_url` and
-    `work_dir` from the file (the container deployment sets them).
+    `$AIIDA_TASKS_BASE_URL`, `$AIIDA_TASKS_WORK_DIR` and `$AIIDA_TASKS_DAEMON_HEARTBEAT`, when
+    set, override `base_url`, `work_dir` and `daemon_heartbeat_file` from the file (the container
+    deployment sets them).
     Raises FileNotFoundError when the file is missing and ValueError when it is invalid.
     """
     if path is None:
@@ -59,7 +69,12 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{config_path}: top level must be a mapping")
-    for env_name, key in ((BASE_URL_ENV, "base_url"), (WORK_DIR_ENV, "work_dir")):
+    overrides = (
+        (BASE_URL_ENV, "base_url"),
+        (WORK_DIR_ENV, "work_dir"),
+        (DAEMON_HEARTBEAT_ENV, "daemon_heartbeat_file"),
+    )
+    for env_name, key in overrides:
         if os.environ.get(env_name):
             data[key] = os.environ[env_name]
     return Settings.model_validate(data)

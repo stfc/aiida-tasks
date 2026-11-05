@@ -11,6 +11,7 @@
 FROM python:3.12-slim
 
 ARG AIIDA_UID=1000
+ARG AIIDA_GID=1000
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -43,9 +44,10 @@ RUN uv pip install --system --constraint /etc/uv-constraints.txt /src/aiida-task
     && rm -rf /src/aiida-tasks
 
 COPY deploy/entrypoint-init.sh deploy/entrypoint-daemon.sh /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/entrypoint-init.sh /usr/local/bin/entrypoint-daemon.sh
+COPY deploy/janus-docker.sh /usr/local/bin/janus-docker
+RUN chmod 0755 /usr/local/bin/entrypoint-init.sh /usr/local/bin/entrypoint-daemon.sh /usr/local/bin/janus-docker
 
-RUN groupadd --gid "${AIIDA_UID}" aiida \
+RUN groupadd --gid "${AIIDA_GID}" aiida \
     && useradd --uid "${AIIDA_UID}" --gid aiida --create-home --shell /bin/sh aiida \
     && install -d -o aiida -g aiida /aiida /config /var/lib/aiida-repo
 

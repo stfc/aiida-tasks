@@ -142,15 +142,75 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 | `permission denied ... docker.sock` in the daemon or service | Set `DOCKER_GID` to the host's docker group (`getent group docker`), then `up -d` again. |
 | Daemon exits with code 137 | Out of memory. Check `free -h` and `docker stats`; the host needs at least 8 GB free. Restart policy brings it back. |
 | MD step fails with "image not found" | The janus image is not built: `--profile build build janus-image`. |
-| MD or EXAFS step cannot write its folder | The work folder is not writable by uid 1000: `sudo chown -R 1000:1000 /var/lib/aiida-tasks/work`. |
+| MD or EXAFS step cannot write its folder | The work folder is not writable by the aiida uid (`AIIDA_UID`:`AIIDA_GID`, default 1000:1000): `sudo chown -R $AIIDA_UID:$AIIDA_GID "$AIIDA_WORK_DIR"`, or set `AIIDA_UID`/`AIIDA_GID` to the owner and rebuild. |
+| `goldilocks-init` says a token is missing | The aiida-tasks `init` did not finish: `docker compose $P logs init`. |
+| `GOLDILOCKS_SRC ... must be set` | Add the goldilocks-agent checkout path to `deploy/.env`. |
 | RabbitMQ "delivery acknowledgement timed out" | `consumer_timeout` not applied. Check that `deploy/rabbitmq.conf` is mounted and restart `rabbitmq`. |
+
+## Full prototype on a shared VM (aiida-tasks + goldilocks UI)
+
+For a VM that also runs unrelated containers. Everything is project-scoped (`-p goldilocks_aiida`): no
+`container_name`, no `external` networks or volumes. Only two loopback ports are published: `8765` (API) and
+`8080` (goldilocks UI). PostgreSQL and RabbitMQ publish nothing.
+
+1. **Sync** from the laptop (copies four trees to `/home/ubuntu/coding/goldilocks_aiida/`, never touches
+   anything else there, and never deletes the VM's `deploy/.env` or the work folder):
+   ```bash
+   scripts/sync-to-vm.sh --dry-run   # first, to see the changes
+   scripts/sync-to-vm.sh
+   ```
+2. **Env**, on the VM, once. Check the ids first (`id -u`, `id -g`, `getent group docker | cut -d: -f3`):
+   ```bash
+   cd /home/ubuntu/coding/goldilocks_aiida/aiida-tasks
+   cp deploy/.env.vm.example deploy/.env      # set POSTGRES_PASSWORD and RABBITMQ_PASSWORD
+   ```
+   `GOLDILOCKS_SRC` is set there too. It must point at the goldilocks-agent checkout, which needs internet
+   access at build time (it fetches the pinned goldilocks-core commit).
+3. **Build** (from `aiida-tasks/`). `P` is the same project, files and env file for every command:
+   ```bash
+   P="-p goldilocks_aiida -f deploy/docker-compose.yml -f deploy/docker-compose.goldilocks.yml --env-file deploy/.env"
+   docker compose $P build
+   docker compose $P --profile build build janus-image   # MD task
+   ```
+   Before the first build, check that nothing else on the VM already uses the image tags
+   `aiida-tasks-runtime`, `aiida-tasks-janus` or `goldilocks-aiida-prototype`: `docker image ls | grep -E 'aiida|goldilocks'`.
+   If `AIIDA_UID` or `AIIDA_GID` change, rebuild: they are build arguments.
+4. **Up**:
+   ```bash
+   docker compose $P up -d
+   docker compose $P ps
+   curl -fsS http://127.0.0.1:8765/health
+   ```
+   `init` creates the profile and the tokens. `goldilocks-init` then copies the tokens into goldilocks' own
+   volume (mode 0600, owned by the goldilocks user) and adds the `[aiida_tasks]` section to its `config.toml`.
+   Re-running `up -d` is safe.
+5. **Open the UI** from the laptop through an SSH tunnel, then browse to <http://127.0.0.1:8080>:
+   ```bash
+   ssh -L 8080:127.0.0.1:8080 stfccloud
+   ```
+6. **LLM key**: in the goldilocks settings panel, enter the key for the provider you want (Anthropic, Google or
+   OpenAI) and choose its model. The key is saved in `config.toml` in the `goldilocks_home` volume, mode 0600.
+   It is never written to a file in the repo or to `.env`. Ollama is not part of this stack.
+7. **Demo prompt** (suggested; this exact wording is not in the repo):
+   > Which AiiDA tasks are available? Propose a small exafs.ensemble.v1 run on Cu (mp-30) with few steps, then
+   > give me the approval link and wait for my go-ahead.
+
+   The Cu input needs `MP_API_KEY` in `deploy/.env`. To approve, open `approve_url` through
+   `ssh -L 8765:127.0.0.1:8765 stfccloud` and paste the approver token, which is printed by
+   `docker compose $P exec service cat /config/approver.token`. Approval is a person's decision, not the agent's.
+8. **Tear down only this project**:
+   ```bash
+   docker compose $P down        # keeps the data volumes
+   docker compose $P down -v     # also removes this project's volumes (profile, results, goldilocks data)
+   ```
+   Never `docker system prune` on this VM: it removes the other projects' containers, images and networks.
 
 ## Not included on purpose
 
 - SCARF or any HPC computer configuration. Only localhost presets are applied; SCARF is set up per user with
   `aiida-tasks compute configure`.
 - TLS. The service binds to 127.0.0.1 only. Put TLS termination (reverse proxy) in front before exposing it.
-- A local LLM, goldilocks itself, and its settings panel.
+- A local LLM (Ollama). goldilocks is optional: it is added only by `deploy/docker-compose.goldilocks.yml`.
 - Automatic janus image build on `up` (kept behind a profile so the common path stays fast).
 - Backups, retention of AiiDA data, and any multi-tenant setup. One VM is one tenant.
 - aiida-core 3.x and the ZeroMQ broker.

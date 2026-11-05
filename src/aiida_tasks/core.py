@@ -10,9 +10,12 @@ import json
 import logging
 import os
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -87,7 +90,26 @@ def submit_with_extras(builder: Any, extras: dict[str, Any], runner: Any = None)
     return process.node
 
 
-def _default_daemon_probe() -> bool:
+DAEMON_HEARTBEAT_MAX_AGE_S = 120
+
+
+def daemon_probe_for(settings: Settings) -> Callable[[], bool]:
+    """The daemon probe: the heartbeat file when it is set, else the local daemon client."""
+    if settings.daemon_heartbeat_file is None:
+        return _local_daemon_probe
+    return partial(heartbeat_fresh, settings.daemon_heartbeat_file)
+
+
+def heartbeat_fresh(path: Path, max_age_s: float = DAEMON_HEARTBEAT_MAX_AGE_S) -> bool:
+    """True when the heartbeat file exists and was modified less than `max_age_s` seconds ago."""
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    return age < max_age_s
+
+
+def _local_daemon_probe() -> bool:
     return bool(manager.get_manager().get_daemon_client().is_daemon_running)
 
 
@@ -212,7 +234,7 @@ class AiidaTasks:
         self.worker = worker
         self._submitter: Submitter = submitter or submit_with_extras
         self._killer = killer or kill_processes
-        self._daemon_probe = daemon_probe or _default_daemon_probe
+        self._daemon_probe = daemon_probe or daemon_probe_for(settings)
         self._code_loader = code_loader or orm.load_code
         self._mp_fetcher = mp_fetcher or _mp_fetcher_from_env(settings.mp_api_key_env)
         self._uuid_loader = uuid_loader or load_structure_node
