@@ -22,6 +22,11 @@ ENV PIP_NO_CACHE_DIR=1 \
 
 RUN pip install uv
 
+# The direct scheduler (localhost computer) checks running jobs with `ps`. Without it every MD job looks finished at once.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+
 # Same as deploy/Dockerfile: aiida-feff pins pyfai below 2025.2 on aarch64 only, which uv pip does not
 # read from [tool.uv]. The file is empty on amd64 (the VM).
 RUN case "$(uname -m)" in \
@@ -44,6 +49,12 @@ RUN uv pip install --system --constraint /etc/uv-constraints.txt /src/aiida-task
     && rm -rf /src/aiida-tasks
 
 COPY deploy/entrypoint-init.sh deploy/entrypoint-daemon.sh /usr/local/bin/
+COPY deploy/feff8l-wrapper.sh /tmp/feff8l-wrapper.sh
+RUN LARCH_BIN="$(python -c 'import larch, os; print(os.path.join(os.path.dirname(larch.__file__), "bin", "linux64"))')" \
+    && test -f "$LARCH_BIN/feff8l.sh" \
+    && sed "s|__LARCH_BIN__|$LARCH_BIN|" /tmp/feff8l-wrapper.sh > /usr/local/bin/feff8l-wrapper \
+    && chmod 0755 /usr/local/bin/feff8l-wrapper \
+    && rm /tmp/feff8l-wrapper.sh
 COPY deploy/janus-docker.sh /usr/local/bin/janus-docker
 RUN chmod 0755 /usr/local/bin/entrypoint-init.sh /usr/local/bin/entrypoint-daemon.sh /usr/local/bin/janus-docker
 

@@ -174,6 +174,24 @@ def test_changed_image_name_supersedes_the_stored_code(aiida_profile_clean, tmp_
     assert orm.load_code("janus@localhost").image_name == "janus-mace:other"
 
 
+def test_changed_filepath_executable_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["feff@localhost"]["filepath_executable"] = "feff8l"
+    report = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert report["codes_updated"] == ["feff@localhost"]
+    assert str(orm.load_code("feff@localhost").filepath_executable) == "feff8l"
+
+
+def test_changed_default_plugin_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
+    apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
+    changed = copy.deepcopy(SMALL_PRESETS)
+    changed["codes"]["feff@localhost"]["default_calc_job_plugin"] = "feff.feff"
+    report = apply_presets(changed, work_dir_base=tmp_path / "work")
+    assert report["codes_updated"] == ["feff@localhost"]
+    assert orm.load_code("feff@localhost").default_calc_job_plugin == "feff.feff"
+
+
 def test_kind_change_supersedes_the_stored_code(aiida_profile_clean, tmp_path):
     apply_presets(SMALL_PRESETS, work_dir_base=tmp_path / "work")
     changed = copy.deepcopy(SMALL_PRESETS)

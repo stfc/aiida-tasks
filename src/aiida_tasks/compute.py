@@ -209,6 +209,12 @@ def _ensure_code(label: str, computer_label: str, spec: dict[str, Any]) -> str:
 
 
 def _code_differs(code: orm.InstalledCode, spec: dict[str, Any]) -> bool:
+    if str(code.filepath_executable) != spec["filepath_executable"]:
+        return True
+    if (code.prepend_text or "") != spec.get("prepend_text", ""):
+        return True
+    if (code.default_calc_job_plugin or None) != (spec.get("default_calc_job_plugin") or None):
+        return True
     if spec.get("kind", "installed") != "containerized":
         return isinstance(code, orm.ContainerizedCode)
     return (

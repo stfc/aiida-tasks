@@ -297,6 +297,10 @@ class TestBuildInputs:
         assert builder.parameters.get_dict()["absorbing_atom"] == 2
         assert builder.parameters.get_dict()["edge"] == "K"
         assert builder.code.uuid == feff_code.uuid
+        assert builder.options.get_dict()["resources"] == {
+            "num_machines": 1,
+            "num_mpiprocs_per_machine": 1,
+        }
         assert "python_code" not in builder._inputs(prune=True)
 
     def test_absorber_species_and_python_code_are_passed_through(self, feff_code):

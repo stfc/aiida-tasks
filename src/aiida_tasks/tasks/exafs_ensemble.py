@@ -453,6 +453,10 @@ class ExafsEnsembleTask(Task):
         errors = [i for i in _feff_issues(builder) if i.severity == "error"]
         if errors:
             raise TaskError(errors)
+        # aiida-feff's default ({"num_machines": 1}) is rejected by the direct scheduler: it needs two of the three keys.
+        builder.options = orm.Dict(
+            dict={"resources": {"num_machines": 1, "num_mpiprocs_per_machine": 1}}
+        )
         return builder
 
     def summarise(self, node: Any) -> Envelope:

@@ -41,9 +41,11 @@ codes:
   feff@localhost:
     kind: installed
     computer: localhost
-    filepath_executable: feff
+    # Absolute path, no spaces: batch mode writes it unquoted into a bash script. See deploy/feff8l-wrapper.sh.
+    filepath_executable: /usr/local/bin/feff8l-wrapper
+    default_calc_job_plugin: feff.feff
     prepend_text: ""
-    description: FEFF binary for aiida-feff.
+    description: FEFF 8.5L from xraylarch, run through feff8l-wrapper.
 
   python@localhost:
     kind: installed

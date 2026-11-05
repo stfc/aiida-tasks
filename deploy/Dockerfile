@@ -31,6 +31,12 @@ RUN rm -rf /opt/aiida-feff/.git /opt/aiida-feff/.venv \
     && uv pip install --system --constraint /etc/uv-constraints.txt \
          -e /opt/aiida-feff -e /opt/aiida-mlip
 
+COPY deploy/feff8l-wrapper.sh /tmp/feff8l-wrapper.sh
+RUN LARCH_BIN="$(python -c 'import larch, os; print(os.path.join(os.path.dirname(larch.__file__), "bin", "linux64"))')" \
+    && sed "s|__LARCH_BIN__|$LARCH_BIN|" /tmp/feff8l-wrapper.sh > /usr/local/bin/feff8l-wrapper \
+    && chmod 0755 /usr/local/bin/feff8l-wrapper \
+    && rm /tmp/feff8l-wrapper.sh
+
 WORKDIR /app
 COPY . /app
 RUN uv pip install --system --constraint /etc/uv-constraints.txt -e '/app[testing]'
