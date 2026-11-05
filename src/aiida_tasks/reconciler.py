@@ -1,6 +1,7 @@
 """Periodic reconciliation of active plans (handoff sections 5 and 13).
 
-Each pass advances every active plan. `advance` finds a step's process by its extras before
+Each pass advances every active plan, oldest approval first, so a freed compute slot goes to the
+plan that queued first. `advance` finds a step's process by its extras before
 it submits anything, so a crash between submit and record is repaired here without a second
 submission. Processes that are waiting or running while the daemon is down are reported as
 delayed. Processes older than `revive_after_seconds` are revived only while the daemon runs.
@@ -77,7 +78,10 @@ class Reconciler:
             "revived": [],
             "daemon_running": None,
         }
-        for plan in core.store.list(states=list(ACTIVE_PLAN_STATES)):
+        active = sorted(
+            core.store.list(states=list(ACTIVE_PLAN_STATES)), key=lambda p: p.approved_at or ""
+        )
+        for plan in active:
             try:
                 core._advance(plan.plan_id)
             except Exception as exc:

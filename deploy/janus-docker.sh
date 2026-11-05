@@ -4,4 +4,8 @@
 # folder the job script runs from, which is the calculation folder, and mounts that folder as /workdir. The work
 # folder is mounted at the same path on the host and in the daemon container, so the path is valid for docker.
 set -eu
-exec docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workdir:rw" -w /workdir "$@"
+# JANUS_CPUS caps the cores one MD job may use; the thread count follows it unless JANUS_THREADS is set.
+exec docker run --rm --user "$(id -u):$(id -g)" --cpus "${JANUS_CPUS:-8}" \
+    -e "OMP_NUM_THREADS=${JANUS_THREADS:-${JANUS_CPUS:-8}}" \
+    -e "MKL_NUM_THREADS=${JANUS_THREADS:-${JANUS_CPUS:-8}}" \
+    -v "$PWD:/workdir:rw" -w /workdir "$@"

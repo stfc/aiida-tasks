@@ -6,10 +6,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 
 from aiida_tasks.models import Issue, Model, TaskError
 from aiida_tasks.tasks.base import Prediction
+
+DEFAULT_LOCAL_CONCURRENCY = 1
 
 
 class TaskPolicy(Model):
@@ -36,11 +38,27 @@ class Policy(Model):
     hosted: bool = True  # True: models with hosted_use_allowed false are blocked
     tasks: dict[str, TaskPolicy] = {}
     models: dict[str, ModelPolicy] = {}
+    # Max concurrently active top-level steps per target across all plans; null is unlimited.
+    concurrency: dict[str, int | None] = {}
+
+    @field_validator("concurrency")
+    @classmethod
+    def _limits_are_positive(cls, value: dict[str, int | None]) -> dict[str, int | None]:
+        for target, limit in value.items():
+            if limit is not None and limit < 1:
+                raise ValueError(f"concurrency for {target!r} must be at least 1 or null")
+        return value
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
         data = yaml.safe_load(Path(path).expanduser().read_text()) or {}
         return cls.model_validate(data)
+
+    def concurrency_limit(self, target: str) -> int | None:
+        """Max active steps on `target`, or None when unlimited. `local` defaults to 1."""
+        if target in self.concurrency:
+            return self.concurrency[target]
+        return DEFAULT_LOCAL_CONCURRENCY if target == "local" else None
 
     def check_step(
         self,
@@ -125,7 +143,12 @@ class Policy(Model):
         return policy.default
 
     def describe(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        """The policy as JSON. `concurrency` lists the effective limit (null: unlimited) for
+        every target named in a task entry or in the concurrency section."""
+        described = self.model_dump(mode="json")
+        targets = {t for task in self.tasks.values() for t in task.targets} | set(self.concurrency)
+        described["concurrency"] = {t: self.concurrency_limit(t) for t in sorted(targets)}
+        return described
 
     def _check_model(self, model: Any) -> list[Issue]:
         if model is None:

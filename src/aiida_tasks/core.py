@@ -63,6 +63,10 @@ from aiida_tasks.worker import AiiDAWorker
 log = logging.getLogger(__name__)
 
 LIVE_PROCESS_STATES = ("waiting", "running", "needs_attention")
+_TERMINAL_STEP_STATES = ("finished", "failed", "excepted", "killed")
+# Only these plans can hold a compute slot (a step is submitted only while its plan runs).
+_SLOT_HOLDING_PLAN_STATES = ("running", "paused", "stopped")
+_WAITING_PLAN_STATES = ("running", "paused")
 _OPTIONAL_CODE_ROLES = frozenset({"python"})
 _PREDICTION_FIELDS = frozenset(f.name for f in fields(Prediction))
 _SKIP_ADVANCE_STATES = ("awaiting_approval", "finished", "failed", "stopped", "superseded")
@@ -699,26 +703,26 @@ class AiidaTasks:
         return self.registry.get(step.task_id, step.version)
 
     def _snapshot(self, plan: PlanRecord) -> list[_Step]:
-        steps = []
-        for index, pid in enumerate(plan.step_pids):
-            task_id = plan.spec["steps"][index]["task_id"]
-            if pid is None:
-                steps.append(_Step(index, task_id, "created", "created"))
-                continue
-            node = orm.load_node(uuid=pid)
-            raw = derive_status(node)
-            flags: dict[str, bool | None] = {}
-            if raw in ("finished", "failed", "excepted", "killed"):
-                flags = self._task_for(plan, index).flags(node)
-            state = raw
-            if (
-                raw == "failed"
-                and flags.get("no_partial_failure") is False
-                and not _blocking(plan, index, flags)
-            ):
-                state = "finished"
-            steps.append(_Step(index, task_id, raw, state, node, flags))
-        return steps
+        return [self._snap_one(plan, index) for index in range(len(plan.step_pids))]
+
+    def _snap_one(self, plan: PlanRecord, index: int) -> _Step:
+        pid = plan.step_pids[index]
+        task_id = plan.spec["steps"][index]["task_id"]
+        if pid is None:
+            return _Step(index, task_id, "created", "created")
+        node = orm.load_node(uuid=pid)
+        raw = derive_status(node)
+        flags: dict[str, bool | None] = {}
+        if raw in _TERMINAL_STEP_STATES:
+            flags = self._task_for(plan, index).flags(node)
+        state = raw
+        if (
+            raw == "failed"
+            and flags.get("no_partial_failure") is False
+            and not _blocking(plan, index, flags)
+        ):
+            state = "finished"
+        return _Step(index, task_id, raw, state, node, flags)
 
     def _derived(self, plan: PlanRecord, steps: list[_Step]) -> str:
         return derive_plan_state(
@@ -769,12 +773,15 @@ class AiidaTasks:
         delayed = any(s.raw in LIVE_PROCESS_STATES for s in steps) and (
             self._daemon_running() is False
         )
+        queued_reason = self._queued_reason(plan)
         return CheckResponse(
             plan_id=plan_id,
             state=state,
             steps=statuses,
             delayed=delayed,
             pause_reason=plan.pause_reason,
+            queued=queued_reason is not None,
+            queued_reason=queued_reason,
             taskset_hash=self.registry.taskset_hash,
             correlation_id=plan.correlation_id,
         )
@@ -821,9 +828,83 @@ class AiidaTasks:
             if found is not None:
                 self._record_pid(plan_id, nxt, found, "recovered")
                 continue
+            reason = self._queue_block(plan, nxt)
+            if reason is not None:
+                self._record_queued(plan_id, nxt, reason)
+                self._sync(plan_id)
+                return
             self._submit_step(plan, nxt)
             self._sync(plan_id)
             return
+
+    def _next_pending(self, plan: PlanRecord) -> int | None:
+        """The step `_advance` would submit next, or None when the plan is not waiting to submit."""
+        if not _advanceable(plan):
+            return None
+        last = _last_submitted(plan)
+        if last is None:
+            nxt = 0
+        else:
+            kind, _ = self._outcome(plan, last, self._snap_one(plan, last))
+            if kind != "pass":
+                return None
+            nxt = last + 1
+        return nxt if nxt < len(plan.spec["steps"]) else None
+
+    def _queue_block(self, plan: PlanRecord, index: int) -> str | None:
+        """Why step `index` must wait for a compute slot, or None when it may be submitted.
+
+        A plan may take a slot only when the target has room and no earlier-approved plan is
+        waiting for that target too (FIFO by approved_at).
+        """
+        target = plan.spec["steps"][index]["target"]
+        limit = self.policy.concurrency_limit(target)
+        if limit is None:
+            return None
+        busy = self._busy_steps(target, exclude=(plan.plan_id, index))
+        ahead = self._plans_ahead(plan, target)
+        if busy < limit and ahead == 0:
+            return None
+        waiting = f"waiting for a free {target} compute slot ({busy}/{limit} busy)"
+        return f"{waiting}; {ahead} plan(s) ahead"
+
+    def _queued_reason(self, plan: PlanRecord) -> str | None:
+        nxt = self._next_pending(plan)
+        return None if nxt is None else self._queue_block(plan, nxt)
+
+    def _busy_steps(self, target: str, exclude: tuple[str, int]) -> int:
+        """Steps on `target` whose process is recorded and not yet terminal, across all plans."""
+        busy = 0
+        for plan in self.store.list(states=list(_SLOT_HOLDING_PLAN_STATES)):
+            for index, pid in enumerate(plan.step_pids):
+                if pid is None or (plan.plan_id, index) == exclude:
+                    continue
+                if plan.spec["steps"][index]["target"] != target:
+                    continue
+                if derive_status(orm.load_node(uuid=pid)) not in _TERMINAL_STEP_STATES:
+                    busy += 1
+        return busy
+
+    def _plans_ahead(self, plan: PlanRecord, target: str) -> int:
+        """Other plans approved before `plan` whose next step waits for `target`."""
+        ahead = 0
+        for other in self.store.list(states=list(_WAITING_PLAN_STATES)):
+            if other.plan_id == plan.plan_id or other.approved_at is None:
+                continue
+            if other.approved_at >= plan.approved_at:
+                continue
+            nxt = self._next_pending(other)
+            if nxt is not None and other.spec["steps"][nxt]["target"] == target:
+                ahead += 1
+        return ahead
+
+    def _record_queued(self, plan_id: str, index: int, reason: str) -> None:
+        recorded = any(
+            e["kind"] == "queued" and e["detail"].get("step") == index
+            for e in self.store.events(plan_id)
+        )
+        if not recorded:
+            self.store.add_event(plan_id, "queued", {"step": index, "reason": reason})
 
     def _outcome(self, plan: PlanRecord, index: int, snap: _Step) -> tuple[str, str | None]:
         raw = snap.raw

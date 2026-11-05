@@ -155,6 +155,8 @@ class CheckResponse(Model):
     steps: list[StepStatus]
     delayed: bool = False  # daemon is not running while processes are non-terminal
     pause_reason: str | None = None
+    queued: bool = False  # the next step waits for a free compute slot on its target
+    queued_reason: str | None = None
     taskset_hash: str
     correlation_id: str
 

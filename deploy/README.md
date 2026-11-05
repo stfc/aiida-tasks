@@ -113,6 +113,15 @@ docker compose -f deploy/docker-compose.yml exec service aiida-tasks approve <pl
 
 Continue a paused plan or stop one the same way (`continue`, `stop`).
 
+## Compute slots and the MD core budget
+
+- `concurrency` in the policy file caps the active steps per target across all plans (`local: 1` by default).
+  A step over the cap waits as `queued` (`check` returns `queued: true` and `queued_reason`); the plan stays
+  `running`. Waiting plans start in approval order, and `stop` works while queued.
+- `JANUS_CPUS` in `deploy/.env` (default 8) caps the cores of each MD job (`--cpus`, and `OMP_NUM_THREADS` and
+  `MKL_NUM_THREADS`, unless `JANUS_THREADS` is set). It is read when the daemon starts, so after changing it,
+  recreate the daemon once no MD job is running: `docker compose $P up -d --no-deps daemon`.
+
 ## Smoke test
 
 1. `curl -fsS http://127.0.0.1:8765/health` returns OK.

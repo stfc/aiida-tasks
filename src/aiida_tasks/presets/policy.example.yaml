@@ -5,6 +5,14 @@
 # false: they are allowed. Set this only if the deployment is licensed for that use.
 hosted: true
 
+# Max steps that may be active (submitted and not yet finished) per target, across all plans. A step
+# over the limit waits as `queued` (the plan stays running); waiting plans start in approval order.
+# null means unlimited. Default when a target is not listed: local 1, others unlimited. MD threads are
+# capped per job by JANUS_CPUS in deploy/.env, so with local 1 that bounds the cores the local host runs.
+concurrency:
+  local: 1
+  scarf: 50
+
 tasks:
   md.mlip.v1:
     targets: [local, scarf]

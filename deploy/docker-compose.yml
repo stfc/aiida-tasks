@@ -106,7 +106,10 @@ services:
         condition: service_completed_successfully
     group_add:
       - "${DOCKER_GID:-999}"
-    environment: *runtime-env
+    environment:
+      <<: *runtime-env
+      # Cores per MD job, read by the janus wrapper (deploy/janus-docker.sh).
+      JANUS_CPUS: ${JANUS_CPUS:-8}
     volumes:
       - aiida_profile:/aiida
       - aiida_repo:/var/lib/aiida-repo

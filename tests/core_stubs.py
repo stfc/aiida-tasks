@@ -194,6 +194,7 @@ class NoopTask(Task):
 
 
 POLICY = {
+    "concurrency": {"local": 100},
     "tasks": {
         "stub.make.v1": {"targets": ["local"], "default": "local", "max_natoms": 10},
         "stub.use.v1": {"targets": ["local"], "default": "local", "max_feff_jobs": 50},
