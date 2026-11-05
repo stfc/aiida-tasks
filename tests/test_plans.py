@@ -1,0 +1,213 @@
+import threading
+from dataclasses import fields
+
+import pytest
+
+from aiida_tasks.plans import PlanRecord, PlanStore, new_plan_id
+
+
+@pytest.fixture
+def store(tmp_path):
+    return PlanStore(tmp_path / "plans.sqlite")
+
+
+def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
+    return PlanRecord(
+        plan_id=plan_id,
+        state="paused",
+        created="2026-11-05T10:00:00.000001+00:00",
+        correlation_id="corr-1",
+        spec={
+            "steps": [
+                {"task_id": "md.mlip.v1", "version": 1, "inputs": {"n": 3}, "target": "local"},
+                {"task_id": "exafs.ensemble.v1", "version": None, "inputs": {"k": [1.5, None]}},
+            ],
+            "correlation_id": "corr-1",
+            "supersedes": "plan_0000000000ff",
+        },
+        resolved=[{"index": 0, "task_id": "md.mlip.v1", "version": 1, "target": "local"}],
+        structure={"source": {"mp_id": "mp-13"}, "summary": {"natoms": 8, "cell": None}},
+        taskset_hash="abc123",
+        step_pids=["uuid-1", None],
+        approved_at="2026-11-05T10:01:00.000000+00:00",
+        approved_flags_overridden=["n_frames_ok"],
+        stop_requested=True,
+        pause_reason="flag n_frames_ok is false",
+        superseded_by="plan_0000000000aa",
+        supersedes="plan_0000000000ff",
+    )
+
+
+def test_new_plan_id_format():
+    plan_id = new_plan_id()
+    assert plan_id.startswith("plan_")
+    assert len(plan_id) == len("plan_") + 12
+    int(plan_id[len("plan_") :], 16)
+
+
+def test_create_get_update(store):
+    plan = PlanRecord(spec={"steps": []}, taskset_hash="h")
+    store.create(plan)
+    got = store.get(plan.plan_id)
+    assert got == plan
+    assert got.state == "awaiting_approval"
+
+    store.update(plan.plan_id, state="running", approved_at="2026-11-05T10:00:00+00:00")
+    got = store.get(plan.plan_id)
+    assert got.state == "running"
+    assert got.approved_at == "2026-11-05T10:00:00+00:00"
+    assert got.spec == {"steps": []}
+
+
+def test_get_missing_returns_none(store):
+    assert store.get("plan_missing00") is None
+
+
+def test_duplicate_create_rejected(store):
+    plan = PlanRecord()
+    store.create(plan)
+    with pytest.raises(ValueError):
+        store.create(plan)
+
+
+def test_unknown_state_rejected(store):
+    with pytest.raises(ValueError):
+        store.create(PlanRecord(state="bogus"))
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    with pytest.raises(ValueError):
+        store.update("plan_aaaaaaaaaaaa", state="bogus")
+
+
+def test_update_rejects_unknown_field_and_plan_id(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    with pytest.raises(ValueError):
+        store.update("plan_aaaaaaaaaaaa", nonsense=1)
+    with pytest.raises(ValueError):
+        store.update("plan_aaaaaaaaaaaa", plan_id="plan_bbbbbbbbbbbb")
+
+
+def test_update_missing_plan_raises(store):
+    with pytest.raises(KeyError):
+        store.update("plan_missing00", state="stopped")
+
+
+def test_json_round_trip_every_field(store):
+    original = _full_record()
+    store.create(original)
+    got = store.get(original.plan_id)
+    for f in fields(PlanRecord):
+        assert getattr(got, f.name) == getattr(original, f.name), f.name
+    assert got == original
+
+
+def test_store_persists_across_instances(tmp_path):
+    path = tmp_path / "plans.sqlite"
+    PlanStore(path).create(_full_record())
+    assert PlanStore(path).get("plan_000000000001") == _full_record()
+
+
+def test_list_filters(store):
+    store.create(
+        PlanRecord(
+            plan_id="plan_000000000001",
+            state="running",
+            created="2026-01-01T00:00:00+00:00",
+            spec={"steps": [{"task_id": "md.mlip.v1"}]},
+        )
+    )
+    store.create(
+        PlanRecord(
+            plan_id="plan_000000000002",
+            state="finished",
+            created="2026-02-01T00:00:00+00:00",
+            spec={"steps": [{"task_id": "md.mlip.v1"}, {"task_id": "exafs.ensemble.v1"}]},
+        )
+    )
+    store.create(
+        PlanRecord(
+            plan_id="plan_000000000003",
+            state="paused",
+            created="2026-03-01T00:00:00+00:00",
+            spec={"steps": [{"task_id": "exafs.ensemble.v1"}]},
+        )
+    )
+
+    def ids(plans):
+        return [p.plan_id for p in plans]
+
+    assert ids(store.list()) == [
+        "plan_000000000001",
+        "plan_000000000002",
+        "plan_000000000003",
+    ]
+    assert ids(store.list(states=["running", "paused"])) == [
+        "plan_000000000001",
+        "plan_000000000003",
+    ]
+    assert ids(store.list(states=[])) == []
+    assert ids(store.list(task_id="exafs.ensemble.v1")) == [
+        "plan_000000000002",
+        "plan_000000000003",
+    ]
+    assert ids(store.list(task_id="md.mlip.v1", states=["finished"])) == ["plan_000000000002"]
+    assert ids(store.list(since="2026-02-01T00:00:00+00:00")) == [
+        "plan_000000000002",
+        "plan_000000000003",
+    ]
+
+
+def test_events_in_order_and_per_plan(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    store.create(PlanRecord(plan_id="plan_bbbbbbbbbbbb"))
+    store.add_event("plan_aaaaaaaaaaaa", "approved", {"by": "approver"})
+    store.add_event("plan_bbbbbbbbbbbb", "proposed", {})
+    store.add_event("plan_aaaaaaaaaaaa", "step_submitted", {"index": 0, "pk": 12})
+
+    events = store.events("plan_aaaaaaaaaaaa")
+    assert [e["kind"] for e in events] == ["approved", "step_submitted"]
+    assert events[1]["detail"] == {"index": 0, "pk": 12}
+    assert events[0]["ts"] <= events[1]["ts"]
+    assert store.events("plan_missing00") == []
+
+
+def test_event_for_missing_plan_rejected(store):
+    with pytest.raises(KeyError):
+        store.add_event("plan_missing00", "approved", {})
+
+
+def test_concurrent_updates_from_two_threads(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    errors: list[BaseException] = []
+    rounds = 200
+
+    def writer_pids():
+        try:
+            for i in range(rounds):
+                store.update("plan_aaaaaaaaaaaa", step_pids=[f"uuid-{i}", None])
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+
+    def writer_stop_and_events():
+        try:
+            for i in range(rounds):
+                store.update("plan_aaaaaaaaaaaa", pause_reason=f"reason-{i}")
+                store.add_event("plan_aaaaaaaaaaaa", "tick", {"i": i})
+            store.update("plan_aaaaaaaaaaaa", stop_requested=True)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=writer_pids),
+        threading.Thread(target=writer_stop_and_events),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    got = store.get("plan_aaaaaaaaaaaa")
+    assert got.step_pids == [f"uuid-{rounds - 1}", None]
+    assert got.pause_reason == f"reason-{rounds - 1}"
+    assert got.stop_requested is True
+    assert len(store.events("plan_aaaaaaaaaaaa")) == rounds

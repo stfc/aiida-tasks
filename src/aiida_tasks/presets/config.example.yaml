@@ -1,0 +1,17 @@
+# Example service config. Loaded from $AIIDA_TASKS_CONFIG, else ~/.config/aiida-tasks/config.yaml.
+# Token files must be mode 0600 (chmod 600). Keep the approver token away from agents.
+
+profile: aiida-tasks                # AiiDA profile (core.psql_dos)
+plan_db: ~/.local/share/aiida-tasks/plans.sqlite
+policy_path: ~/.config/aiida-tasks/policy.yaml
+agent_token_file: ~/.config/aiida-tasks/agent.token
+approver_token_file: ~/.config/aiida-tasks/approver.token
+base_url: http://127.0.0.1:8765     # localhost by default; anything off-host needs TLS
+mp_api_key_env: MP_API_KEY          # name of the environment variable holding the MP API key
+daemon_check: true                  # report "delayed" when the daemon is not running
+
+# AiiDA code labels ("label@computer") for each role a task needs.
+codes:
+  janus: janus-mace@localhost
+  feff: feff@localhost
+  python: python@localhost

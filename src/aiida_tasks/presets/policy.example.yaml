@@ -1,0 +1,33 @@
+# Example policy (handoff section 8). Point policy_path in config.yaml at a copy of this file.
+# Limits and licence checks are hard gates: a plan that breaks one is rejected with a hint.
+
+# true: models with hosted_use_allowed: false are blocked.
+# false: they are allowed. Set this only if the deployment is licensed for that use.
+hosted: true
+
+tasks:
+  md.mlip.v1:
+    targets: [local, scarf]
+    default: local
+    max_natoms: 200
+    max_steps: 100000
+  exafs.ensemble.v1:
+    targets: [local, scarf]
+    default: local
+    max_feff_jobs: 2000  # selected frames x absorber sites, counted before approval
+
+# MACE-MP-0 checkpoints are MIT. MACE-MATPES-0 and MACE-MH-1 are under the Academic Software
+# License and stay blocked for hosted use.
+models:
+  mace-mp-0-medium:
+    family: mace
+    licence: MIT
+    hosted_use_allowed: true
+  mace-matpes-0:
+    family: mace
+    licence: ASL
+    hosted_use_allowed: false
+  mace-mh-1:
+    family: mace
+    licence: ASL
+    hosted_use_allowed: false
