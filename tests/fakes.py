@@ -1,0 +1,182 @@
+"""In-memory stand-in for `AiidaTasks` so the transports can be tested without an AiiDA profile."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+from aiida_tasks.auth import Tokens, load_tokens
+from aiida_tasks.config import Settings
+from aiida_tasks.models import (
+    ChainSummary,
+    CheckResponse,
+    Envelope,
+    Issue,
+    PlanSpec,
+    ProposeResponse,
+    ResolvedStep,
+    StepStatus,
+    TaskError,
+    TaskInfo,
+)
+
+PLAN_ID = "plan_0123456789ab"
+DONE_PLAN_ID = "plan_stopped00000"
+RESULT_UUID = "11111111-2222-3333-4444-555555555555"
+
+
+def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
+    return ProposeResponse(
+        plan_id=plan_id,
+        approve_url=f"http://testserver/approve/{plan_id}",
+        state="awaiting_approval",
+        steps=[
+            ResolvedStep(
+                index=0,
+                task_id="md.mlip.v1",
+                version=1,
+                target="local",
+                inputs={"steps": 100, "supercell": [1, 1, 1]},
+                predicted={"natoms": 64, "job_count": 1},
+            )
+        ],
+        structure={"formula": "Cu4", "natoms": 4, "cell": [[3.6, 0, 0], [0, 3.6, 0], [0, 0, 3.6]]},
+        policy={"max_natoms": 500},
+        taskset_hash="abc123",
+        correlation_id="corr-1",
+    )
+
+
+@dataclass
+class FakeCore:
+    """Records every call and keeps plan states in a dict, so tests can assert on both."""
+
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = field(default_factory=list)
+    states: dict[str, str] = field(
+        default_factory=lambda: {PLAN_ID: "awaiting_approval", DONE_PLAN_ID: "stopped"}
+    )
+
+    def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((name, args, kwargs))
+
+    def _plan_state(self, plan_id: str) -> str:
+        if plan_id not in self.states:
+            raise TaskError([Issue(code="unknown_plan", message=f"no plan {plan_id}")], status=404)
+        return self.states[plan_id]
+
+    def _check(self, plan_id: str) -> CheckResponse:
+        state = self._plan_state(plan_id)
+        return CheckResponse(
+            plan_id=plan_id,
+            state=state,
+            steps=[
+                StepStatus(
+                    index=0,
+                    task_id="md.mlip.v1",
+                    state="waiting",
+                    failed_flags=["converged"] if state == "paused" else [],
+                )
+            ],
+            pause_reason="flags failed" if state == "paused" else None,
+            taskset_hash="abc123",
+            correlation_id="corr-1",
+        )
+
+    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
+        self._record("search_tasks", query)
+        return [
+            TaskInfo(
+                id="md.mlip.v1",
+                version=1,
+                description="MD with an MLIP",
+                targets=["local"],
+                input_schema={},
+                outputs={"traj_output": "TrajectoryData"},
+            )
+        ]
+
+    def propose_run(self, plan: PlanSpec) -> ProposeResponse:
+        self._record("propose_run", plan)
+        if not plan.steps:
+            raise TaskError([Issue(code="no_steps", message="plan has no steps")], status=422)
+        self.states[PLAN_ID] = "awaiting_approval"
+        return proposal()
+
+    def get_proposal(self, plan_id: str) -> ProposeResponse:
+        self._record("get_proposal", plan_id)
+        self._plan_state(plan_id)
+        return proposal(plan_id)
+
+    def check(self, plan_id: str) -> CheckResponse:
+        self._record("check", plan_id)
+        return self._check(plan_id)
+
+    def list_chains(
+        self,
+        states: list[str] | None = None,
+        task_id: str | None = None,
+        since: str | None = None,
+        active: bool = False,
+    ) -> list[ChainSummary]:
+        self._record("list_chains", states=states, task_id=task_id, since=since, active=active)
+        return [
+            ChainSummary(
+                plan_id=PLAN_ID,
+                state=self.states[PLAN_ID],
+                created="2026-11-05T10:00:00+00:00",
+                task_ids=["md.mlip.v1"],
+                correlation_id="corr-1",
+            )
+        ]
+
+    def get_result(self, uuid: str) -> Envelope:
+        self._record("get_result", uuid)
+        if uuid != RESULT_UUID:
+            raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
+        return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
+
+    def approve(self, plan_id: str) -> CheckResponse:
+        self._record("approve", plan_id)
+        state = self._plan_state(plan_id)
+        if state != "awaiting_approval":
+            raise TaskError(
+                [Issue(code="not_awaiting", message=f"plan is {state}, not awaiting approval")],
+                status=409,
+            )
+        self.states[plan_id] = "running"
+        return self._check(plan_id)
+
+    def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
+        self._record("continue_", plan_id, override_flags=override_flags)
+        if self._plan_state(plan_id) != "paused":
+            raise TaskError([Issue(code="not_paused", message="plan is not paused")], status=409)
+        self.states[plan_id] = "running"
+        return self._check(plan_id)
+
+    def stop(self, plan_id: str) -> CheckResponse:
+        self._record("stop", plan_id)
+        self._plan_state(plan_id)
+        self.states[plan_id] = "stopped"
+        return self._check(plan_id)
+
+    def approver_calls(self) -> list[str]:
+        return [name for name, _, _ in self.calls if name in ("approve", "continue_", "stop")]
+
+
+def make_tokens(tmp_path, agent: str = "agent-secret", approver: str = "approver-secret") -> Tokens:
+    """Write both token files at mode 0600 and load them through the real code path."""
+    agent_file = tmp_path / "agent.token"
+    approver_file = tmp_path / "approver.token"
+    agent_file.write_text(agent + "\n")
+    approver_file.write_text(approver + "\n")
+    for path in (agent_file, approver_file):
+        os.chmod(path, 0o600)
+    settings = Settings(
+        profile="test",
+        plan_db=tmp_path / "plans.sqlite",
+        policy_path=tmp_path / "policy.yaml",
+        agent_token_file=agent_file,
+        approver_token_file=approver_file,
+    )
+    return load_tokens(settings)

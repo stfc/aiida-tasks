@@ -12,7 +12,10 @@ from pydantic import field_validator
 from aiida_tasks.models import Model
 
 CONFIG_ENV = "AIIDA_TASKS_CONFIG"
+BASE_URL_ENV = "AIIDA_TASKS_BASE_URL"
+WORK_DIR_ENV = "AIIDA_TASKS_WORK_DIR"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
+DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 
 CodeRole = Literal["janus", "feff", "python"]
 
@@ -27,8 +30,11 @@ class Settings(Model):
     codes: dict[CodeRole, str] = {}  # role -> AiiDA code label, e.g. "feff@localhost"
     mp_api_key_env: str = "MP_API_KEY"
     daemon_check: bool = True
+    work_dir: Path = DEFAULT_WORK_DIR  # localhost work directory; same absolute path on the host
 
-    @field_validator("plan_db", "policy_path", "agent_token_file", "approver_token_file")
+    @field_validator(
+        "plan_db", "policy_path", "agent_token_file", "approver_token_file", "work_dir"
+    )
     @classmethod
     def _expand_user(cls, value: Path) -> Path:
         return value.expanduser()
@@ -37,6 +43,8 @@ class Settings(Model):
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     """Read the YAML at `path`, else `$AIIDA_TASKS_CONFIG`, else ~/.config/aiida-tasks/config.yaml.
 
+    `$AIIDA_TASKS_BASE_URL` and `$AIIDA_TASKS_WORK_DIR`, when set, override `base_url` and
+    `work_dir` from the file (the container deployment sets them).
     Raises FileNotFoundError when the file is missing and ValueError when it is invalid.
     """
     if path is None:
@@ -51,4 +59,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{config_path}: top level must be a mapping")
+    for env_name, key in ((BASE_URL_ENV, "base_url"), (WORK_DIR_ENV, "work_dir")):
+        if os.environ.get(env_name):
+            data[key] = os.environ[env_name]
     return Settings.model_validate(data)

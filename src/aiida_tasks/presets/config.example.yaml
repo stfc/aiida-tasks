@@ -12,6 +12,6 @@ daemon_check: true                  # report "delayed" when the daemon is not ru
 
 # AiiDA code labels ("label@computer") for each role a task needs.
 codes:
-  janus: janus-mace@localhost
+  janus: janus@localhost
   feff: feff@localhost
   python: python@localhost

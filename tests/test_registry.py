@@ -60,9 +60,7 @@ class _EntryPoint:
 @pytest.fixture
 def install(monkeypatch):
     def _install(entry_points):
-        monkeypatch.setattr(
-            registry_module, "entry_points", lambda group: list(entry_points)
-        )
+        monkeypatch.setattr(registry_module, "entry_points", lambda group: list(entry_points))
         return entry_points
 
     return _install

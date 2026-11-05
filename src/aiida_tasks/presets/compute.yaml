@@ -1,0 +1,65 @@
+# Compute presets, applied by `aiida-tasks compute apply` with AiiDA's API (handoff section 13).
+# Existing Computers and Codes are skipped, so re-running is safe.
+# Code keys are "label@computer". Relative filepath_executable values are looked up on PATH
+# on the computer, so they are not checked when the code is stored.
+
+computers:
+  localhost:
+    hostname: localhost
+    description: This machine, direct execution.
+    transport: core.local
+    scheduler: core.direct
+    workdir: null               # null: the work directory given to `compute apply`
+    prepend_text: ""
+
+  # Created by `compute apply`, never configured here. Per user:
+  #   aiida-tasks compute configure scarf --username <user> --ssh-alias <Host entry in ~/.ssh/config>
+  scarf:
+    hostname: scarf.rl.ac.uk
+    description: SCARF (STFC) Slurm cluster over SSH.
+    transport: core.ssh_async
+    scheduler: core.slurm
+    workdir: /work4/scd/{username}/aiida-tasks   # never under $HOME (SCARF storage rules)
+    prepend_text: ""
+
+codes:
+  janus@localhost:
+    kind: containerized
+    computer: localhost
+    image_name: aiida-tasks-janus:latest   # janus-core must satisfy the range aiida-mlip requires
+    engine_command: docker run --rm --user $(id -u):$(id -g) -v $PWD:/workdir:rw -w /workdir {image_name}
+    filepath_executable: janus
+    default_calc_job_plugin: mlip.md
+    prepend_text: ""
+    description: MACE MD through the janus CLI inside the container.
+
+  feff@localhost:
+    kind: installed
+    computer: localhost
+    filepath_executable: feff
+    prepend_text: ""
+    description: FEFF binary for aiida-feff.
+
+  python@localhost:
+    kind: installed
+    computer: localhost
+    filepath_executable: python3
+    prepend_text: ""
+    description: Python for the post-processing steps.
+
+  # Inactive SCARF roles. Enable once the image and executable paths on SCARF are confirmed.
+  # janus@scarf:
+  #   kind: containerized
+  #   computer: scarf
+  #   image_name: aiida-tasks-janus:latest
+  #   engine_command: apptainer exec {image_name}
+  #   filepath_executable: janus
+  #   default_calc_job_plugin: mlip.md
+  # feff@scarf:
+  #   kind: installed
+  #   computer: scarf
+  #   filepath_executable: feff
+  # python@scarf:
+  #   kind: installed
+  #   computer: scarf
+  #   filepath_executable: python3

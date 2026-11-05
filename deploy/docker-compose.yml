@@ -1,0 +1,151 @@
+# aiida-tasks prototype on one host (see deploy/README.md).
+#
+#   cp deploy/.env.example deploy/.env      # then edit it
+#   docker compose -f deploy/docker-compose.yml up -d
+#   docker compose -f deploy/docker-compose.yml --profile build build janus-image   # MD task, once
+#
+# The daemon and the service share the host Docker engine (docker.sock), and the work folder is bind-mounted
+# at the same absolute path on the host and in the containers: the MACE step runs as a sibling container with
+# that folder as its working directory.
+
+name: aiida-tasks
+
+x-runtime-build: &runtime-build
+  context: ..
+  dockerfile: deploy/Dockerfile.service
+  additional_contexts:
+    feff: ${FEFF_SRC:-../../stfc_aiida-feff}
+    mlip: ${MLIP_SRC:-../../aiida-mlip}
+
+x-work-mount: &work-mount "${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}"
+
+x-runtime-env: &runtime-env
+  AIIDA_PATH: /aiida
+  AIIDA_TASKS_CONFIG: /config/config.yaml
+  AIIDA_TASKS_CONFIG_DIR: /config
+  AIIDA_TASKS_PROFILE: ${AIIDA_TASKS_PROFILE:-aiida-tasks}
+  AIIDA_TASKS_WORK_DIR: ${AIIDA_TASKS_WORK_DIR:-/var/lib/aiida-tasks/work}
+  AIIDA_TASKS_BASE_URL: ${AIIDA_TASKS_BASE_URL:-http://127.0.0.1:8765}
+  MP_API_KEY: ${MP_API_KEY:-}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiida
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: aiida
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiida -d aiida"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:3.13
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-aiida}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in deploy/.env}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+
+  # One-shot. Creates the AiiDA profile, the aiida-tasks config and tokens, and the compute presets. Safe to re-run.
+  init:
+    build: *runtime-build
+    image: aiida-tasks-runtime:latest
+    entrypoint: ["/usr/local/bin/entrypoint-init.sh"]
+    restart: "no"
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: *runtime-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      RABBITMQ_USER: ${RABBITMQ_USER:-aiida}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in deploy/.env}
+      AIIDA_USER_FIRST_NAME: ${AIIDA_USER_FIRST_NAME:-}
+      AIIDA_USER_LAST_NAME: ${AIIDA_USER_LAST_NAME:-}
+      AIIDA_USER_INSTITUTION: ${AIIDA_USER_INSTITUTION:-}
+    volumes:
+      - aiida_profile:/aiida
+      - aiida_repo:/var/lib/aiida-repo
+      - aiida_config:/config
+      - *work-mount
+
+  # Runs AiiDA's worker. Keep at least 8 GB RAM on the host (see README); a daemon killed for memory shows as exit 137.
+  daemon:
+    build: *runtime-build
+    image: aiida-tasks-runtime:latest
+    entrypoint: ["/usr/local/bin/entrypoint-daemon.sh"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment: *runtime-env
+    volumes:
+      - aiida_profile:/aiida
+      - aiida_repo:/var/lib/aiida-repo
+      - aiida_config:/config
+      - *work-mount
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # The HTTP and MCP API (aiida-tasks serve). Published on loopback only; put TLS in front before exposing it.
+  service:
+    build: *runtime-build
+    image: aiida-tasks-runtime:latest
+    command: ["aiida-tasks", "serve", "--host", "0.0.0.0", "--port", "8765"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment:
+      <<: *runtime-env
+      AIIDA_TASKS_ALLOW_CONTAINER_BIND: "1"
+    ports:
+      - "127.0.0.1:${AIIDA_TASKS_PORT:-8765}:8765"
+    volumes:
+      - aiida_profile:/aiida
+      - aiida_repo:/var/lib/aiida-repo
+      - aiida_config:/config
+      - *work-mount
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Only built, never run: `docker compose --profile build build janus-image`. The MD task starts it through the host Docker engine.
+  janus-image:
+    build:
+      context: ./janus
+    image: aiida-tasks-janus:latest
+    profiles: ["build"]
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  aiida_profile:
+  aiida_repo:
+  aiida_config:

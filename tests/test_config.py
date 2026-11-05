@@ -3,7 +3,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from aiida_tasks.config import CONFIG_ENV, Settings, load_settings
+from aiida_tasks.config import (
+    BASE_URL_ENV,
+    CONFIG_ENV,
+    DEFAULT_WORK_DIR,
+    WORK_DIR_ENV,
+    Settings,
+    load_settings,
+)
 
 PRESET = Path(__file__).parent.parent / "src" / "aiida_tasks" / "presets" / "config.example.yaml"
 
@@ -17,7 +24,7 @@ def test_example_preset_loads():
     settings = load_settings(PRESET)
     assert settings.profile == "aiida-tasks"
     assert settings.codes == {
-        "janus": "janus-mace@localhost",
+        "janus": "janus@localhost",
         "feff": "feff@localhost",
         "python": "python@localhost",
     }
@@ -84,3 +91,19 @@ def test_settings_forbid_extra_fields():
             approver_token_file="d",
             nope=1,
         )
+
+
+def test_env_overrides_base_url_and_work_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv(BASE_URL_ENV, "https://vm.example:8765")
+    monkeypatch.setenv(WORK_DIR_ENV, str(tmp_path / "work"))
+    settings = load_settings(PRESET)
+    assert settings.base_url == "https://vm.example:8765"
+    assert settings.work_dir == tmp_path / "work"
+
+
+def test_work_dir_defaults_to_host_bind_path(monkeypatch):
+    monkeypatch.delenv(WORK_DIR_ENV, raising=False)
+    monkeypatch.delenv(BASE_URL_ENV, raising=False)
+    settings = load_settings(PRESET)
+    assert settings.work_dir == DEFAULT_WORK_DIR == Path("/var/lib/aiida-tasks/work")
+    assert settings.base_url == "http://127.0.0.1:8765"

@@ -17,7 +17,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "httpx>=0.27",
-    "mcp>=1.2",
+    "mcp>=2,<3",
+    "packaging>=23",
     "ase>=3.22",
     "pymatgen>=2024.1,<2026",
 ]

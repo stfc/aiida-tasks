@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import anyio
+from mcp import Client
+from starlette.testclient import TestClient
+
+from aiida_tasks.adapters.mcp import build_mcp, mounted_app
+from aiida_tasks.auth import Tokens
+from aiida_tasks.models import (
+    ChainSummary,
+    CheckResponse,
+    Envelope,
+    Issue,
+    PlanSpec,
+    ProposeResponse,
+    ResolvedStep,
+    TaskError,
+    TaskInfo,
+)
+
+PLAN_ID = "plan_0a1b2c3d4e5f"
+TOKENS = Tokens(agent="agent-secret-token", approver="approver-secret-token")
+TOOL_NAMES = {"search_tasks", "propose_run", "check", "list_chains", "get_result"}
+
+
+class FakeBackend:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.propose_error: TaskError | None = None
+
+    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
+        self.calls.append(("search_tasks", query))
+        return [
+            TaskInfo(
+                id="md.mlip.v1",
+                version=1,
+                description="MLIP molecular dynamics",
+                targets=["gpu"],
+                input_schema={"type": "object"},
+                outputs={"traj_output": "TrajectoryData"},
+            )
+        ]
+
+    def propose_run(self, plan: PlanSpec) -> ProposeResponse:
+        self.calls.append(("propose_run", plan))
+        if self.propose_error is not None:
+            raise self.propose_error
+        return ProposeResponse(
+            plan_id=PLAN_ID,
+            approve_url=f"http://127.0.0.1:8765/approve/{PLAN_ID}",
+            state="awaiting_approval",
+            steps=[
+                ResolvedStep(
+                    index=0,
+                    task_id=plan.steps[0].task_id,
+                    version=1,
+                    target="gpu",
+                    inputs=plan.steps[0].inputs,
+                )
+            ],
+            taskset_hash="abc",
+            correlation_id=plan.correlation_id or "none",
+        )
+
+    def check(self, plan_id: str) -> CheckResponse:
+        self.calls.append(("check", plan_id))
+        return CheckResponse(
+            plan_id=plan_id,
+            state="awaiting_approval",
+            steps=[],
+            taskset_hash="abc",
+            correlation_id="none",
+        )
+
+    def list_chains(self, states=None, task_id=None, since=None, active=False):
+        self.calls.append(("list_chains", (states, task_id, since, active)))
+        return [
+            ChainSummary(
+                plan_id=PLAN_ID,
+                state="running",
+                created="2026-11-05T10:00:00",
+                task_ids=["md.mlip.v1"],
+                correlation_id="none",
+            )
+        ]
+
+    def get_result(self, uuid: str) -> Envelope:
+        self.calls.append(("get_result", uuid))
+        return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
+
+
+def _plan_args() -> dict[str, Any]:
+    return {
+        "steps": [
+            {
+                "task_id": "md.mlip.v1",
+                "inputs": {"structure": {"mp_id": "mp-13"}, "steps": 100},
+            },
+            {
+                "task_id": "exafs.ensemble.v1",
+                "inputs": {"trajectory": {"from_step": 0, "output": "traj_output"}},
+            },
+        ],
+        "correlation_id": "run-1",
+    }
+
+
+def _run(backend: FakeBackend, body):
+    async def main():
+        async with Client(build_mcp(backend)) as client:
+            return await body(client)
+
+    return anyio.run(main)
+
+
+def _walk_keys(node: Any):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _walk_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_keys(item)
+
+
+def test_no_approver_tools_exposed():
+    async def body(client):
+        return await client.list_tools()
+
+    tools = _run(FakeBackend(), body).tools
+    assert {tool.name for tool in tools} == TOOL_NAMES
+    assert len(tools) == 5
+
+
+def test_schemas_carry_no_credential_argument():
+    async def body(client):
+        return await client.list_tools()
+
+    for tool in _run(FakeBackend(), body).tools:
+        keys = {key.lower() for key in _walk_keys(tool.input_schema)}
+        assert not any("token" in key or "credential" in key for key in keys), tool.name
+
+
+def test_propose_run_round_trip():
+    backend = FakeBackend()
+
+    async def body(client):
+        return await client.call_tool("propose_run", {"plan": _plan_args()})
+
+    result = _run(backend, body)
+    assert not result.is_error
+    assert result.structured_content["plan_id"] == PLAN_ID
+    assert result.structured_content["approve_url"].endswith(f"/approve/{PLAN_ID}")
+    (name, plan) = backend.calls[0]
+    assert name == "propose_run"
+    assert isinstance(plan, PlanSpec)
+    assert plan.steps[1].inputs["trajectory"] == {"from_step": 0, "output": "traj_output"}
+    assert plan.correlation_id == "run-1"
+
+
+def test_propose_run_rejects_unknown_fields():
+    async def body(client):
+        args = _plan_args()
+        args["steps"][0]["token"] = "leak"
+        return await client.call_tool("propose_run", {"plan": args})
+
+    result = _run(FakeBackend(), body)
+    assert result.is_error
+
+
+def test_task_error_becomes_tool_error_with_issues():
+    backend = FakeBackend()
+    backend.propose_error = TaskError(
+        [Issue(code="max_natoms", message="too many atoms", field="structure", hint="smaller")]
+    )
+
+    async def body(client):
+        return await client.call_tool("propose_run", {"plan": _plan_args()})
+
+    result = _run(backend, body)
+    assert result.is_error
+    payload = json.loads(result.content[0].text.split(": ", 1)[1])
+    assert payload["errors"][0]["code"] == "max_natoms"
+    assert payload["errors"][0]["hint"] == "smaller"
+
+
+def test_read_tools_forward_arguments():
+    backend = FakeBackend()
+
+    async def body(client):
+        await client.call_tool("search_tasks", {"query": "md"})
+        await client.call_tool("check", {"plan_id": PLAN_ID})
+        await client.call_tool(
+            "list_chains",
+            {"states": ["paused"], "task_id": "md.mlip.v1", "active": True},
+        )
+        return await client.call_tool("get_result", {"uuid": "abc-123"})
+
+    result = _run(backend, body)
+    assert result.structured_content["pk"] == 7
+    assert backend.calls[0] == ("search_tasks", "md")
+    assert backend.calls[1] == ("check", PLAN_ID)
+    assert backend.calls[2] == ("list_chains", (["paused"], "md.mlip.v1", None, True))
+    assert backend.calls[3] == ("get_result", "abc-123")
+
+
+def test_check_rejects_malformed_plan_id():
+    async def body(client):
+        return await client.call_tool("check", {"plan_id": "../../etc"})
+
+    assert _run(FakeBackend(), body).is_error
+
+
+def test_http_mount_rejects_missing_and_invalid_tokens():
+    app = mounted_app(FakeBackend(), TOKENS)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as http:
+        missing = http.post("/", json={})
+        invalid = http.post("/", json={}, headers={"Authorization": "Bearer nope"})
+    assert missing.status_code == 401
+    assert invalid.status_code == 401
+    assert missing.json()["errors"][0]["code"] == "unauthorized"
+
+
+def test_http_mount_accepts_agent_token():
+    app = mounted_app(FakeBackend(), TOKENS)
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        },
+    }
+    headers = {
+        "Authorization": f"Bearer {TOKENS.agent}",
+        "Accept": "application/json, text/event-stream",
+    }
+    with TestClient(app, base_url="http://127.0.0.1:8765") as http:
+        response = http.post("/", json=initialize, headers=headers)
+    assert response.status_code == 200
+
+
+def test_http_mount_host_allowlist():
+    app = mounted_app(FakeBackend(), TOKENS, allowed_hosts=["myvm.example:8765"])
+    headers = {
+        "Authorization": f"Bearer {TOKENS.agent}",
+        "Accept": "application/json, text/event-stream",
+    }
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        },
+    }
+    with TestClient(app, base_url="http://myvm.example:8765") as http:
+        allowed = http.post("/", json=initialize, headers=headers)
+        rejected = http.post("/", json=initialize, headers={**headers, "Host": "evil.example:8765"})
+    assert allowed.status_code == 200
+    assert rejected.status_code == 421

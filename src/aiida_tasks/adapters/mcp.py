@@ -1,0 +1,270 @@
+"""MCP transport: the agent-facing tools over the core or a `TasksClient` (duck-typed).
+
+Exposes only the agent operations. Approve, continue and stop are never registered here.
+Targets the `mcp` 2.x SDK (`MCPServer`, formerly `FastMCP`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, MutableMapping, Sequence
+from typing import Annotated, Any, Literal, Protocol, TypeVar
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from aiida_tasks.auth import Tokens, authenticate
+from aiida_tasks.models import (
+    PLAN_STATES,
+    ChainSummary,
+    CheckResponse,
+    Envelope,
+    ErrorResponse,
+    Issue,
+    PlanSpec,
+    ProposeResponse,
+    StepSpec,
+    TaskError,
+    TaskInfo,
+)
+
+T = TypeVar("T")
+
+PlanState = Literal[PLAN_STATES]
+PlanId = Annotated[str, Field(pattern=r"^plan_[0-9a-f]{12}$", description="e.g. plan_0a1b2c3d4e5f")]
+
+INPUTS_HELP = (
+    "Task inputs, as listed by search_tasks. A structure input takes exactly one of: "
+    '{"mp_id": "mp-13"} (Materials Project ID), {"cif": "<CIF text>"}, or {"uuid": "<existing '
+    'StructureData node>"}. To use an output of an earlier step in this plan, pass '
+    '{"from_step": <0-based index of that step>, "output": "<output port name>"}, for example '
+    '{"from_step": 0, "output": "traj_output"}. Do not invent values the task does not list.'
+)
+
+
+class ProposeStep(StepSpec):
+    task_id: str = Field(description="Task ID from search_tasks, e.g. 'md.mlip.v1'.")
+    version: int | None = Field(
+        default=None, description="Pinned task version. Omit to use the latest."
+    )
+    inputs: dict[str, Any] = Field(default_factory=dict, description=INPUTS_HELP)
+    target: str | None = Field(
+        default=None, description="Compute target allowed by policy. Omit for the default."
+    )
+
+
+class ProposePlan(PlanSpec):
+    steps: list[ProposeStep] = Field(
+        min_length=1,
+        description=(
+            "Ordered steps. Each step runs after the previous one finished and its flags "
+            "passed. A step may reference an earlier step's output with from_step."
+        ),
+    )
+    correlation_id: str | None = Field(
+        default=None, description="Caller's own label for this run, echoed back in every reply."
+    )
+    supersedes: str | None = Field(
+        default=None, description="plan_id of an earlier plan that this plan replaces."
+    )
+
+
+class TasksBackend(Protocol):
+    """The methods the MCP tools call. Implemented by `AiidaTasks` and `TasksClient`."""
+
+    def search_tasks(self, query: str | None = None) -> list[TaskInfo]: ...
+
+    def propose_run(self, plan: PlanSpec) -> ProposeResponse: ...
+
+    def check(self, plan_id: str) -> CheckResponse: ...
+
+    def list_chains(
+        self,
+        states: Sequence[str] | None = None,
+        task_id: str | None = None,
+        since: str | None = None,
+        active: bool = False,
+    ) -> list[ChainSummary]: ...
+
+    def get_result(self, uuid: str) -> Envelope: ...
+
+
+SEARCH_DESCRIPTION = (
+    "List the available computational tasks and their input schemas. Call this first, then "
+    "build a plan from the returned task IDs and versions. Optional query filters by text in "
+    "the task ID or description."
+)
+
+PROPOSE_DESCRIPTION = (
+    "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
+    "until a person approves it. The reply contains plan_id, a list of resolved steps with "
+    "predicted outputs and warnings, and approve_url. Show the approve_url to the user and "
+    "tell them a person must open it and approve the plan. Do not treat the plan as running. "
+    "If the reply is an error, its errors list says what to change in the inputs; fix them "
+    "and propose again. Inputs: see the plan schema for the structure forms ({mp_id}, {cif} "
+    'or {uuid}) and for chaining with {"from_step": i, "output": "port"}.'
+)
+
+CHECK_DESCRIPTION = (
+    "Return the status of a plan: its state, each step's state, and the envelope of each "
+    "finished step. A plan can pause on flags (state 'paused', with pause_reason). When that "
+    "happens, explain the failed flags and the pause to the user and wait for them. Do not "
+    "carry on, retry, or change inputs on your own. Quote every value from an envelope with "
+    "its PK, using its cite string (for example 'md.mlip.v1 pk=1234')."
+)
+
+LIST_CHAINS_DESCRIPTION = (
+    "List past and current plans, newest first. Filter by states (any of the plan states), "
+    "task_id (plans containing that task), since (ISO 8601 timestamp, plans created at or "
+    "after it), or active=true for plans still awaiting approval, running or paused."
+)
+
+GET_RESULT_DESCRIPTION = (
+    "Fetch one result by its AiiDA node or process UUID: the envelope with headline values, "
+    "flags, outputs and warnings. Quote values with their PK and cite string."
+)
+
+
+def build_mcp(backend: TasksBackend) -> MCPServer:
+    """Build the MCP server with the five agent tools over `backend`."""
+    server = MCPServer(
+        name="aiida-tasks",
+        instructions=(
+            "Plan and run AiiDA computational chains. Workflow: search_tasks, then "
+            "propose_run, then show the approve_url to the user. A person approves; you never "
+            "can. Use check to follow progress and quote results with their PK."
+        ),
+    )
+
+    @server.tool(name="search_tasks", description=SEARCH_DESCRIPTION)
+    def search_tasks(
+        query: Annotated[
+            str | None, Field(description="Optional text to match in task IDs or descriptions.")
+        ] = None,
+    ) -> list[TaskInfo]:
+        return _guard(lambda: backend.search_tasks(query))
+
+    @server.tool(name="propose_run", description=PROPOSE_DESCRIPTION)
+    def propose_run(plan: ProposePlan) -> ProposeResponse:
+        spec = PlanSpec.model_validate(plan.model_dump())
+        return _guard(lambda: backend.propose_run(spec))
+
+    @server.tool(name="check", description=CHECK_DESCRIPTION)
+    def check(plan_id: PlanId) -> CheckResponse:
+        return _guard(lambda: backend.check(plan_id))
+
+    @server.tool(name="list_chains", description=LIST_CHAINS_DESCRIPTION)
+    def list_chains(
+        states: Annotated[
+            list[PlanState] | None, Field(description="Only plans in these states.")
+        ] = None,
+        task_id: Annotated[
+            str | None, Field(description="Only plans that include this task ID.")
+        ] = None,
+        since: Annotated[
+            str | None, Field(description="ISO 8601 timestamp; plans created at or after it.")
+        ] = None,
+        active: Annotated[
+            bool, Field(description="True: only plans awaiting approval, running or paused.")
+        ] = False,
+    ) -> list[ChainSummary]:
+        return _guard(
+            lambda: backend.list_chains(
+                states=list(states) if states else None,
+                task_id=task_id,
+                since=since,
+                active=active,
+            )
+        )
+
+    @server.tool(name="get_result", description=GET_RESULT_DESCRIPTION)
+    def get_result(
+        uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
+    ) -> Envelope:
+        return _guard(lambda: backend.get_result(uuid))
+
+    return server
+
+
+def mcp_stdio_main(client: TasksBackend) -> None:
+    """Serve the agent tools over stdio, backed by `client` (normally a `TasksClient`)."""
+    build_mcp(client).run("stdio")
+
+
+LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+LOCAL_HOSTS_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+
+
+def mounted_app(
+    backend: TasksBackend,
+    tokens: Tokens,
+    allowed_hosts: list[str] | None = None,
+) -> Callable[..., Any]:
+    """Streamable-HTTP ASGI app for the agent tools, guarded by the bearer token.
+
+    Mount it at /mcp. The MCP session manager runs in the app's lifespan, which a parent
+    Starlette or FastAPI app does not run for a mounted sub-app. The parent must enter it.
+    `allowed_hosts` extends the localhost Host allowlist (e.g. 'myvm.example:8765' or
+    'myvm.example:*'); the same hosts are allowed as http/https Origins.
+    """
+    security = None
+    if allowed_hosts is not None:
+        security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[*LOCAL_HOSTS, *allowed_hosts],
+            allowed_origins=[
+                *LOCAL_HOSTS_ORIGINS,
+                *(f"{scheme}://{host}" for host in allowed_hosts for scheme in ("http", "https")),
+            ],
+        )
+    inner = build_mcp(backend).streamable_http_app(
+        streamable_http_path="/", transport_security=security
+    )
+    inner.add_middleware(_BearerGuard, tokens=tokens)
+    return inner
+
+
+class _BearerGuard:
+    """ASGI middleware: HTTP requests need a valid agent or approver bearer token."""
+
+    def __init__(self, app: Callable[..., Any], *, tokens: Tokens) -> None:
+        self.app = app
+        self.tokens = tokens
+
+    async def __call__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: Callable[..., Any],
+        send: Callable[..., Any],
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        if authenticate(request.headers.get("authorization"), self.tokens) is None:
+            body = ErrorResponse(
+                errors=[
+                    Issue(
+                        code="unauthorized",
+                        message="missing or invalid bearer token",
+                        hint="send Authorization: Bearer <agent token>",
+                    )
+                ]
+            )
+            response = JSONResponse(
+                body.model_dump(), status_code=401, headers={"WWW-Authenticate": "Bearer"}
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _guard(call: Callable[[], T]) -> T:
+    """Run a backend call; turn a TaskError into a tool error carrying its issues as JSON."""
+    try:
+        return call()
+    except TaskError as exc:
+        raise ToolError(ErrorResponse(errors=exc.issues).model_dump_json()) from exc

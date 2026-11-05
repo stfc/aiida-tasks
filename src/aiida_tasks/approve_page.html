@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approve plan</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; background: Canvas; color: CanvasText; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+  h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; border-bottom: 1px solid GrayText; }
+  h3 { font-size: 1rem; margin: 0.25rem 0; }
+  h4 { font-size: 0.9rem; margin: 0.75rem 0 0.25rem; }
+  .notice { border-left: 4px solid #b26a00; padding: 0.5rem 0.75rem; background: rgba(178, 106, 0, 0.1); }
+  .error { color: #b00020; font-weight: 600; }
+  input[type=password] { font: inherit; width: 22rem; max-width: 100%; padding: 0.3rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0; }
+  dt { font-weight: 600; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  pre { background: rgba(127, 127, 127, 0.12); padding: 0.5rem; overflow-x: auto; font-size: 0.85rem; margin: 0; }
+  .step { border: 1px solid GrayText; border-radius: 6px; padding: 0.5rem 0.9rem; margin-bottom: 0.9rem; }
+  .actions { display: flex; gap: 0.6rem; margin-top: 1rem; flex-wrap: wrap; }
+  button { font: inherit; padding: 0.45rem 1rem; border-radius: 5px; border: 1px solid GrayText; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: #1f6feb; color: white; border-color: #1f6feb; }
+  button.danger { background: #b00020; color: white; border-color: #b00020; }
+  fieldset { border: 1px solid GrayText; border-radius: 6px; margin-top: 1rem; }
+  label { display: block; margin: 0.2rem 0; }
+  .hint { font-size: 0.85rem; color: GrayText; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Approve plan <span id="plan-id"></span></h1>
+  <p class="notice">
+    <strong>Approval is by the person.</strong> Approving submits real calculations on your
+    AiiDA profile and allocation. Read every step below first. The agent that proposed this plan
+    cannot approve, continue or stop it; only the approver token you enter here can.
+  </p>
+
+  <form id="auth-form">
+    <label for="token">Approver token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false">
+    <button id="load" class="primary" type="submit">Load plan</button>
+    <p class="hint">
+      The token is kept in this page's memory only. It is not stored, and reloading the page
+      forgets it.
+    </p>
+  </form>
+
+  <p id="message" role="status" aria-live="polite"></p>
+
+  <section id="plan" hidden>
+    <h2>Status</h2>
+    <dl id="status"></dl>
+
+    <h2>Structure</h2>
+    <dl id="structure"></dl>
+
+    <h2>Steps</h2>
+    <div id="steps"></div>
+
+    <h2>Policy</h2>
+    <pre id="policy"></pre>
+
+    <h2>Decision</h2>
+    <fieldset>
+      <legend>Failed flags to override when continuing</legend>
+      <div id="flag-list"></div>
+    </fieldset>
+    <div class="actions">
+      <button id="approve" class="primary" type="button">Approve</button>
+      <button id="continue" type="button">Continue</button>
+      <button id="stop" class="danger" type="button">Stop</button>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  const ACTIVE = ["awaiting_approval", "running", "paused"];
+  const $ = (id) => document.getElementById(id);
+
+  const segments = location.pathname.split("/").filter((s) => s !== "");
+  let planId = "";
+  try {
+    planId = decodeURIComponent(segments[segments.length - 1] || "");
+  } catch (err) {
+    planId = "";
+  }
+  const basePath = location.pathname.replace(/\/approve\/[^/]*\/?$/, "");
+  const planRoute = "/plans/" + encodeURIComponent(planId);
+
+  let token = "";
+  let busy = false;
+  let check = null;
+  let proposal = null;
+
+  function node(tag, text) {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function formatValue(value) {
+    if (value === null || value === undefined) return "none";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function fillDefinitions(target, rows) {
+    target.replaceChildren();
+    for (const [label, value] of rows) {
+      target.append(node("dt", label), node("dd", formatValue(value)));
+    }
+  }
+
+  function jsonBlock(label, value) {
+    return [node("h4", label), node("pre", JSON.stringify(value, null, 2))];
+  }
+
+  function setMessage(text, isError) {
+    const message = $("message");
+    message.textContent = text;
+    message.className = isError ? "error" : "";
+  }
+
+  async function api(method, path, body) {
+    const headers = { Authorization: "Bearer " + token };
+    const init = { method: method, headers: headers };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch(basePath + path, init);
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!response.ok) {
+      const issues = data && Array.isArray(data.errors) ? data.errors : [];
+      const text = issues.map((issue) => issue.message).join("; ");
+      throw new Error(text || "request failed with HTTP " + response.status);
+    }
+    return data;
+  }
+
+  function updateButtons() {
+    const state = check ? check.state : "";
+    $("approve").disabled = busy || state !== "awaiting_approval";
+    $("continue").disabled = busy || state !== "paused";
+    $("stop").disabled = busy || !ACTIVE.includes(state);
+    $("refresh").disabled = busy;
+  }
+
+  function renderStatus() {
+    fillDefinitions($("status"), [
+      ["State", check.state],
+      ["Plan", planId],
+      ["Correlation id", check.correlation_id],
+      ["Task set hash", check.taskset_hash],
+      ["Pause reason", check.pause_reason],
+      ["Daemon delayed", check.delayed ? "yes: the AiiDA daemon is not running" : "no"],
+    ]);
+  }
+
+  function renderStructure() {
+    const structure = proposal.structure;
+    fillDefinitions(
+      $("structure"),
+      structure ? Object.entries(structure) : [["Structure", "not applicable"]]
+    );
+  }
+
+  function renderSteps() {
+    const container = $("steps");
+    container.replaceChildren();
+    for (const step of proposal.steps) {
+      const status = check.steps.find((s) => s.index === step.index);
+      const article = node("article");
+      article.className = "step";
+      article.append(node("h3", "Step " + step.index + ": " + step.task_id + " v" + step.version));
+      const details = node("dl");
+      fillDefinitions(details, [
+        ["Target", step.target],
+        ["Status", status ? status.state : "not started"],
+        ["Failed flags", status && status.failed_flags.length ? status.failed_flags.join(", ") : "none"],
+      ]);
+      article.append(details);
+      article.append(...jsonBlock("Inputs", step.inputs));
+      article.append(...jsonBlock("Predicted sizes and job counts", step.predicted));
+      if (step.warnings.length) {
+        article.append(node("h4", "Warnings"));
+        const list = node("ul");
+        for (const warning of step.warnings) {
+          let text = "[" + warning.severity + "] " + warning.message;
+          if (warning.hint) text += " Hint: " + warning.hint;
+          list.append(node("li", text));
+        }
+        article.append(list);
+      }
+      container.append(article);
+    }
+    if (proposal.steps.length === 0) container.append(node("p", "This plan has no steps."));
+  }
+
+  function renderFlags() {
+    const failed = new Set();
+    for (const step of check.steps) {
+      for (const flag of step.failed_flags) failed.add(flag);
+    }
+    const list = $("flag-list");
+    list.replaceChildren();
+    if (failed.size === 0) {
+      list.append(node("p", "No failed flags on this plan."));
+      return;
+    }
+    for (const flag of [...failed].sort()) {
+      const label = node("label");
+      const box = node("input");
+      box.type = "checkbox";
+      box.value = flag;
+      box.disabled = check.state !== "paused";
+      label.append(box, document.createTextNode(" " + flag));
+      list.append(label);
+    }
+  }
+
+  function render() {
+    $("plan").hidden = false;
+    renderStatus();
+    renderStructure();
+    renderSteps();
+    $("policy").textContent = JSON.stringify(proposal.policy, null, 2);
+    renderFlags();
+    updateButtons();
+  }
+
+  async function loadPlan() {
+    const typed = $("token").value.trim();
+    $("token").value = "";
+    if (typed) token = typed;
+    if (!token) {
+      setMessage("Enter your approver token first.", true);
+      return;
+    }
+    if (!planId) {
+      setMessage("No plan id in this URL.", true);
+      return;
+    }
+    busy = true;
+    updateButtons();
+    setMessage("Loading plan...");
+    try {
+      const [loadedProposal, loadedCheck] = await Promise.all([
+        api("GET", planRoute + "/proposal"),
+        api("GET", planRoute),
+      ]);
+      proposal = loadedProposal;
+      check = loadedCheck;
+      setMessage("");
+      render();
+    } catch (err) {
+      setMessage(err.message, true);
+    } finally {
+      busy = false;
+      updateButtons();
+    }
+  }
+
+  async function act(action) {
+    busy = true;
+    updateButtons();
+    try {
+      let result;
+      if (action === "continue") {
+        const flags = Array.from(document.querySelectorAll("#flag-list input:checked")).map(
+          (box) => box.value
+        );
+        result = await api("POST", planRoute + "/continue", { override_flags: flags });
+      } else {
+        result = await api("POST", planRoute + "/" + action);
+      }
+      check = result;
+      setMessage("Plan is now " + result.state + ".");
+      render();
+    } catch (err) {
+      setMessage(err.message, true);
+    } finally {
+      busy = false;
+      updateButtons();
+    }
+  }
+
+  $("plan-id").textContent = planId;
+  $("auth-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadPlan();
+  });
+  $("refresh").addEventListener("click", loadPlan);
+  $("approve").addEventListener("click", () => act("approve"));
+  $("continue").addEventListener("click", () => act("continue"));
+  $("stop").addEventListener("click", () => act("stop"));
+  updateButtons();
+})();
+</script>
+</body>
+</html>
