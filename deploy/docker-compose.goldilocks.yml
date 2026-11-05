@@ -44,7 +44,11 @@ services:
       GOLDILOCKS_AIIDA_TASKS_ENABLED: "1"
       GOLDILOCKS_AIIDA_TASKS_URL: http://service:8765
       # Cloud models (chosen in the UI) use the keys entered in the UI, stored in the goldilocks_home volume.
-      # Ollama is not part of this stack; GOLDILOCKS_AGENT_MODEL is deliberately unset.
+      # Ollama is not part of this stack. The three variables below are passthrough only: empty (unset) keeps the
+      # UI-chosen models. Setting GOLDILOCKS_AGENT_MODEL overrides the UI model selector for every chat.
+      GOLDILOCKS_AGENT_MODEL: ${GOLDILOCKS_AGENT_MODEL:-}
+      VLLM_API_BASE: ${VLLM_API_BASE:-}
+      HOSTED_VLLM_API_KEY: ${HOSTED_VLLM_API_KEY:-}
       GOLDILOCKS_CORE_PATH: /opt/goldilocks-core
     ports:
       - "127.0.0.1:${GOLDILOCKS_PORT:-8080}:8080"

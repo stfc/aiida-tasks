@@ -191,6 +191,21 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
 6. **LLM key**: in the goldilocks settings panel, enter the key for the provider you want (Anthropic, Google or
    OpenAI) and choose its model. The key is saved in `config.toml` in the `goldilocks_home` volume, mode 0600.
    It is never written to a file in the repo or to `.env`. Ollama is not part of this stack.
+
+   **OpenAI-compatible endpoint (e.g. OpenCode Go)**: set these in `deploy/.env`, then `up -d` again
+   (only `goldilocks` is recreated by this):
+   ```bash
+   GOLDILOCKS_AGENT_MODEL=hosted_vllm/glm-5.3
+   VLLM_API_BASE=https://opencode.ai/zen/go/v1          # older docs; newer: https://opencode.ai/inference/go/openai/v1
+   ```
+   Then, in the UI settings, paste the endpoint key into the **OpenAI** field and press Save. The key goes through
+   the UI only; `HOSTED_VLLM_API_KEY` stays unset, so the key is never written to `.env`.
+   - The override wins over the model selector, so every chat goes to the endpoint whatever model is picked.
+     Unset `GOLDILOCKS_AGENT_MODEL` and `VLLM_API_BASE` to go back to the UI's own choice.
+   - The base URL is uncertain: OpenCode Go's docs have used two. Check which one answers with
+     `curl -sS <VLLM_API_BASE>/models` (a 401 means the URL is right and the key is missing).
+   - Tool-calling quality with these open models is unproven here. Check tool use before relying on it.
+   - Privacy: prompts and any data in the chat, including dataset content, leave the VM for that provider's servers.
 7. **Demo prompt** (suggested; this exact wording is not in the repo):
    > Which AiiDA tasks are available? Propose a small exafs.ensemble.v1 run on Cu (mp-30) with few steps, then
    > give me the approval link and wait for my go-ahead.
