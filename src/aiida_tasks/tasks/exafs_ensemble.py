@@ -479,6 +479,22 @@ class ExafsEnsembleTask(Task):
             if value is not None and unit is not None:
                 headline[key] = {"value": value, "unit": unit, "cite": cite}
 
+        outputs = _outputs(raw["artifacts"])
+        extra: dict[str, Any] = {
+            "partial": raw["partial"],
+            "results": results,
+            "units": units,
+            "inputs": raw["inputs"],
+            "lineage": raw["lineage"],
+            "exit_hint": {
+                "name": exit_info["name"],
+                "cause": exit_info["cause"],
+                "remedy": exit_info["remedy"],
+            },
+        }
+        if "archive" in outputs:
+            extra["series_url"] = f"/results/{node.uuid}/series"
+
         return Envelope(
             task_id=self.id,
             task_version=self.version,
@@ -491,20 +507,9 @@ class ExafsEnsembleTask(Task):
             },
             headline=headline,
             flags=_flags(raw),
-            outputs=_outputs(raw["artifacts"]),
+            outputs=outputs,
             warnings=list(raw["warnings"]),
-            extra={
-                "partial": raw["partial"],
-                "results": results,
-                "units": units,
-                "inputs": raw["inputs"],
-                "lineage": raw["lineage"],
-                "exit_hint": {
-                    "name": exit_info["name"],
-                    "cause": exit_info["cause"],
-                    "remedy": exit_info["remedy"],
-                },
-            },
+            extra=extra,
         )
 
     def flags(self, node: Any) -> dict[str, bool | None]:

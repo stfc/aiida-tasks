@@ -139,6 +139,15 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     def get_result(uuid: str) -> Envelope:
         return core.get_result(uuid)
 
+    @app.get("/results/{uuid}/series", dependencies=agent_only)
+    def get_series(
+        uuid: str,
+        fmt: str = Query(default="series", alias="format"),
+        max_points: int | None = None,
+        view: str = "chi_k",
+    ) -> dict[str, Any]:
+        return core.get_series(uuid, fmt=fmt, max_points=max_points, view=view)
+
     @app.post("/plans/{plan_id}/approve", response_model=CheckResponse, dependencies=approver_only)
     def approve(plan_id: str) -> CheckResponse:
         return core.approve(plan_id)

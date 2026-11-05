@@ -13,9 +13,11 @@ Everything runs in containers: PostgreSQL, RabbitMQ, the AiiDA daemon, the aiida
   that the kernel kills it, and the only symptom is exit 137.
 - Checkouts next to this repo (paths are set in `deploy/.env`):
   - `aiida-feff` with the `agent-api` modules (`FEFF_SRC`, default `../../stfc_aiida-feff`);
-  - `aiida-mlip` main, 0.6 once released (`MLIP_SRC`, default `../../aiida-mlip`).
+  - `aiida-mlip` main, 0.6 once released (`MLIP_SRC`, default `../../aiida-mlip`);
+  - `md-exafs` 0.3.1 or later, which provides the plot-ready results series (`MDEXAFS_SRC`, default
+    `../../md-exafs`). It is installed after aiida-feff so it replaces the released md-exafs.
 
-  Both are copied into the runtime image. Nothing is installed on the host.
+  All three are copied into the runtime image. Nothing is installed on the host.
 
 ## One-time host setup
 
@@ -146,7 +148,7 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 | Symptom | Cause and fix |
 |---|---|
 | `POSTGRES_PASSWORD must be set` | `deploy/.env` is missing or incomplete. |
-| Build fails with "build context ... not found" | `FEFF_SRC` or `MLIP_SRC` in `deploy/.env` does not point at a checkout. |
+| Build fails with "build context ... not found" | `FEFF_SRC`, `MLIP_SRC` or `MDEXAFS_SRC` in `deploy/.env` does not point at a checkout. |
 | `init` exits non-zero | `docker compose ... logs init`. |
 | `permission denied ... docker.sock` in the daemon or service | Set `DOCKER_GID` to the host's docker group (`getent group docker`), then `up -d` again. |
 | Daemon exits with code 137 | Out of memory. Check `free -h` and `docker stats`; the host needs at least 8 GB free. Restart policy brings it back. |
@@ -162,7 +164,7 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
 `container_name`, no `external` networks or volumes. Only two loopback ports are published: `8765` (API) and
 `8080` (goldilocks UI). PostgreSQL and RabbitMQ publish nothing.
 
-1. **Sync** from the laptop (copies four trees to `/home/ubuntu/coding/goldilocks_aiida/`, never touches
+1. **Sync** from the laptop (copies five trees to `/home/ubuntu/coding/goldilocks_aiida/`, never touches
    anything else there, and never deletes the VM's `deploy/.env` or the work folder):
    ```bash
    scripts/sync-to-vm.sh --dry-run   # first, to see the changes

@@ -393,6 +393,7 @@ Blocking the first build:
 
 1. aiida-mlip 0.6 release.
 2. aiida-feff 0.1.0a2 release including `agent-api`.
+- md-exafs 0.3.1 release (the results series API used by `GET /results/{uuid}/series`). Until then the image is built from the local `series-api` checkout.
 
 Not blocking:
 

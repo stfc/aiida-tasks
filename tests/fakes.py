@@ -136,6 +136,18 @@ class FakeCore:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
         return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
 
+    def get_series(
+        self,
+        uuid: str,
+        fmt: str = "series",
+        max_points: int | None = None,
+        view: str = "chi_k",
+    ) -> dict[str, Any]:
+        self._record("get_series", uuid, fmt=fmt, max_points=max_points, view=view)
+        if uuid != RESULT_UUID:
+            raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
+        return {"schema_version": 1, "overall": {"k": [1.0], "chi": [0.5]}}
+
     def approve(self, plan_id: str) -> CheckResponse:
         self._record("approve", plan_id)
         state = self._plan_state(plan_id)

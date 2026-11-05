@@ -103,6 +103,22 @@ def test_get_result_returns_envelope(agent):
     assert envelope.uuid == RESULT_UUID
 
 
+def test_get_series_sends_the_query_and_returns_the_payload(agent, core):
+    series = agent.get_series(RESULT_UUID, fmt="vega-lite", max_points=300, view="frames")
+    assert series["schema_version"] == 1
+    assert core.calls[-1] == (
+        "get_series",
+        (RESULT_UUID,),
+        {"fmt": "vega-lite", "max_points": 300, "view": "frames"},
+    )
+
+
+def test_get_series_unknown_uuid_raises_task_error(agent):
+    with pytest.raises(TaskError) as excinfo:
+        agent.get_series("00000000-0000-0000-0000-000000000000")
+    assert excinfo.value.status == 404
+
+
 def test_unknown_result_raises_task_error_with_status(agent):
     with pytest.raises(TaskError) as excinfo:
         agent.get_result("00000000-0000-0000-0000-000000000000")

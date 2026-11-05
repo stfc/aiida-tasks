@@ -22,6 +22,7 @@ x-runtime-build: &runtime-build
   additional_contexts:
     feff: ${FEFF_SRC:-../../stfc_aiida-feff}
     mlip: ${MLIP_SRC:-../../aiida-mlip}
+    mdexafs: ${MDEXAFS_SRC:-../../md-exafs}
 
 x-work-mount: &work-mount "${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}"
 

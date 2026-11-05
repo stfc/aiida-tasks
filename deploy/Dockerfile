@@ -3,6 +3,7 @@
 # Build (from the repo root, see Makefile):
 #   podman build --build-context feff=<aiida-feff checkout> \
 #                --build-context mlip=<aiida-mlip checkout> \
+#                --build-context mdexafs=<md-exafs checkout> \
 #                -f deploy/Dockerfile -t aiida-tasks-dev:latest .
 #
 # At runtime the host repo is bind-mounted over /app; the editable install
@@ -30,6 +31,11 @@ RUN rm -rf /opt/aiida-feff/.git /opt/aiida-feff/.venv \
            /opt/aiida-mlip/.git /opt/aiida-mlip/.venv \
     && uv pip install --system --constraint /etc/uv-constraints.txt \
          -e /opt/aiida-feff -e /opt/aiida-mlip
+
+# Installed after aiida-feff so it replaces the released md-exafs (aiida-feff allows >=0.3.0,<0.4).
+COPY --from=mdexafs . /opt/md-exafs
+RUN rm -rf /opt/md-exafs/.git /opt/md-exafs/.venv \
+    && uv pip install --system --constraint /etc/uv-constraints.txt -e /opt/md-exafs
 
 COPY deploy/feff8l-wrapper.sh /tmp/feff8l-wrapper.sh
 RUN LARCH_BIN="$(python -c 'import larch, os; print(os.path.join(os.path.dirname(larch.__file__), "bin", "linux64"))')" \

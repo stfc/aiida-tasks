@@ -390,6 +390,26 @@ class TestSummarise:
         assert envelope.flags["no_partial_failure"] is True
         assert envelope.flags["archive_present"] is False
 
+    def test_no_archive_means_no_series_url(self):
+        node = _workchain(ProcessState.FINISHED, exit_status=0)
+        assert "series_url" not in ExafsEnsembleTask().summarise(node).extra
+
+    def test_archive_output_adds_a_relative_series_url(self, tmp_path):
+        import numpy as np
+        from core_stubs import attach_archive
+        from md_exafs import EnsembleWriter
+
+        k = np.arange(0.05, 16.0, 0.05)
+        path = tmp_path / "ensemble_results.h5"
+        with EnsembleWriter(path, k_grid=k) as writer:
+            writer.set_overall_average(k, np.sin(k))
+        node = _workchain(ProcessState.FINISHED, exit_status=0)
+        archive = attach_archive(node, path)
+
+        envelope = ExafsEnsembleTask().summarise(node)
+        assert envelope.outputs["archive"] == archive.uuid
+        assert envelope.extra["series_url"] == f"/results/{node.uuid}/series"
+
     def test_envelope_serialises_to_json(self):
         node = _workchain(ProcessState.FINISHED, exit_status=300)
         payload = json.loads(ExafsEnsembleTask().summarise(node).model_dump_json())

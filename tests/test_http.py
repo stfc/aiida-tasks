@@ -21,6 +21,7 @@ AGENT_ROUTES = [
     ("GET", f"/plans/{PLAN_ID}", None),
     ("GET", f"/plans/{PLAN_ID}/proposal", None),
     ("GET", f"/results/{RESULT_UUID}", None),
+    ("GET", f"/results/{RESULT_UUID}/series", None),
 ]
 APPROVER_ROUTES = [
     ("POST", f"/plans/{PLAN_ID}/approve", None, "awaiting_approval"),
@@ -178,3 +179,35 @@ def test_anonymous_requests_are_logged_as_none(client, caplog):
     message = caplog.records[-1].getMessage()
     assert "status=401" in message
     assert "principal=none" in message
+
+
+def test_series_route_passes_query_to_core(client, core):
+    response = client.get(
+        f"/results/{RESULT_UUID}/series?format=vega-lite&max_points=200&view=chi_r", headers=AGENT
+    )
+    assert response.status_code == 200
+    assert core.calls[-1] == (
+        "get_series",
+        (RESULT_UUID,),
+        {"fmt": "vega-lite", "max_points": 200, "view": "chi_r"},
+    )
+
+
+def test_series_route_defaults(client, core):
+    client.get(f"/results/{RESULT_UUID}/series", headers=AGENT)
+    assert core.calls[-1][2] == {"fmt": "series", "max_points": None, "view": "chi_k"}
+
+
+def test_series_route_errors_are_structured(client):
+    unknown = client.get("/results/00000000-0000-0000-0000-000000000000/series", headers=AGENT)
+    assert unknown.status_code == 404
+    assert unknown.json()["errors"][0]["code"] == "unknown_node"
+    bad = client.get(f"/results/{RESULT_UUID}/series?max_points=many", headers=AGENT)
+    assert bad.status_code == 422
+    assert bad.json()["errors"][0]["field"] == "max_points"
+
+
+def test_series_route_does_not_run_without_a_valid_token(client, core):
+    client.get(f"/results/{RESULT_UUID}/series")
+    client.get(f"/results/{RESULT_UUID}/series", headers=BAD)
+    assert core.calls == []

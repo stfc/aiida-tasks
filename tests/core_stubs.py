@@ -239,6 +239,18 @@ def finish(node, *, exit_status: int = 0, flag_ok: bool = True, outputs=None) ->
         data.store()
 
 
+def attach_archive(workchain, archive_file):
+    """Store `archive_file` as an ExafsArchiveData made by a calcfunction, returned by `workchain`."""
+    from aiida_feff.data.archive import ExafsArchiveData
+
+    calc = orm.CalcFunctionNode().store()
+    archive = ExafsArchiveData(file=str(archive_file))
+    archive.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
+    archive.store()
+    archive.base.links.add_incoming(workchain, link_type=LinkType.RETURN, link_label="archive")
+    return archive
+
+
 def make_trajectory(n_frames: int, symbols=("Si",), periodic: bool = True) -> orm.TrajectoryData:
     n = len(symbols)
     positions = np.zeros((n_frames, n, 3))

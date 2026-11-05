@@ -88,6 +88,23 @@ class TasksClient:
         data = self._request("GET", f"/results/{_segment(uuid)}")
         return Envelope.model_validate(data)
 
+    def get_series(
+        self,
+        uuid: str,
+        fmt: str = "series",
+        max_points: int | None = None,
+        view: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"format": fmt}
+        if max_points is not None:
+            params["max_points"] = max_points
+        if view is not None:
+            params["view"] = view
+        data: dict[str, Any] = self._request(
+            "GET", f"/results/{_segment(uuid)}/series", params=params
+        )
+        return data
+
     def approve(self, plan_id: str) -> CheckResponse:
         data = self._request("POST", f"/plans/{_segment(plan_id)}/approve")
         return CheckResponse.model_validate(data)

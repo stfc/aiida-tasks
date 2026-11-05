@@ -4,7 +4,7 @@
 #   scripts/sync-to-vm.sh            # sync
 #   scripts/sync-to-vm.sh --dry-run  # show what would change, touch nothing
 #
-# Writes only under $REMOTE_ROOT on the VM. --delete removes stale files inside those four trees only. The VM's
+# Writes only under $REMOTE_ROOT on the VM. --delete removes stale files inside those five trees only. The VM's
 # deploy/.env and the work folder ($REMOTE_ROOT/work) are never in a transfer set, so they are never deleted.
 set -euo pipefail
 
@@ -14,6 +14,7 @@ REMOTE_ROOT="/home/ubuntu/coding/goldilocks_aiida"
 AIIDA_TASKS_SRC="$(cd "$(dirname "$0")/.." && pwd)"
 AIIDA_FEFF_SRC="/Users/jks/.local/share/opencode/worktree/3f3a2b/agent-api"
 AIIDA_MLIP_SRC="/Users/jks/coding/aiida-mlip"
+MDEXAFS_SRC="/Users/jks/coding/alc-dls-exafs-series"
 GOLDILOCKS_SRC="/Users/jks/orca/goldilocks-agent-aiida-tasks"
 
 DRY_RUN=0
@@ -26,6 +27,7 @@ TREES=(
     "$AIIDA_TASKS_SRC aiida-tasks"
     "$AIIDA_FEFF_SRC aiida-feff"
     "$AIIDA_MLIP_SRC aiida-mlip"
+    "$MDEXAFS_SRC md-exafs"
     "$GOLDILOCKS_SRC goldilocks-agent"
 )
 

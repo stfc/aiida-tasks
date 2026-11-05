@@ -135,6 +135,14 @@ def test_no_approver_tools_exposed():
     assert len(tools) == 5
 
 
+def test_series_is_not_an_mcp_tool():
+    async def body(client):
+        return await client.list_tools()
+
+    names = {tool.name for tool in _run(FakeBackend(), body).tools}
+    assert not any("series" in name for name in names)
+
+
 def test_schemas_carry_no_credential_argument():
     async def body(client):
         return await client.list_tools()

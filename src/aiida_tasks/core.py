@@ -71,6 +71,12 @@ _OPTIONAL_CODE_ROLES = frozenset({"python"})
 _PREDICTION_FIELDS = frozenset(f.name for f in fields(Prediction))
 _SKIP_ADVANCE_STATES = ("awaiting_approval", "finished", "failed", "stopped", "superseded")
 
+SERIES_FORMATS = ("series", "vega-lite")
+MIN_SERIES_POINTS = 16
+DEFAULT_SERIES_POINTS = 1000
+MAX_SERIES_POINTS = 4000
+MAX_SERIES_BYTES = 8 * 1024 * 1024
+
 Submitter = Callable[[Any, dict[str, Any]], Any]
 
 
@@ -316,6 +322,17 @@ class AiidaTasks:
 
     def get_result(self, uuid: str) -> Envelope | dict[str, Any]:
         return self.worker.run(self._get_result, uuid)
+
+    def get_series(
+        self,
+        uuid: str,
+        fmt: str = "series",
+        max_points: int | None = None,
+        view: str = "chi_k",
+    ) -> dict[str, Any]:
+        """Plot-ready series (`fmt="series"`) or a Vega-Lite spec (`fmt="vega-lite"`, one `view`)
+        of an EXAFS ensemble archive. `uuid` is the workchain or its archive output."""
+        return self.worker.run(self._get_series, uuid, fmt, max_points, view)
 
     def reconcile(self) -> dict[str, Any]:
         return self.reconciler.reconcile()
@@ -1143,13 +1160,7 @@ class AiidaTasks:
         return self._respond(plan_id)
 
     def _get_result(self, uuid: str) -> Envelope | dict[str, Any]:
-        try:
-            node = orm.load_node(uuid=uuid)
-        except (NotExistent, MultipleObjectsError, ValueError) as exc:
-            raise TaskError(
-                [Issue(code="unknown_node", message=f"no node with UUID {uuid}", field="uuid")],
-                status=404,
-            ) from exc
+        node = _load_node(uuid)
         extras = node.base.extras
         task_id = extras.get("task_id", None)
         if task_id is not None:
@@ -1164,6 +1175,112 @@ class AiidaTasks:
             else:
                 return task.summarise(node)
         return {"uuid": node.uuid, "pk": node.pk, "type": node.node_type, "label": node.label}
+
+    def _get_series(self, uuid: str, fmt: str, max_points: int | None, view: str) -> dict[str, Any]:
+        from md_exafs.archive_series import (
+            VIEWS,
+            ViewUnavailableError,
+            archive_series,
+            series_to_vega_lite,
+        )
+
+        _check_series_params(fmt, max_points, view, VIEWS)
+        archive = _archive_node(_load_node(uuid))
+        try:
+            with archive.as_path() as path:
+                series = archive_series(
+                    path, max_points=DEFAULT_SERIES_POINTS if max_points is None else max_points
+                )
+            result = series if fmt == "series" else series_to_vega_lite(series, view=view)
+        except ViewUnavailableError as exc:
+            raise TaskError(
+                [Issue(code="view_unavailable", message=str(exc), field="view")], status=409
+            ) from exc
+        except ValueError as exc:
+            raise TaskError(
+                [Issue(code="archive_not_plottable", message=str(exc), field="uuid")], status=409
+            ) from exc
+        except OSError as exc:
+            raise TaskError(
+                [Issue(code="archive_unreadable", message=f"cannot read the archive: {exc}")],
+                status=500,
+            ) from exc
+        size = len(json.dumps(result, separators=(",", ":")))
+        if size > MAX_SERIES_BYTES:
+            raise TaskError(
+                [
+                    Issue(
+                        code="series_too_large",
+                        message=f"the series is {size} bytes; the limit is {MAX_SERIES_BYTES}",
+                        field="max_points",
+                        hint="request fewer points with max_points",
+                    )
+                ],
+                status=413,
+            )
+        return result
+
+
+def _load_node(uuid: str) -> Any:
+    try:
+        return orm.load_node(uuid=uuid)
+    except (NotExistent, MultipleObjectsError, ValueError) as exc:
+        raise TaskError(
+            [Issue(code="unknown_node", message=f"no node with UUID {uuid}", field="uuid")],
+            status=404,
+        ) from exc
+
+
+def _archive_node(node: Any) -> Any:
+    """The `ExafsArchiveData` behind `node`: the node itself or its `archive` output."""
+    from aiida_feff.data.archive import ExafsArchiveData
+
+    if isinstance(node, ExafsArchiveData):
+        return node
+    outgoing = (
+        node.base.links.get_outgoing(link_label_filter="archive").all()
+        if isinstance(node, orm.ProcessNode)
+        else []
+    )
+    if outgoing and isinstance(outgoing[0].node, ExafsArchiveData):
+        return outgoing[0].node
+    raise TaskError(
+        [
+            Issue(
+                code="no_archive",
+                message=f"node {node.uuid} has no EXAFS archive output",
+                field="uuid",
+                hint="use the UUID of a finished exafs.ensemble.v1 step",
+            )
+        ],
+        status=409,
+    )
+
+
+def _check_series_params(fmt: str, max_points: int | None, view: str, views: tuple[str, ...]):
+    issues = []
+    if fmt not in SERIES_FORMATS:
+        issues.append(
+            Issue(
+                code="invalid_format",
+                message=f"format must be one of {SERIES_FORMATS}",
+                field="format",
+            )
+        )
+    if view not in views:
+        issues.append(
+            Issue(code="invalid_view", message=f"view must be one of {views}", field="view")
+        )
+    if max_points is not None and not MIN_SERIES_POINTS <= max_points <= MAX_SERIES_POINTS:
+        issues.append(
+            Issue(
+                code="invalid_max_points",
+                message=f"max_points must be between {MIN_SERIES_POINTS} and {MAX_SERIES_POINTS}",
+                field="max_points",
+            )
+        )
+    if issues:
+        raise TaskError(issues, status=422)
 
 
 def _mp_fetcher_from_env(env_name: str) -> Callable[[str], Any]:

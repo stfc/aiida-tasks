@@ -3,6 +3,7 @@
 # Build (the compose file does this; context is the repo root):
 #   docker build --build-context feff=<aiida-feff checkout> \
 #                --build-context mlip=<aiida-mlip checkout> \
+#                --build-context mdexafs=<md-exafs checkout> \
 #                -f deploy/Dockerfile.service -t aiida-tasks-runtime:latest .
 #
 # Unlike deploy/Dockerfile (dev, bind-mounted source, [testing] extra), the source is copied in and
@@ -43,6 +44,12 @@ RUN rm -rf /opt/aiida-feff/.git /opt/aiida-feff/.venv \
            /opt/aiida-mlip/.git /opt/aiida-mlip/.venv \
     && uv pip install --system --constraint /etc/uv-constraints.txt /opt/aiida-feff /opt/aiida-mlip \
     && rm -rf /opt/aiida-feff /opt/aiida-mlip
+
+# Installed after aiida-feff so it replaces the released md-exafs (aiida-feff allows >=0.3.0,<0.4).
+COPY --from=mdexafs . /opt/md-exafs
+RUN rm -rf /opt/md-exafs/.git /opt/md-exafs/.venv \
+    && uv pip install --system --constraint /etc/uv-constraints.txt /opt/md-exafs \
+    && rm -rf /opt/md-exafs
 
 COPY . /src/aiida-tasks
 RUN uv pip install --system --constraint /etc/uv-constraints.txt /src/aiida-tasks \
