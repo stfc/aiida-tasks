@@ -144,12 +144,19 @@ class FakeCore:
         self,
         uuid: str,
         fmt: str = "series",
-        max_points: int | None = None,
         view: str | None = None,
         ft_params: dict[str, Any] | None = None,
+        max_frames: int | None = None,
+        max_sites: int | None = None,
     ) -> dict[str, Any]:
         self._record(
-            "get_series", uuid, fmt=fmt, max_points=max_points, view=view, ft_params=ft_params
+            "get_series",
+            uuid,
+            fmt=fmt,
+            view=view,
+            ft_params=ft_params,
+            max_frames=max_frames,
+            max_sites=max_sites,
         )
         if uuid != RESULT_UUID:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)

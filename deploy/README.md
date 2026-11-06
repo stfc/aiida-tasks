@@ -141,7 +141,9 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 `GET /results/{uuid}/series` (agent or approver token) takes the workchain or its `archive` output UUID:
 
 - `format=series` (default) or `format=vega-lite` with `view=chi_k|chi_r|sites|frames` (chi_k by default).
-  `max_points` thins each curve: default 500 for `series`, 1000 for `vega-lite`, at most 4000.
+  `max_frames` (1 to 50, default 20) and `max_sites` (1 to 100, default 50) cap the per-frame and
+  per-site spectra. A response over 8 MiB is 413 `series_too_large`; request a smaller breakdown.
+  The overall average is always included.
 - Optional Fourier-transform parameters: `kmin`, `kmax`, `dk`, `rmax` (floats; rmax at most 30 A),
   `window` (hanning, parzen, welch, gaussian, sine or kaiser) and `kweight` (integer 0 to 4). Supply
   any subset; omit them all to use the archive's stored values. The response then has

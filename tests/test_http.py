@@ -183,13 +183,20 @@ def test_anonymous_requests_are_logged_as_none(client, caplog):
 
 def test_series_route_passes_query_to_core(client, core):
     response = client.get(
-        f"/results/{RESULT_UUID}/series?format=vega-lite&max_points=200&view=chi_r", headers=AGENT
+        f"/results/{RESULT_UUID}/series?format=vega-lite&max_frames=4&max_sites=9&view=chi_r",
+        headers=AGENT,
     )
     assert response.status_code == 200
     assert core.calls[-1] == (
         "get_series",
         (RESULT_UUID,),
-        {"fmt": "vega-lite", "max_points": 200, "view": "chi_r", "ft_params": None},
+        {
+            "fmt": "vega-lite",
+            "view": "chi_r",
+            "ft_params": None,
+            "max_frames": 4,
+            "max_sites": 9,
+        },
     )
 
 
@@ -197,9 +204,10 @@ def test_series_route_defaults(client, core):
     client.get(f"/results/{RESULT_UUID}/series", headers=AGENT)
     assert core.calls[-1][2] == {
         "fmt": "series",
-        "max_points": None,
         "view": None,
         "ft_params": None,
+        "max_frames": None,
+        "max_sites": None,
     }
 
 
@@ -230,9 +238,9 @@ def test_series_route_errors_are_structured(client):
     unknown = client.get("/results/00000000-0000-0000-0000-000000000000/series", headers=AGENT)
     assert unknown.status_code == 404
     assert unknown.json()["errors"][0]["code"] == "unknown_node"
-    bad = client.get(f"/results/{RESULT_UUID}/series?max_points=many", headers=AGENT)
+    bad = client.get(f"/results/{RESULT_UUID}/series?max_frames=many", headers=AGENT)
     assert bad.status_code == 422
-    assert bad.json()["errors"][0]["field"] == "max_points"
+    assert bad.json()["errors"][0]["field"] == "max_frames"
 
 
 def test_series_route_does_not_run_without_a_valid_token(client, core):

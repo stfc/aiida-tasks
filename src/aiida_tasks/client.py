@@ -95,16 +95,19 @@ class TasksClient:
         self,
         uuid: str,
         fmt: str = "series",
-        max_points: int | None = None,
         view: str | None = None,
         ft_params: dict[str, Any] | None = None,
+        max_frames: int | None = None,
+        max_sites: int | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"format": fmt}
-        if max_points is not None:
-            params["max_points"] = max_points
         if view is not None:
             params["view"] = view
         params.update({k: v for k, v in (ft_params or {}).items() if v is not None})
+        if max_frames is not None:
+            params["max_frames"] = max_frames
+        if max_sites is not None:
+            params["max_sites"] = max_sites
         data: dict[str, Any] = self._request(
             "GET", f"/results/{_segment(uuid)}/series", params=params
         )

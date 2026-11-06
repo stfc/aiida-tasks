@@ -144,8 +144,9 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     def get_series(
         uuid: str,
         fmt: str = Query(default="series", alias="format"),
-        max_points: int | None = None,
         view: str | None = None,
+        max_frames: int | None = None,
+        max_sites: int | None = None,
         kmin: float | None = None,
         kmax: float | None = None,
         dk: float | None = None,
@@ -157,9 +158,9 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
 
         `format=series` (default) returns the JSON series; `format=vega-lite` returns one
         Vega-Lite spec for `view` (chi_k by default; chi_k, chi_r, sites or frames).
-        `max_points` thins each curve (min/max per bucket): default 500 for `format=series`,
-        1000 for `format=vega-lite`, 16 to 4000. `view` limits the series to the sections
-        that view plots (format=series with no view returns sites and frames too).
+        `view` limits the series to the sections that view plots (format=series with no view
+        returns sites and frames too). `max_frames` (1 to 50) and `max_sites` (1 to 100) cap the
+        per-frame and per-site spectra, evenly subsampled; the defaults are 20 and 50.
 
         Fourier-transform parameters are optional; omit them all to use the archive's stored
         values. `kmin`, `kmax`, `dk` and `rmax` are floats (rmax at most 30 A), `window` is
@@ -183,9 +184,10 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
         return core.get_series(
             uuid,
             fmt=fmt,
-            max_points=max_points,
             view=view,
             ft_params=ft_params or None,
+            max_frames=max_frames,
+            max_sites=max_sites,
         )
 
     @app.post("/plans/{plan_id}/approve", response_model=CheckResponse, dependencies=approver_only)

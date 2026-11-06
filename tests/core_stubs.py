@@ -240,7 +240,7 @@ def finish(node, *, exit_status: int = 0, flag_ok: bool = True, outputs=None) ->
 
 
 def attach_archive(workchain, archive_file):
-    """Store `archive_file` as an ExafsArchiveData made by a calcfunction, returned by `workchain`."""
+    """Store `archive_file` as an ExafsArchiveData from a calcfunction, returned by `workchain`."""
     from aiida_feff.data.archive import ExafsArchiveData
 
     calc = orm.CalcFunctionNode().store()

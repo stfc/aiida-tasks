@@ -111,12 +111,18 @@ def test_get_result_returns_descriptor_for_data_nodes(agent):
 
 
 def test_get_series_sends_the_query_and_returns_the_payload(agent, core):
-    series = agent.get_series(RESULT_UUID, fmt="vega-lite", max_points=300, view="frames")
+    series = agent.get_series(RESULT_UUID, fmt="vega-lite", view="frames", max_frames=5)
     assert series["schema_version"] == 1
     assert core.calls[-1] == (
         "get_series",
         (RESULT_UUID,),
-        {"fmt": "vega-lite", "max_points": 300, "view": "frames", "ft_params": None},
+        {
+            "fmt": "vega-lite",
+            "view": "frames",
+            "ft_params": None,
+            "max_frames": 5,
+            "max_sites": None,
+        },
     )
 
 
@@ -127,9 +133,10 @@ def test_get_series_forwards_ft_params_as_query_args(agent, core):
         (RESULT_UUID,),
         {
             "fmt": "series",
-            "max_points": None,
             "view": None,
             "ft_params": {"kweight": 1, "kmin": 2.5},
+            "max_frames": None,
+            "max_sites": None,
         },
     )
 

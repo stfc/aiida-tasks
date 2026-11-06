@@ -74,10 +74,9 @@ _PREDICTION_FIELDS = frozenset(f.name for f in fields(Prediction))
 _SKIP_ADVANCE_STATES = ("awaiting_approval", "finished", "failed", "stopped", "superseded")
 
 SERIES_FORMATS = ("series", "vega-lite")
-MIN_SERIES_POINTS = 16
-DEFAULT_SERIES_POINTS = 500
-DEFAULT_VEGA_LITE_POINTS = 1000
-MAX_SERIES_POINTS = 4000
+# Bounds on the breakdown sizes a caller may request (archive_series max_frames, max_sites).
+MAX_FRAMES_RANGE = (1, 50)
+MAX_SITES_RANGE = (1, 100)
 MAX_SERIES_BYTES = 8 * 1024 * 1024
 
 Submitter = Callable[[Any, dict[str, Any]], Any]
@@ -330,17 +329,19 @@ class AiidaTasks:
         self,
         uuid: str,
         fmt: str = "series",
-        max_points: int | None = None,
         view: str | None = None,
         ft_params: dict[str, Any] | None = None,
+        max_frames: int | None = None,
+        max_sites: int | None = None,
     ) -> dict[str, Any]:
         """Plot-ready series (`fmt="series"`) or a Vega-Lite spec (`fmt="vega-lite"`, one `view`)
         of an EXAFS ensemble archive. `uuid` is the workchain or its archive output.
 
         `view=None` with `fmt="series"` returns every section; a view returns only the sections
         it plots. `ft_params` (any of kmin, kmax, dk, window, kweight, rmax) recomputes chi(R);
-        `None` keeps the archive's own Fourier-transform parameters."""
-        return self.worker.run(self._get_series, uuid, fmt, max_points, view, ft_params)
+        `None` keeps the archive's own Fourier-transform parameters. `max_frames` and `max_sites`
+        cap the breakdowns (archive_series defaults when `None`)."""
+        return self.worker.run(self._get_series, uuid, fmt, view, ft_params, max_frames, max_sites)
 
     def reconcile(self) -> dict[str, Any]:
         return self.reconciler.reconcile()
@@ -1188,31 +1189,28 @@ class AiidaTasks:
         self,
         uuid: str,
         fmt: str,
-        max_points: int | None,
         view: str | None,
         ft_params: dict[str, Any] | None,
+        max_frames: int | None,
+        max_sites: int | None,
     ) -> dict[str, Any]:
-        from md_exafs.archive_series import (
-            SECTIONS,
-            VIEWS,
-            InvalidFtParamsError,
-            ViewUnavailableError,
-            archive_series,
-            series_to_vega_lite,
-        )
+        from md_exafs import InvalidFtParamsError, archive_series, series_to_vega_lite
+        from md_exafs.archive_series import SECTIONS
+        from md_exafs.viz import VIEWS, ViewUnavailableError
 
-        _check_series_params(fmt, max_points, view, VIEWS)
+        _check_series_params(fmt, view, VIEWS, max_frames, max_sites)
         if fmt == "vega-lite" and view is None:
             view = "chi_k"
-        if max_points is None:
-            max_points = DEFAULT_SERIES_POINTS if fmt == "series" else DEFAULT_VEGA_LITE_POINTS
         include = SECTIONS if view is None else _SECTIONS_BY_VIEW[view]
+        limits = {
+            name: value
+            for name, value in {"max_frames": max_frames, "max_sites": max_sites}.items()
+            if value is not None
+        }
         archive = _archive_node(_load_node(uuid))
         try:
             with archive.as_path() as path:
-                series = archive_series(
-                    path, ft_params=ft_params, max_points=max_points, include=include
-                )
+                series = archive_series(path, ft_params=ft_params, include=include, **limits)
             result = series if fmt == "series" else series_to_vega_lite(series, view=view)
         except InvalidFtParamsError as exc:
             raise TaskError(_ft_issues(exc.problems), status=422) from exc
@@ -1236,8 +1234,8 @@ class AiidaTasks:
                     Issue(
                         code="series_too_large",
                         message=f"the series is {size} bytes; the limit is {MAX_SERIES_BYTES}",
-                        field="max_points",
-                        hint="request fewer points with max_points",
+                        hint="request a smaller breakdown: fewer frames with max_frames "
+                        "or fewer sites with max_sites, or a single view",
                     )
                 ],
                 status=413,
@@ -1377,10 +1375,10 @@ def _array_summary(node: Any) -> dict[str, Any]:
 
 
 _SECTIONS_BY_VIEW = {
-    "chi_k": ("overall",),
-    "chi_r": ("overall",),
-    "sites": ("overall", "sites"),
-    "frames": ("overall", "frames"),
+    "chi_k": (),
+    "chi_r": (),
+    "sites": ("sites",),
+    "frames": ("frames",),
 }
 _FT_FIELDS = ("kmin", "kmax", "dk", "window", "kweight", "rmax")
 
@@ -1413,7 +1411,11 @@ def _ft_issues(problems: list[str]) -> list[Issue]:
 
 
 def _check_series_params(
-    fmt: str, max_points: int | None, view: str | None, views: tuple[str, ...]
+    fmt: str,
+    view: str | None,
+    views: tuple[str, ...],
+    max_frames: int | None,
+    max_sites: int | None,
 ):
     issues = []
     if fmt not in SERIES_FORMATS:
@@ -1428,14 +1430,18 @@ def _check_series_params(
         issues.append(
             Issue(code="invalid_view", message=f"view must be one of {views}", field="view")
         )
-    if max_points is not None and not MIN_SERIES_POINTS <= max_points <= MAX_SERIES_POINTS:
-        issues.append(
-            Issue(
-                code="invalid_max_points",
-                message=f"max_points must be between {MIN_SERIES_POINTS} and {MAX_SERIES_POINTS}",
-                field="max_points",
+    for name, value, (lo, hi) in (
+        ("max_frames", max_frames, MAX_FRAMES_RANGE),
+        ("max_sites", max_sites, MAX_SITES_RANGE),
+    ):
+        if value is not None and not lo <= value <= hi:
+            issues.append(
+                Issue(
+                    code=f"invalid_{name}",
+                    message=f"{name} must be between {lo} and {hi}",
+                    field=name,
+                )
             )
-        )
     if issues:
         raise TaskError(issues, status=422)
 

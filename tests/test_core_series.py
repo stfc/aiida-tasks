@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import threading
 
@@ -19,7 +18,7 @@ K = np.arange(0.05, 16.0, 0.05)
 FT = {"kmin": 3.0, "kmax": 12.0, "kweight": 2, "dk": 1.0, "rmax": 6.0}
 
 
-def write_archive(path, *, overall_scale: float = 1.0, n_frames: int = 3, n_sites: int = 2):
+def write_archive(path, *, n_frames: int = 3, n_sites: int = 2):
     chis = {
         (f, s): (0.5 + 0.05 * f + 0.01 * s) * np.sin(5.0 * K + 0.3 * s) * np.exp(-0.02 * K**2)
         for f in range(n_frames)
@@ -33,7 +32,7 @@ def write_archive(path, *, overall_scale: float = 1.0, n_frames: int = 3, n_site
     with EnsembleWriter(path, k_grid=K, fourier_params=FT) as w:
         w.set_overall_average(
             K,
-            overall.mean * overall_scale,
+            overall.mean,
             chi_std=overall.std,
             n_contributors=overall.n_contributors,
         )
@@ -77,9 +76,9 @@ def test_series_from_the_workchain_uuid(harness, archive_file):
     assert series["schema_version"] == 1
     assert series["ft_params"]["kweight"] == 2
     assert series["warnings"] == []
-    assert series["checks"]["stored_vs_recomputed"]["status"] == "ok"
     assert len(series["overall"]["k"]) == len(K)
     assert series["frames"]["shown_indices"] == [0, 1, 2]
+    assert series["sites"]["shown_indices"] == [0, 1]
     json.dumps(series, allow_nan=False)
 
 
@@ -98,65 +97,82 @@ def test_series_matches_the_stored_archive(harness, archive_file):
     np.testing.assert_allclose(series["overall"]["chir_mag"], reader.chir_mag)
 
 
-def test_stale_stored_average_is_reported(harness, tmp_path):
-    stale = write_archive(tmp_path / "stale.h5", overall_scale=1.2)
-    wc_uuid, _ = store_workchain(harness, stale)
-    series = harness.core.get_series(wc_uuid)
-    assert series["checks"]["stored_vs_recomputed"]["status"] == "mismatch"
-    assert series["warnings"]
-
-
-def test_max_points_thins_the_curves(harness, archive_file):
-    wc_uuid, _ = store_workchain(harness, archive_file)
-    series = harness.core.get_series(wc_uuid, max_points=64)
-    assert len(series["overall"]["chi"]) <= 64
-    assert series["downsampling"]["max_points"] == 64
-
-
 def spy_on_archive_series(monkeypatch):
     """Record the keyword arguments each archive_series call receives."""
-    module = importlib.import_module("md_exafs.archive_series")
-    real = module.archive_series
+    import md_exafs
+
+    real = md_exafs.archive_series
     calls = []
 
     def spy(path, **kwargs):
         calls.append(kwargs)
         return real(path, **kwargs)
 
-    monkeypatch.setattr(module, "archive_series", spy)
+    monkeypatch.setattr(md_exafs, "archive_series", spy)
     return calls
 
 
-@pytest.mark.parametrize(
-    "fmt,max_points", [("series", core_module.DEFAULT_SERIES_POINTS), ("vega-lite", 1000)]
-)
-def test_default_max_points_is_always_applied(harness, archive_file, monkeypatch, fmt, max_points):
+def test_breakdown_caps_limit_the_spectra_read(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    series = harness.core.get_series(wc_uuid, max_frames=2, max_sites=1)
+    assert series["frames"]["total"] == 3
+    assert series["frames"]["shown_indices"] == [0, 2]
+    assert series["sites"]["total"] == 2
+    assert series["sites"]["shown_indices"] == [0]
+
+
+def test_unset_breakdown_caps_are_left_to_archive_series(harness, archive_file, monkeypatch):
     calls = spy_on_archive_series(monkeypatch)
     wc_uuid, _ = store_workchain(harness, archive_file)
-    harness.core.get_series(wc_uuid, fmt=fmt)
-    assert calls[-1]["max_points"] == max_points
-    assert core_module.DEFAULT_SERIES_POINTS == 500
+    harness.core.get_series(wc_uuid)
+    assert "max_frames" not in calls[-1]
+    assert "max_sites" not in calls[-1]
 
 
 @pytest.mark.parametrize(
     "fmt,view,include",
     [
-        ("series", None, ("overall", "sites", "frames")),
-        ("series", "chi_k", ("overall",)),
-        ("series", "chi_r", ("overall",)),
-        ("series", "sites", ("overall", "sites")),
-        ("series", "frames", ("overall", "frames")),
-        ("vega-lite", None, ("overall",)),
-        ("vega-lite", "chi_r", ("overall",)),
-        ("vega-lite", "sites", ("overall", "sites")),
-        ("vega-lite", "frames", ("overall", "frames")),
+        ("series", None, ("sites", "frames")),
+        ("series", "chi_k", ()),
+        ("series", "chi_r", ()),
+        ("series", "sites", ("sites",)),
+        ("series", "frames", ("frames",)),
+        ("vega-lite", None, ()),
+        ("vega-lite", "chi_r", ()),
+        ("vega-lite", "sites", ("sites",)),
+        ("vega-lite", "frames", ("frames",)),
     ],
 )
-def test_view_selects_the_sections_computed(harness, archive_file, monkeypatch, fmt, view, include):
+def test_view_selects_the_sections_read(harness, archive_file, monkeypatch, fmt, view, include):
     calls = spy_on_archive_series(monkeypatch)
     wc_uuid, _ = store_workchain(harness, archive_file)
     harness.core.get_series(wc_uuid, fmt=fmt, view=view)
     assert calls[-1]["include"] == include
+
+
+def test_sites_view_reads_only_the_sites(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    spec = harness.core.get_series(wc_uuid, fmt="vega-lite", view="sites")
+    assert spec["usermeta"]["shown"] == {"sites": [0, 1], "frames": []}
+    assert spec["usermeta"]["units"]["k"] == "A^-1"
+
+
+def test_frames_view_reads_only_the_frames(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    spec = harness.core.get_series(wc_uuid, fmt="vega-lite", view="frames")
+    assert spec["usermeta"]["shown"] == {"sites": [], "frames": [0, 1, 2]}
+
+
+def test_sites_view_without_sites_is_409(harness, tmp_path):
+    path = tmp_path / "no_sites.h5"
+    with EnsembleWriter(path, k_grid=K, fourier_params=FT) as w:
+        w.set_overall_average(K, np.sin(K))
+        w.add_frame_average(0, K, np.cos(K))
+    wc_uuid, _ = store_workchain(harness, path)
+    with pytest.raises(TaskError) as excinfo:
+        harness.core.get_series(wc_uuid, fmt="vega-lite", view="sites")
+    assert (excinfo.value.status, excinfo.value.issues[0].code) == (409, "view_unavailable")
+    assert excinfo.value.issues[0].field == "view"
 
 
 @pytest.mark.parametrize("view", ["chi_k", "chi_r", "sites", "frames"])
@@ -173,8 +189,10 @@ def test_vega_lite_views(harness, archive_file, view):
     [
         ({"fmt": "csv"}, "format"),
         ({"view": "paths"}, "view"),
-        ({"max_points": 3}, "max_points"),
-        ({"max_points": core_module.MAX_SERIES_POINTS + 1}, "max_points"),
+        ({"max_frames": 0}, "max_frames"),
+        ({"max_frames": core_module.MAX_FRAMES_RANGE[1] + 1}, "max_frames"),
+        ({"max_sites": 0}, "max_sites"),
+        ({"max_sites": core_module.MAX_SITES_RANGE[1] + 1}, "max_sites"),
     ],
 )
 def test_bad_parameters_are_422(harness, archive_file, kwargs, field):
@@ -234,18 +252,21 @@ def test_oversized_payload_is_413(harness, archive_file, monkeypatch):
     with pytest.raises(TaskError) as excinfo:
         harness.core.get_series(wc_uuid)
     assert excinfo.value.status == 413
+    assert "max_frames" in excinfo.value.issues[0].hint
+    assert "max_sites" in excinfo.value.issues[0].hint
 
 
 def test_series_is_read_on_the_aiida_worker_thread(harness, archive_file, monkeypatch):
-    module = importlib.import_module("md_exafs.archive_series")
-    real = module.archive_series
+    import md_exafs
+
+    real = md_exafs.archive_series
     threads = []
 
     def spy(path, **kwargs):
         threads.append(threading.current_thread().name)
         return real(path, **kwargs)
 
-    monkeypatch.setattr(module, "archive_series", spy)
+    monkeypatch.setattr(md_exafs, "archive_series", spy)
     wc_uuid, _ = store_workchain(harness, archive_file)
     harness.core.get_series(wc_uuid)
     assert threads == [harness.run(lambda: threading.current_thread().name)]
