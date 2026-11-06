@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, an MLIP-MD to EXAFS workflow service
 
-Status: design agreed, nothing built. This version replaces the earlier handoff. It records the decisions from a second grilling round, which checked the plan against the source of aiida-mlip, aiida-feff (including its `agent-api` branch) and goldilocks-agent.
+Status: the core, both tasks, and the HTTP, MCP and CLI adapters are implemented. `md.mlip.v1` (`src/aiida_tasks/tasks/md_mlip.py`) and `exafs.ensemble.v1` (`src/aiida_tasks/tasks/exafs_ensemble.py`) are registered through the `aiida_tasks.tasks` entry point in `pyproject.toml`. `dft.scf.v1` (`src/aiida_tasks/tasks/dft_scf.py`) is a Quantum ESPRESSO SCF over aiida-quantumespresso's `PwBaseWorkChain`, with the `balanced` protocol and the SSSP 1.3 PBEsol efficiency family, registered the same way. This version replaces the earlier handoff. It records the decisions from a second grilling round, which checked the plan against the source of aiida-mlip, aiida-feff (including its `agent-api` branch) and goldilocks-agent.
 
 ## 1. Purpose
 

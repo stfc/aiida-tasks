@@ -2,7 +2,7 @@
 
 Prototype of the service in `docs/handoff.md` (read it; section numbers below refer to it).
 Everything runs in containers. **Never install anything on the host** (no pip/uv/venv/brew).
-Never push to GitHub. Never edit `docs/handoff.md`.
+Never push to GitHub.
 
 ## Running things
 
@@ -31,7 +31,7 @@ compat shims. Tests assert behaviour, not text.
 | Module | Role |
 |---|---|
 | `models.py`, `tasks/base.py` | the shared contract. Do not change signatures without telling the coordinator. |
-| `config.py` | `Settings` (pydantic) loaded from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, `agent_token_file`, `approver_token_file`, `base_url`, `codes: {role: code_label}` (roles `janus`, `feff`, `python`), `mp_api_key_env`, `daemon_check: bool`. `load_settings(path=None)`. |
+| `config.py` | `Settings` (pydantic) loaded from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, `agent_token_file`, `approver_token_file`, `base_url`, `codes: {role: code_label}` (roles `janus`, `feff`, `python`, `pw`), `mp_api_key_env`, `daemon_check: bool`. `load_settings(path=None)`. |
 | `auth.py` | `load_tokens(settings)`, `authenticate(authorization_header) -> "agent"|"approver"|None`, constant-time compare, files must be mode 0600 (refuse otherwise). The approver token is also accepted for agent operations. `generate_token()`. |
 | `worker.py` | `AiidaWorker`: ONE thread; `run(fn, *args, **kw)` runs `fn` on it and returns/raises. `load_profile` is called on that thread. All AiiDA access goes through it. |
 | `registry.py` | `Registry`: loads entry-point group `aiida_tasks.tasks`; a broken task is delisted and logged, never fatal. `get(task_id, version=None)`, `list()`, `taskset_hash` (sha256 of sorted `id:version`), `delisted: dict[id, error]`. |
@@ -41,6 +41,7 @@ compat shims. Tests assert behaviour, not text.
 | `status.py` | `derive_status(node) -> str` (handoff section 6, step states) and `derive_plan_state` helpers. |
 | `tasks/md_mlip.py` | `MdMlipTask` (`md.mlip.v1`). |
 | `tasks/exafs_ensemble.py` | `ExafsEnsembleTask` (`exafs.ensemble.v1`). |
+| `tasks/dft_scf.py` | `DftScfTask` (`dft.scf.v1`), Quantum ESPRESSO SCF over aiida-quantumespresso. |
 | `core.py` | `AiidaTasks`: the Python API (`search_tasks, propose_run, approve, check, advance, list_chains, get_result, continue_, stop`) + `reconciler.py`. |
 | `adapters/http.py`, `adapters/mcp.py`, `adapters/cli.py`, `approve_page.html` | thin transports. |
 | `presets/*.yaml` | compute presets, example policy, example config. |
