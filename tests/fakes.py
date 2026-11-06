@@ -13,6 +13,7 @@ from aiida_tasks.models import (
     CheckResponse,
     Envelope,
     Issue,
+    NodeDescriptor,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
@@ -24,6 +25,7 @@ from aiida_tasks.models import (
 PLAN_ID = "plan_0123456789ab"
 DONE_PLAN_ID = "plan_stopped00000"
 RESULT_UUID = "11111111-2222-3333-4444-555555555555"
+DATA_UUID = "66666666-7777-8888-9999-000000000000"
 
 
 def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
@@ -130,8 +132,10 @@ class FakeCore:
             )
         ]
 
-    def get_result(self, uuid: str) -> Envelope:
+    def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         self._record("get_result", uuid)
+        if uuid == DATA_UUID:
+            return NodeDescriptor(uuid=uuid, pk=8, type="data.core.int.Int", label="")
         if uuid != RESULT_UUID:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
         return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")

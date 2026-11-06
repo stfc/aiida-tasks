@@ -17,6 +17,7 @@ from aiida_tasks.models import (
     Envelope,
     ErrorResponse,
     Issue,
+    NodeDescriptor,
     PlanSpec,
     ProposeResponse,
     TaskError,
@@ -135,8 +136,8 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     def get_proposal(plan_id: str) -> ProposeResponse:
         return core.get_proposal(plan_id)
 
-    @app.get("/results/{uuid}", response_model=Envelope, dependencies=agent_only)
-    def get_result(uuid: str) -> Envelope:
+    @app.get("/results/{uuid}", response_model=Envelope | NodeDescriptor, dependencies=agent_only)
+    def get_result(uuid: str) -> Envelope | NodeDescriptor:
         return core.get_result(uuid)
 
     @app.get("/results/{uuid}/series", dependencies=agent_only)

@@ -24,6 +24,7 @@ from aiida_tasks.models import (
     Envelope,
     ErrorResponse,
     Issue,
+    NodeDescriptor,
     PlanSpec,
     ProposeResponse,
     StepSpec,
@@ -89,7 +90,7 @@ class TasksBackend(Protocol):
         active: bool = False,
     ) -> list[ChainSummary]: ...
 
-    def get_result(self, uuid: str) -> Envelope: ...
+    def get_result(self, uuid: str) -> Envelope | NodeDescriptor: ...
 
 
 SEARCH_DESCRIPTION = (
@@ -123,8 +124,9 @@ LIST_CHAINS_DESCRIPTION = (
 )
 
 GET_RESULT_DESCRIPTION = (
-    "Fetch one result by its AiiDA node or process UUID: the envelope with headline values, "
-    "flags, outputs and warnings. Quote values with their PK and cite string."
+    "Fetch one result by its AiiDA node or process UUID. A task process gives its envelope "
+    "(headline values, flags, outputs, warnings: quote values with their PK and cite string). "
+    "Any other node gives a small descriptor (type, producer, array shapes); it never gives arrays."
 )
 
 
@@ -183,8 +185,8 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     @server.tool(name="get_result", description=GET_RESULT_DESCRIPTION)
     def get_result(
         uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
-    ) -> Envelope:
-        return _guard(lambda: backend.get_result(uuid))
+    ) -> dict[str, Any]:
+        return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
 
     return server
 

@@ -18,7 +18,7 @@ from core_stubs import (
     si_cubic,
 )
 
-from aiida_tasks.models import Envelope, PlanSpec, StepSpec, TaskError
+from aiida_tasks.models import Envelope, NodeDescriptor, PlanSpec, StepSpec, TaskError
 from aiida_tasks.registry import Registry
 
 MP = {"mp-1": si_cubic()}
@@ -410,13 +410,14 @@ def test_get_result_for_a_hand_built_finished_node(harness_factory):
     assert envelope.task_version == 1
 
 
-def test_get_result_for_other_nodes_is_a_small_dict(harness_factory):
+def test_get_result_for_other_nodes_is_a_descriptor(harness_factory):
     harness = harness_factory([MakeTask])
     uuid = harness.run(lambda: _stored(orm.Int(7)).uuid)
     result = harness.core.get_result(uuid)
-    assert result["uuid"] == uuid
-    assert "data.core.int" in result["type"]
-    assert set(result) == {"uuid", "pk", "type", "label"}
+    assert isinstance(result, NodeDescriptor)
+    assert result.uuid == uuid
+    assert result.type == "data.core.int.Int"
+    assert result.producer is None
 
 
 def test_get_result_unknown_uuid_is_404(harness_factory):

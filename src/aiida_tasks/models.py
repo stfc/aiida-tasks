@@ -139,6 +139,20 @@ class Envelope(Model):
     extra: dict[str, Any] = Field(default_factory=dict)  # plugin-specific detail
 
 
+class NodeDescriptor(Model):
+    """A stored node that is not a task result. `producer` is the task process that made it
+    (uuid, pk, task_id, plan_id, step), if any. `series_url` is set when the node is, or was
+    made alongside, an ensemble archive that `/results/{uuid}/series` can plot."""
+
+    uuid: str
+    pk: int
+    type: str
+    label: str
+    producer: dict[str, Any] | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    series_url: str | None = None
+
+
 class StepStatus(Model):
     index: int
     task_id: str

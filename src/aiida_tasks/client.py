@@ -14,6 +14,7 @@ from aiida_tasks.models import (
     Envelope,
     ErrorResponse,
     Issue,
+    NodeDescriptor,
     PlanSpec,
     ProposeResponse,
     TaskError,
@@ -84,9 +85,11 @@ class TasksClient:
         data = self._request("GET", "/plans", params=params)
         return [ChainSummary.model_validate(item) for item in data]
 
-    def get_result(self, uuid: str) -> Envelope:
+    def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         data = self._request("GET", f"/results/{_segment(uuid)}")
-        return Envelope.model_validate(data)
+        if "task_id" in data:
+            return Envelope.model_validate(data)
+        return NodeDescriptor.model_validate(data)
 
     def get_series(
         self,

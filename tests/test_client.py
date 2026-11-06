@@ -1,6 +1,6 @@
 import httpx
 import pytest
-from fakes import DONE_PLAN_ID, PLAN_ID, RESULT_UUID, FakeCore, make_tokens
+from fakes import DATA_UUID, DONE_PLAN_ID, PLAN_ID, RESULT_UUID, FakeCore, make_tokens
 from fastapi.testclient import TestClient
 
 from aiida_tasks.adapters.http import create_app
@@ -9,6 +9,7 @@ from aiida_tasks.models import (
     ChainSummary,
     CheckResponse,
     Envelope,
+    NodeDescriptor,
     PlanSpec,
     ProposeResponse,
     StepSpec,
@@ -101,6 +102,12 @@ def test_get_result_returns_envelope(agent):
     envelope = agent.get_result(RESULT_UUID)
     assert isinstance(envelope, Envelope)
     assert envelope.uuid == RESULT_UUID
+
+
+def test_get_result_returns_descriptor_for_data_nodes(agent):
+    descriptor = agent.get_result(DATA_UUID)
+    assert isinstance(descriptor, NodeDescriptor)
+    assert descriptor.type == "data.core.int.Int"
 
 
 def test_get_series_sends_the_query_and_returns_the_payload(agent, core):

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 from aiida import orm
@@ -34,6 +35,7 @@ from aiida_tasks.models import (
     CheckResponse,
     Envelope,
     Issue,
+    NodeDescriptor,
     NodeRef,
     PlanSpec,
     ProposeResponse,
@@ -320,7 +322,7 @@ class AiidaTasks:
             for p in self.store.list(states=states, task_id=task_id, since=since)
         ]
 
-    def get_result(self, uuid: str) -> Envelope | dict[str, Any]:
+    def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         return self.worker.run(self._get_result, uuid)
 
     def get_series(
@@ -1159,7 +1161,7 @@ class AiidaTasks:
         self._sync(plan_id)
         return self._respond(plan_id)
 
-    def _get_result(self, uuid: str) -> Envelope | dict[str, Any]:
+    def _get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         node = _load_node(uuid)
         extras = node.base.extras
         task_id = extras.get("task_id", None)
@@ -1174,7 +1176,7 @@ class AiidaTasks:
                 log.warning("result %s is from task %s, which is not loaded", uuid, task_id)
             else:
                 return task.summarise(node)
-        return {"uuid": node.uuid, "pk": node.pk, "type": node.node_type, "label": node.label}
+        return _describe_node(node)
 
     def _get_series(self, uuid: str, fmt: str, max_points: int | None, view: str) -> dict[str, Any]:
         from md_exafs.archive_series import (
@@ -1223,6 +1225,13 @@ class AiidaTasks:
 
 def _load_node(uuid: str) -> Any:
     try:
+        UUID(uuid)
+    except ValueError as exc:
+        raise TaskError(
+            [Issue(code="invalid_uuid", message=f"{uuid!r} is not a UUID", field="uuid")],
+            status=422,
+        ) from exc
+    try:
         return orm.load_node(uuid=uuid)
     except (NotExistent, MultipleObjectsError, ValueError) as exc:
         raise TaskError(
@@ -1255,6 +1264,94 @@ def _archive_node(node: Any) -> Any:
         ],
         status=409,
     )
+
+
+def _describe_node(node: Any) -> NodeDescriptor:
+    """Identity, producer and a short summary of a node that is not a task result. Arrays
+    are reported by name and shape only."""
+    from aiida_feff.data.archive import ExafsArchiveData
+    from aiida_feff.data.xasdata import XasData
+
+    producer = _producer(node)
+    summary: dict[str, Any] = {}
+    series_owner = None
+    if isinstance(node, ExafsArchiveData):
+        summary = _archive_summary(node)
+        if summary.get("is_ensemble") is True:
+            series_owner = node
+    elif isinstance(node, XasData):
+        summary = _array_summary(node)
+    if series_owner is None and producer is not None and _has_ensemble_archive(producer):
+        series_owner = producer
+    return NodeDescriptor(
+        uuid=node.uuid,
+        pk=node.pk,
+        type=node.node_type.rstrip("."),
+        label=node.label,
+        producer=_producer_context(producer) if producer is not None else None,
+        summary=summary,
+        series_url=None if series_owner is None else f"/results/{series_owner.uuid}/series",
+    )
+
+
+def _producer(node: Any) -> Any | None:
+    """The task process that made `node`: the process itself, or the creator or returner of a
+    data node, walked up through callers to the nearest process with a `task_id` extra."""
+    if isinstance(node, orm.ProcessNode):
+        proc = node
+    else:
+        links = node.base.links.get_incoming(link_type=(LinkType.CREATE, LinkType.RETURN))
+        proc = next((n for n in links.all_nodes() if isinstance(n, orm.ProcessNode)), None)
+    while proc is not None and "task_id" not in proc.base.extras:
+        proc = proc.caller
+    return proc
+
+
+def _producer_context(process: Any) -> dict[str, Any]:
+    extras = process.base.extras
+    return {
+        "uuid": process.uuid,
+        "pk": process.pk,
+        "task_id": extras.get("task_id"),
+        "plan_id": extras.get("plan_id"),
+        "step": extras.get("step"),
+    }
+
+
+def _has_ensemble_archive(process: Any) -> bool:
+    try:
+        archive = _archive_node(process)
+    except TaskError:
+        return False
+    return _archive_summary(archive).get("is_ensemble") is True
+
+
+def _archive_summary(archive: Any) -> dict[str, Any]:
+    """Frame and site counts and overall-average array shapes of an archive file. An
+    unreadable file is reported in `error`, not raised."""
+    try:
+        with archive.reader() as reader:
+            if not reader.is_ensemble:
+                return {"is_ensemble": False}
+            overall = reader.get_overall_average()
+            return {
+                "is_ensemble": True,
+                "n_frames": len(reader.frame_indices),
+                "n_sites": len(reader.site_indices),
+                "overall_arrays": {name: list(arr.shape) for name, arr in overall.items()},
+            }
+    except (OSError, KeyError, ValueError) as exc:
+        return {"error": f"archive not readable: {exc}"}
+
+
+def _array_summary(node: Any) -> dict[str, Any]:
+    attributes = {
+        key: value
+        for key, value in node.base.attributes.all.items()
+        if isinstance(value, bool | int | float | str) and len(str(value)) <= 200
+    }
+    arrays = {name: list(node.get_shape(name)) for name in node.get_arraynames()}
+    return {"arrays": arrays, "attributes": attributes}
 
 
 def _check_series_params(fmt: str, max_points: int | None, view: str, views: tuple[str, ...]):
