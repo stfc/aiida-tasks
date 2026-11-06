@@ -27,6 +27,7 @@ def test_example_preset_loads():
         "janus": "janus@localhost",
         "feff": "feff@localhost",
         "python": "python@localhost",
+        "pw": "pw@localhost",
     }
     assert settings.daemon_check is True
 

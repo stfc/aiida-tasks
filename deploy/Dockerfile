@@ -17,6 +17,12 @@ ENV PIP_NO_CACHE_DIR=1 \
 
 RUN pip install uv
 
+# pycifrw (via aiida-core[atomic-tools], from aiida-quantumespresso) has no cp312 Linux wheel for
+# aarch64, so it builds from source.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # aiida-feff pins pyfai below 2025.2 on aarch64 only (its [tool.uv] constraint,
 # which uv pip does not read). Newer pyfai has no aarch64 wheel and would
 # build from source. The file is empty on other architectures.

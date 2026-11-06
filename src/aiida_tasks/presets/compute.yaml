@@ -54,6 +54,14 @@ codes:
     prepend_text: ""
     description: Python for the post-processing steps.
 
+  pw@localhost:
+    kind: installed
+    computer: localhost
+    filepath_executable: pw.x            # Quantum ESPRESSO on PATH, not in the service images
+    default_calc_job_plugin: quantumespresso.pw
+    prepend_text: ""
+    description: Quantum ESPRESSO pw.x on this machine, for dft.scf.v1.
+
   # Inactive SCARF roles. Enable with computers.scarf.enabled once the image and executable paths on SCARF
   # are confirmed.
   # janus@scarf:

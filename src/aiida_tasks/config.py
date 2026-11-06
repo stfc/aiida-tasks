@@ -18,7 +18,7 @@ DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 
-CodeRole = Literal["janus", "feff", "python"]
+CodeRole = Literal["janus", "feff", "python", "pw"]
 
 
 class Settings(Model):

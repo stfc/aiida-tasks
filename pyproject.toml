@@ -11,6 +11,7 @@ dependencies = [
     "aiida-core>=2.9,<3",
     "aiida-feff>=0.1.0a1",
     "aiida-mlip>=0.5",
+    "aiida-quantumespresso~=4.17.0",
     "md-exafs>=0.3.1",
     "altair>=5",
     "pydantic>=2.6",
@@ -34,6 +35,7 @@ aiida-tasks = "aiida_tasks.adapters.cli:main"
 [project.entry-points."aiida_tasks.tasks"]
 "md.mlip.v1" = "aiida_tasks.tasks.md_mlip:MdMlipTask"
 "exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
+"dft.scf.v1" = "aiida_tasks.tasks.dft_scf:DftScfTask"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -23,6 +23,9 @@ tasks:
     targets: [local, scarf]
     default: local
     max_feff_jobs: 2000  # selected frames x absorber sites, counted before approval
+  dft.scf.v1:
+    targets: [local]
+    default: local
 
 # MACE-MP-0 checkpoints are MIT. MACE-MATPES-0 and MACE-MH-1 are under the Academic Software
 # License and stay blocked for hosted use.

@@ -25,7 +25,7 @@ RUN pip install uv
 
 # The direct scheduler (localhost computer) checks running jobs with `ps`. Without it every MD job looks finished at once.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends procps \
+    && apt-get install -y --no-install-recommends procps gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Same as deploy/Dockerfile: aiida-feff pins pyfai below 2025.2 on aarch64 only, which uv pip does not
