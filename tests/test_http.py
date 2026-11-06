@@ -189,13 +189,41 @@ def test_series_route_passes_query_to_core(client, core):
     assert core.calls[-1] == (
         "get_series",
         (RESULT_UUID,),
-        {"fmt": "vega-lite", "max_points": 200, "view": "chi_r"},
+        {"fmt": "vega-lite", "max_points": 200, "view": "chi_r", "ft_params": None},
     )
 
 
 def test_series_route_defaults(client, core):
     client.get(f"/results/{RESULT_UUID}/series", headers=AGENT)
-    assert core.calls[-1][2] == {"fmt": "series", "max_points": None, "view": "chi_k"}
+    assert core.calls[-1][2] == {
+        "fmt": "series",
+        "max_points": None,
+        "view": None,
+        "ft_params": None,
+    }
+
+
+def test_series_route_passes_only_the_supplied_ft_params(client, core):
+    client.get(
+        f"/results/{RESULT_UUID}/series?kmin=2.5&window=welch&kweight=1&rmax=8", headers=AGENT
+    )
+    assert core.calls[-1][2]["ft_params"] == {
+        "kmin": 2.5,
+        "window": "welch",
+        "kweight": 1,
+        "rmax": 8.0,
+    }
+
+
+@pytest.mark.parametrize(
+    "query,field",
+    [("kmin=abc", "kmin"), ("kweight=2.5", "kweight"), ("dk=fast", "dk"), ("rmax=far", "rmax")],
+)
+def test_series_route_non_numeric_ft_params_are_422(client, core, query, field):
+    response = client.get(f"/results/{RESULT_UUID}/series?{query}", headers=AGENT)
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["field"] == field
+    assert core.calls == []
 
 
 def test_series_route_errors_are_structured(client):

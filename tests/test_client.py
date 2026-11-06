@@ -116,7 +116,21 @@ def test_get_series_sends_the_query_and_returns_the_payload(agent, core):
     assert core.calls[-1] == (
         "get_series",
         (RESULT_UUID,),
-        {"fmt": "vega-lite", "max_points": 300, "view": "frames"},
+        {"fmt": "vega-lite", "max_points": 300, "view": "frames", "ft_params": None},
+    )
+
+
+def test_get_series_forwards_ft_params_as_query_args(agent, core):
+    agent.get_series(RESULT_UUID, ft_params={"kweight": 1, "kmin": 2.5, "dk": None})
+    assert core.calls[-1] == (
+        "get_series",
+        (RESULT_UUID,),
+        {
+            "fmt": "series",
+            "max_points": None,
+            "view": None,
+            "ft_params": {"kweight": 1, "kmin": 2.5},
+        },
     )
 
 

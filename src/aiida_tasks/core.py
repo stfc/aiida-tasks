@@ -75,7 +75,8 @@ _SKIP_ADVANCE_STATES = ("awaiting_approval", "finished", "failed", "stopped", "s
 
 SERIES_FORMATS = ("series", "vega-lite")
 MIN_SERIES_POINTS = 16
-DEFAULT_SERIES_POINTS = 1000
+DEFAULT_SERIES_POINTS = 500
+DEFAULT_VEGA_LITE_POINTS = 1000
 MAX_SERIES_POINTS = 4000
 MAX_SERIES_BYTES = 8 * 1024 * 1024
 
@@ -330,11 +331,16 @@ class AiidaTasks:
         uuid: str,
         fmt: str = "series",
         max_points: int | None = None,
-        view: str = "chi_k",
+        view: str | None = None,
+        ft_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Plot-ready series (`fmt="series"`) or a Vega-Lite spec (`fmt="vega-lite"`, one `view`)
-        of an EXAFS ensemble archive. `uuid` is the workchain or its archive output."""
-        return self.worker.run(self._get_series, uuid, fmt, max_points, view)
+        of an EXAFS ensemble archive. `uuid` is the workchain or its archive output.
+
+        `view=None` with `fmt="series"` returns every section; a view returns only the sections
+        it plots. `ft_params` (any of kmin, kmax, dk, window, kweight, rmax) recomputes chi(R);
+        `None` keeps the archive's own Fourier-transform parameters."""
+        return self.worker.run(self._get_series, uuid, fmt, max_points, view, ft_params)
 
     def reconcile(self) -> dict[str, Any]:
         return self.reconciler.reconcile()
@@ -1178,22 +1184,38 @@ class AiidaTasks:
                 return task.summarise(node)
         return _describe_node(node)
 
-    def _get_series(self, uuid: str, fmt: str, max_points: int | None, view: str) -> dict[str, Any]:
+    def _get_series(
+        self,
+        uuid: str,
+        fmt: str,
+        max_points: int | None,
+        view: str | None,
+        ft_params: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         from md_exafs.archive_series import (
+            SECTIONS,
             VIEWS,
+            InvalidFtParamsError,
             ViewUnavailableError,
             archive_series,
             series_to_vega_lite,
         )
 
         _check_series_params(fmt, max_points, view, VIEWS)
+        if fmt == "vega-lite" and view is None:
+            view = "chi_k"
+        if max_points is None:
+            max_points = DEFAULT_SERIES_POINTS if fmt == "series" else DEFAULT_VEGA_LITE_POINTS
+        include = SECTIONS if view is None else _SECTIONS_BY_VIEW[view]
         archive = _archive_node(_load_node(uuid))
         try:
             with archive.as_path() as path:
                 series = archive_series(
-                    path, max_points=DEFAULT_SERIES_POINTS if max_points is None else max_points
+                    path, ft_params=ft_params, max_points=max_points, include=include
                 )
             result = series if fmt == "series" else series_to_vega_lite(series, view=view)
+        except InvalidFtParamsError as exc:
+            raise TaskError(_ft_issues(exc.problems), status=422) from exc
         except ViewUnavailableError as exc:
             raise TaskError(
                 [Issue(code="view_unavailable", message=str(exc), field="view")], status=409
@@ -1354,7 +1376,45 @@ def _array_summary(node: Any) -> dict[str, Any]:
     return {"arrays": arrays, "attributes": attributes}
 
 
-def _check_series_params(fmt: str, max_points: int | None, view: str, views: tuple[str, ...]):
+_SECTIONS_BY_VIEW = {
+    "chi_k": ("overall",),
+    "chi_r": ("overall",),
+    "sites": ("overall", "sites"),
+    "frames": ("overall", "frames"),
+}
+_FT_FIELDS = ("kmin", "kmax", "dk", "window", "kweight", "rmax")
+
+
+def _ft_issues(problems: list[str]) -> list[Issue]:
+    """One `invalid_ft_params` issue per md-exafs problem; the field is the parameter it names."""
+    from md_exafs.archive_series import KWEIGHT_RANGE, RMAX_MAX
+    from md_exafs.spectra import FT_WINDOWS
+
+    hints = {
+        "kmin": "kmin is a number >= 0 and must be below kmax",
+        "kmax": "kmax is a finite number above kmin",
+        "dk": "dk is a number >= 0",
+        "window": f"window is one of {list(FT_WINDOWS)}",
+        "kweight": f"kweight is an integer from {KWEIGHT_RANGE[0]} to {KWEIGHT_RANGE[1]}",
+        "rmax": f"rmax is in (0, {RMAX_MAX:g}] A",
+    }
+    issues = []
+    for message in problems:
+        field = next((name for name in _FT_FIELDS if message.startswith(name)), None)
+        issues.append(
+            Issue(
+                code="invalid_ft_params",
+                message=message,
+                field=field,
+                hint=hints.get(field),
+            )
+        )
+    return issues
+
+
+def _check_series_params(
+    fmt: str, max_points: int | None, view: str | None, views: tuple[str, ...]
+):
     issues = []
     if fmt not in SERIES_FORMATS:
         issues.append(
@@ -1364,7 +1424,7 @@ def _check_series_params(fmt: str, max_points: int | None, view: str, views: tup
                 field="format",
             )
         )
-    if view not in views:
+    if view is not None and view not in views:
         issues.append(
             Issue(code="invalid_view", message=f"view must be one of {views}", field="view")
         )

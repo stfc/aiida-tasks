@@ -136,6 +136,18 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 5. Propose a small EXAFS run, approve it, then `check` until it finishes. Use `/openapi.json` for the
    PlanSpec shape.
 
+## Results series (plots)
+
+`GET /results/{uuid}/series` (agent or approver token) takes the workchain or its `archive` output UUID:
+
+- `format=series` (default) or `format=vega-lite` with `view=chi_k|chi_r|sites|frames` (chi_k by default).
+  `max_points` thins each curve: default 500 for `series`, 1000 for `vega-lite`, at most 4000.
+- Optional Fourier-transform parameters: `kmin`, `kmax`, `dk`, `rmax` (floats; rmax at most 30 A),
+  `window` (hanning, parzen, welch, gaussian, sine or kaiser) and `kweight` (integer 0 to 4). Supply
+  any subset; omit them all to use the archive's stored values. The response then has
+  `ft_params_source: "request"`.
+- Invalid or non-numeric values are 422 with one issue per problem (`invalid_ft_params`, naming the field).
+
 ## Operations
 
 - Logs: `docker compose -f deploy/docker-compose.yml logs -f daemon service`.

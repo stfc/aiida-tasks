@@ -145,9 +145,48 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
         uuid: str,
         fmt: str = Query(default="series", alias="format"),
         max_points: int | None = None,
-        view: str = "chi_k",
+        view: str | None = None,
+        kmin: float | None = None,
+        kmax: float | None = None,
+        dk: float | None = None,
+        window: str | None = None,
+        kweight: int | None = None,
+        rmax: float | None = None,
     ) -> dict[str, Any]:
-        return core.get_series(uuid, fmt=fmt, max_points=max_points, view=view)
+        """Plot-ready results series of an EXAFS ensemble archive.
+
+        `format=series` (default) returns the JSON series; `format=vega-lite` returns one
+        Vega-Lite spec for `view` (chi_k by default; chi_k, chi_r, sites or frames).
+        `max_points` thins each curve (min/max per bucket): default 500 for `format=series`,
+        1000 for `format=vega-lite`, 16 to 4000. `view` limits the series to the sections
+        that view plots (format=series with no view returns sites and frames too).
+
+        Fourier-transform parameters are optional; omit them all to use the archive's stored
+        values. `kmin`, `kmax`, `dk` and `rmax` are floats (rmax at most 30 A), `window` is
+        one of hanning, parzen, welch, gaussian, sine, kaiser, and `kweight` is an integer
+        from 0 to 4. Supplied values recompute chi(R) and the k-weighting of chi(k), and the
+        response sets `ft_params_source` to "request". Invalid values are 422 with one issue
+        per problem, naming the field.
+        """
+        ft_params = {
+            name: value
+            for name, value in {
+                "kmin": kmin,
+                "kmax": kmax,
+                "dk": dk,
+                "window": window,
+                "kweight": kweight,
+                "rmax": rmax,
+            }.items()
+            if value is not None
+        }
+        return core.get_series(
+            uuid,
+            fmt=fmt,
+            max_points=max_points,
+            view=view,
+            ft_params=ft_params or None,
+        )
 
     @app.post("/plans/{plan_id}/approve", response_model=CheckResponse, dependencies=approver_only)
     def approve(plan_id: str) -> CheckResponse:

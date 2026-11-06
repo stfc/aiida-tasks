@@ -113,20 +113,50 @@ def test_max_points_thins_the_curves(harness, archive_file):
     assert series["downsampling"]["max_points"] == 64
 
 
-def test_default_max_points_is_always_applied(harness, archive_file, monkeypatch):
-    seen = {}
+def spy_on_archive_series(monkeypatch):
+    """Record the keyword arguments each archive_series call receives."""
     module = importlib.import_module("md_exafs.archive_series")
-
     real = module.archive_series
+    calls = []
 
     def spy(path, **kwargs):
-        seen.update(kwargs)
+        calls.append(kwargs)
         return real(path, **kwargs)
 
     monkeypatch.setattr(module, "archive_series", spy)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "fmt,max_points", [("series", core_module.DEFAULT_SERIES_POINTS), ("vega-lite", 1000)]
+)
+def test_default_max_points_is_always_applied(harness, archive_file, monkeypatch, fmt, max_points):
+    calls = spy_on_archive_series(monkeypatch)
     wc_uuid, _ = store_workchain(harness, archive_file)
-    harness.core.get_series(wc_uuid)
-    assert seen["max_points"] == core_module.DEFAULT_SERIES_POINTS
+    harness.core.get_series(wc_uuid, fmt=fmt)
+    assert calls[-1]["max_points"] == max_points
+    assert core_module.DEFAULT_SERIES_POINTS == 500
+
+
+@pytest.mark.parametrize(
+    "fmt,view,include",
+    [
+        ("series", None, ("overall", "sites", "frames")),
+        ("series", "chi_k", ("overall",)),
+        ("series", "chi_r", ("overall",)),
+        ("series", "sites", ("overall", "sites")),
+        ("series", "frames", ("overall", "frames")),
+        ("vega-lite", None, ("overall",)),
+        ("vega-lite", "chi_r", ("overall",)),
+        ("vega-lite", "sites", ("overall", "sites")),
+        ("vega-lite", "frames", ("overall", "frames")),
+    ],
+)
+def test_view_selects_the_sections_computed(harness, archive_file, monkeypatch, fmt, view, include):
+    calls = spy_on_archive_series(monkeypatch)
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    harness.core.get_series(wc_uuid, fmt=fmt, view=view)
+    assert calls[-1]["include"] == include
 
 
 @pytest.mark.parametrize("view", ["chi_k", "chi_r", "sites", "frames"])
@@ -231,3 +261,129 @@ def test_a_foreign_hdf5_file_is_not_plottable(harness, tmp_path):
     with pytest.raises(TaskError) as excinfo:
         harness.core.get_series(wc_uuid)
     assert (excinfo.value.status, excinfo.value.issues[0].code) == (409, "archive_not_plottable")
+
+
+def test_ft_params_are_echoed_with_source_request(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    series = harness.core.get_series(wc_uuid, ft_params={"kweight": 1, "rmax": 8.0})
+    assert series["ft_params_source"] == "request"
+    assert series["ft_params"]["kweight"] == 1
+    assert series["ft_params"]["rmax"] == 8.0
+    assert series["ft_params"]["kmin"] == FT["kmin"]
+    assert series["ft_defaults"]["kweight"] == FT["kweight"]
+
+
+def test_kweight_scales_chi_k_and_reshapes_chi_r(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    k0 = harness.core.get_series(wc_uuid, ft_params={"kweight": 0})
+    k2 = harness.core.get_series(wc_uuid, ft_params={"kweight": 2})
+    k = np.asarray(k0["overall"]["k"])
+    chi = np.asarray(k0["overall"]["chi"])
+    np.testing.assert_allclose(k0["overall"]["chi_weighted"], chi)
+    np.testing.assert_allclose(k2["overall"]["chi_weighted"], k**2 * chi, rtol=1e-12)
+    assert k2["units"]["chi_weighted"] == "A^-2"
+    assert not np.allclose(k0["overall"]["chir_mag"], k2["overall"]["chir_mag"])
+
+
+def test_omitted_ft_params_keep_the_archive_values(harness, archive_file):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    series = harness.core.get_series(wc_uuid)
+    assert series["ft_params_source"] == "archive"
+    assert series["ft_params"] == series["ft_defaults"]
+    assert harness.core.get_series(wc_uuid, ft_params=None) == series
+
+
+@pytest.fixture
+def http(harness, tmp_path):
+    from fakes import make_tokens
+    from fastapi.testclient import TestClient
+
+    from aiida_tasks.adapters.http import create_app
+
+    return TestClient(create_app(harness.core, make_tokens(tmp_path)))
+
+
+AGENT_HEADERS = {"Authorization": "Bearer agent-secret"}
+
+
+@pytest.mark.parametrize(
+    "query,key,value",
+    [
+        ("kmin=2", "kmin", 2.0),
+        ("kmax=10", "kmax", 10.0),
+        ("dk=0.5", "dk", 0.5),
+        ("window=welch", "window", "welch"),
+        ("kweight=1", "kweight", 1),
+        ("rmax=8", "rmax", 8.0),
+    ],
+)
+def test_each_ft_param_is_accepted_over_http(harness, archive_file, http, query, key, value):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    response = http.get(f"/results/{wc_uuid}/series?{query}", headers=AGENT_HEADERS)
+    assert response.status_code == 200
+    series = response.json()
+    assert series["ft_params_source"] == "request"
+    assert series["ft_params"][key] == value
+
+
+def test_vega_lite_view_carries_the_requested_ft_params(harness, archive_file, http):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    spec = http.get(
+        f"/results/{wc_uuid}/series?format=vega-lite&view=chi_r&kweight=1", headers=AGENT_HEADERS
+    ).json()
+    assert spec["usermeta"]["ft_params_source"] == "request"
+    assert spec["usermeta"]["ft_params"]["kweight"] == 1
+
+
+def test_omitted_ft_params_over_http_match_the_core(harness, archive_file, http):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    response = http.get(f"/results/{wc_uuid}/series", headers=AGENT_HEADERS)
+    assert response.status_code == 200
+    assert response.json()["ft_params_source"] == "archive"
+    assert response.json() == json.loads(json.dumps(harness.core.get_series(wc_uuid)))
+
+
+@pytest.mark.parametrize(
+    "query,field",
+    [
+        ("window=bogus", "window"),
+        ("kmin=5&kmax=3", "kmin"),
+        ("kmin=-1", "kmin"),
+        ("kweight=9", "kweight"),
+        ("rmax=50", "rmax"),
+        ("dk=-2", "dk"),
+    ],
+)
+def test_invalid_ft_params_are_422_issues_naming_the_field(
+    harness, archive_file, http, query, field
+):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    response = http.get(f"/results/{wc_uuid}/series?{query}", headers=AGENT_HEADERS)
+    assert response.status_code == 422
+    errors = response.json()["errors"]
+    assert [(e["code"], e["field"]) for e in errors] == [("invalid_ft_params", field)]
+    assert errors[0]["hint"]
+
+
+def test_window_hint_lists_the_md_exafs_windows(harness, archive_file, http):
+    from md_exafs.spectra import FT_WINDOWS
+
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    response = http.get(f"/results/{wc_uuid}/series?window=bogus", headers=AGENT_HEADERS)
+    assert all(name in response.json()["errors"][0]["hint"] for name in FT_WINDOWS)
+
+
+def test_non_numeric_ft_param_is_422_over_http(harness, archive_file, http):
+    wc_uuid, _ = store_workchain(harness, archive_file)
+    response = http.get(f"/results/{wc_uuid}/series?kmax=high", headers=AGENT_HEADERS)
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["field"] == "kmax"
+
+
+def test_default_series_for_a_large_archive(harness, tmp_path):
+    path = write_archive(tmp_path / "large.h5", n_frames=10, n_sites=25)
+    wc_uuid, _ = store_workchain(harness, path)
+    series = harness.core.get_series(wc_uuid)
+    assert len(series["sites"]["spectra"]) == 25
+    assert len(series["frames"]["spectra"]) == 10
+    assert len(json.dumps(series, separators=(",", ":"))) < core_module.MAX_SERIES_BYTES
