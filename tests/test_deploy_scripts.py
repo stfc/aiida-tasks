@@ -103,6 +103,27 @@ def test_janus_wrapper_caps_cores_and_threads_from_janus_cpus(tmp_path):
     assert "MKL_NUM_THREADS=4" in args
 
 
+def test_qe_wrapper_mounts_the_job_folder_and_passes_threads_through(tmp_path):
+    calc = tmp_path / "calc"
+    calc.mkdir()
+    _fake_bin(tmp_path, "docker", 'printf "%s\\n" "$@"')
+    result = subprocess.run(
+        ["sh", str(DEPLOY / "qe-docker.sh"), "qe:7.3.1", "pw.x", "-in", "aiida.in"],
+        env=_env(tmp_path, OMP_NUM_THREADS="4"),
+        cwd=calc,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    args = result.stdout.splitlines()
+    assert "--ipc=host" in args
+    assert "--cpus" not in args
+    assert "OMP_NUM_THREADS=4" in args
+    assert f"{os.path.realpath(calc)}:/workdir:rw" in args
+    assert args[-4:] == ["qe:7.3.1", "pw.x", "-in", "aiida.in"]
+
+
 def test_janus_threads_can_differ_from_the_core_cap(tmp_path):
     calc = tmp_path / "calc"
     calc.mkdir()

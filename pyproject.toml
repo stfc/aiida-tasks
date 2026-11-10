@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "aiida-tasks"
 version = "0.0.1"
 description = "Plan, approve and run AiiDA task chains (MLIP-MD to EXAFS) for LLM agents and other clients"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "aiida-core>=2.9,<3",
     "aiida-feff>=0.1.0a1",

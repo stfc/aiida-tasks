@@ -108,9 +108,9 @@ def test_contract_and_entry_point(clean_db):
     assert registered["dft.scf.v1"] == "aiida_tasks.tasks.dft_scf:DftScfTask"
 
 
-def test_input_is_a_single_structure_source():
+def test_input_is_a_structure_and_parallel_settings_only():
     schema = DftScfInputs.model_json_schema()
-    assert set(schema["properties"]) == {"structure"}
+    assert set(schema["properties"]) == {"structure", "mpi_procs", "omp_threads"}
     assert schema["additionalProperties"] is False
     with pytest.raises(ValidationError):
         DftScfInputs(structure={"mp_id": "mp-13"}, degauss=0.02)
@@ -152,6 +152,31 @@ def test_build_uses_the_family_pseudos_and_cutoffs(fe_family, pw_code):
     parameters = builder.pw["parameters"].get_dict()
     assert parameters["SYSTEM"]["ecutwfc"] == pytest.approx(CUTOFFS_RY["cutoff_wfc"])
     assert parameters["SYSTEM"]["ecutrho"] == pytest.approx(CUTOFFS_RY["cutoff_rho"])
+
+
+def test_build_defaults_to_one_mpi_rank_and_one_thread(fe_family, pw_code):
+    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
+    builder = DftScfTask().build_inputs(_inputs(), ctx)
+
+    assert builder.pw.metadata.options.resources["num_mpiprocs_per_machine"] == 1
+    assert builder.pw.metadata.options.prepend_text == "export OMP_NUM_THREADS=1"
+
+
+def test_build_sets_mpi_ranks_and_threads_per_job(fe_family, pw_code):
+    inputs = DftScfInputs(structure={"mp_id": "mp-13"}, mpi_procs=8, omp_threads=2)
+    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
+    builder = DftScfTask().build_inputs(inputs, ctx)
+
+    assert builder.pw.metadata.options.resources == {
+        "num_machines": 1,
+        "num_mpiprocs_per_machine": 8,
+    }
+    assert builder.pw.metadata.options.prepend_text == "export OMP_NUM_THREADS=2"
+
+
+def test_parallel_settings_must_be_positive():
+    with pytest.raises(ValueError):
+        DftScfInputs(structure={"mp_id": "mp-13"}, mpi_procs=0)
 
 
 def test_build_keeps_the_plugin_kpoints_distance(fe_family, pw_code):
@@ -337,6 +362,8 @@ def test_compute_preset_declares_the_quantum_espresso_code():
     codes = yaml.safe_load(PRESET_PATH.read_text())["codes"]
     pw = codes["pw@localhost"]
     assert pw["computer"] == "localhost"
-    assert pw["kind"] == "installed"
+    assert pw["kind"] == "containerized"
+    assert pw["image_name"] == "nvcr.io/hpc/quantum_espresso:qe-7.3.1"
+    assert pw["engine_command"] == "/usr/local/bin/qe-docker {image_name}"
     assert pw["filepath_executable"] == "pw.x"
     assert pw["default_calc_job_plugin"] == "quantumespresso.pw"

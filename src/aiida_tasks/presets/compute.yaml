@@ -54,13 +54,17 @@ codes:
     prepend_text: ""
     description: Python for the post-processing steps.
 
+  # Quantum ESPRESSO 7.3.1 from NVIDIA NGC (published by SISSA). Pull it on the host first:
+  #   docker pull nvcr.io/hpc/quantum_espresso:qe-7.3.1   (may need `docker login nvcr.io`)
   pw@localhost:
-    kind: installed
+    kind: containerized
     computer: localhost
-    filepath_executable: pw.x            # Quantum ESPRESSO on PATH, not in the service images
+    image_name: nvcr.io/hpc/quantum_espresso:qe-7.3.1
+    engine_command: /usr/local/bin/qe-docker {image_name}
+    filepath_executable: pw.x
     default_calc_job_plugin: quantumespresso.pw
     prepend_text: ""
-    description: Quantum ESPRESSO pw.x on this machine, for dft.scf.v1.
+    description: Quantum ESPRESSO pw.x 7.3.1 in a container, for dft.scf.v1.
 
   # Inactive SCARF roles. Enable with computers.scarf.enabled once the image and executable paths on SCARF
   # are confirmed.

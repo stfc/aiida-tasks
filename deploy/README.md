@@ -196,6 +196,7 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
    P="-p goldilocks_aiida -f deploy/docker-compose.yml -f deploy/docker-compose.goldilocks.yml --env-file deploy/.env"
    docker compose $P build
    docker compose $P --profile build build janus-image   # MD task
+   docker pull nvcr.io/hpc/quantum_espresso:qe-7.3.1     # DFT task; add `docker login nvcr.io` if denied
    ```
    Before the first build, check that nothing else on the VM already uses the image tags
    `aiida-tasks-runtime`, `aiida-tasks-janus` or `goldilocks-aiida-prototype`: `docker image ls | grep -E 'aiida|goldilocks'`.

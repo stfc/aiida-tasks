@@ -35,6 +35,12 @@ class DftScfInputs(Model):
     structure: StructureSource = Field(
         description="Structure to compute: {mp_id}, {cif: text} or {uuid} of a StructureData."
     )
+    mpi_procs: int = Field(
+        default=1, ge=1, description="MPI ranks, run as mpirun -np N pw.x (OpenMPI in the image)."
+    )
+    omp_threads: int = Field(
+        default=1, ge=1, description="OpenMP threads per MPI rank (OMP_NUM_THREADS)."
+    )
 
 
 def _family() -> SsspFamily | None:
@@ -169,6 +175,11 @@ class DftScfTask(Task):
             overrides=_overrides(pseudos, ecutwfc, ecutrho),
         )
         _check_pinned(builder.pw["parameters"].get_dict())
+        builder.pw.metadata.options.resources = {
+            "num_machines": 1,
+            "num_mpiprocs_per_machine": inputs.mpi_procs,
+        }
+        builder.pw.metadata.options.prepend_text = f"export OMP_NUM_THREADS={inputs.omp_threads}"
         return builder
 
     def summarise(self, node: Any) -> Envelope:
