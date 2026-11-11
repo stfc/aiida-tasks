@@ -54,17 +54,21 @@ codes:
     prepend_text: ""
     description: Python for the post-processing steps.
 
-  # Quantum ESPRESSO 7.3.1 from NVIDIA NGC (published by SISSA). Pull it on the host first:
-  #   docker pull nvcr.io/hpc/quantum_espresso:qe-7.3.1   (may need `docker login nvcr.io`)
+  # Quantum ESPRESSO 7.4.1 (CPU, MPICH, OpenMP) from deploy/qe/Dockerfile. Build it on the host first:
+  #   docker compose -f deploy/docker-compose.yml --profile build build qe-image
+  # The NVIDIA NGC image (nvcr.io/hpc/quantum_espresso) is a GPU build and aborts without a GPU, so it is not used.
+  # MPI: AiiDA wraps the engine command as `mpirun -np N ...`. On this localhost computer the daemon image
+  # installs deploy/mpirun-docker.sh as `mpirun`; it passes N to qe-docker, which starts the ranks with the
+  # container's own mpirun. The localhost computer therefore needs no MPI of its own.
   pw@localhost:
     kind: containerized
     computer: localhost
-    image_name: nvcr.io/hpc/quantum_espresso:qe-7.3.1
+    image_name: aiida-tasks-qe:7.4.1
     engine_command: /usr/local/bin/qe-docker {image_name}
     filepath_executable: pw.x
     default_calc_job_plugin: quantumespresso.pw
     prepend_text: ""
-    description: Quantum ESPRESSO pw.x 7.3.1 in a container, for dft.scf.v1.
+    description: Quantum ESPRESSO pw.x 7.4.1 (CPU, MPICH) in a container, for dft.scf.v1.
 
   # Inactive SCARF roles. Enable with computers.scarf.enabled once the image and executable paths on SCARF
   # are confirmed.

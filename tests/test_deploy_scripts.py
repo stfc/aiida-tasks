@@ -103,25 +103,71 @@ def test_janus_wrapper_caps_cores_and_threads_from_janus_cpus(tmp_path):
     assert "MKL_NUM_THREADS=4" in args
 
 
-def test_qe_wrapper_mounts_the_job_folder_and_passes_threads_through(tmp_path):
+def _run_qe_wrapper(tmp_path, **extra: str) -> list[str]:
     calc = tmp_path / "calc"
-    calc.mkdir()
+    calc.mkdir(exist_ok=True)
     _fake_bin(tmp_path, "docker", 'printf "%s\\n" "$@"')
     result = subprocess.run(
         ["sh", str(DEPLOY / "qe-docker.sh"), "qe:7.3.1", "pw.x", "-in", "aiida.in"],
-        env=_env(tmp_path, OMP_NUM_THREADS="4"),
+        env=_env(tmp_path, **extra),
         cwd=calc,
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    args = result.stdout.splitlines()
+    return result.stdout.splitlines()
+
+
+def test_qe_wrapper_mounts_the_job_folder_and_passes_threads_through(tmp_path):
+    args = _run_qe_wrapper(tmp_path, OMP_NUM_THREADS="4")
     assert "--ipc=host" in args
     assert "--cpus" not in args
     assert "OMP_NUM_THREADS=4" in args
-    assert f"{os.path.realpath(calc)}:/workdir:rw" in args
-    assert args[-4:] == ["qe:7.3.1", "pw.x", "-in", "aiida.in"]
+    assert f"{os.path.realpath(tmp_path / 'calc')}:/workdir:rw" in args
+
+
+def test_qe_wrapper_starts_the_ranks_with_the_containers_own_mpirun(tmp_path):
+    args = _run_qe_wrapper(tmp_path, QE_MPI_PROCS="4")
+    assert args[-7:] == ["qe:7.3.1", "mpirun", "-np", "4", "pw.x", "-in", "aiida.in"]
+
+
+def test_qe_wrapper_runs_one_rank_when_no_count_is_given(tmp_path, monkeypatch):
+    monkeypatch.delenv("QE_MPI_PROCS", raising=False)
+    args = _run_qe_wrapper(tmp_path)
+    assert args[-7:-3] == ["qe:7.3.1", "mpirun", "-np", "1"]
+
+
+def _run_mpirun_shim(tmp_path, *argv: str) -> subprocess.CompletedProcess:
+    _fake_bin(tmp_path, "engine", 'printf "np=%s\\n" "$QE_MPI_PROCS"; printf "%s\\n" "$@"')
+    return subprocess.run(
+        ["sh", str(DEPLOY / "mpirun-docker.sh"), *argv],
+        env=_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_mpirun_shim_hands_the_rank_count_to_the_command_and_runs_it_once(tmp_path):
+    result = _run_mpirun_shim(tmp_path, "-np", "3", "engine", "qe:7.3.1", "pw.x", "-in", "aiida.in")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["np=3", "qe:7.3.1", "pw.x", "-in", "aiida.in"]
+
+
+def test_mpirun_shim_rejects_anything_but_np_and_a_positive_integer(tmp_path):
+    for argv in (
+        ("engine",),
+        ("-np", "engine"),
+        ("-np", "0", "engine"),
+        ("-np", "-2", "engine"),
+        ("-np", "2"),
+        ("--oversubscribe", "-np", "2", "engine"),
+    ):
+        result = _run_mpirun_shim(tmp_path, *argv)
+        assert result.returncode == 2, argv
+        assert result.stdout == ""
+        assert "mpirun:" in result.stderr
 
 
 def test_janus_threads_can_differ_from_the_core_cap(tmp_path):

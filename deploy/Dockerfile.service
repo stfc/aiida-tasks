@@ -64,7 +64,8 @@ RUN LARCH_BIN="$(python -c 'import larch, os; print(os.path.join(os.path.dirname
     && rm /tmp/feff8l-wrapper.sh
 COPY deploy/janus-docker.sh /usr/local/bin/janus-docker
 COPY deploy/qe-docker.sh /usr/local/bin/qe-docker
-RUN chmod 0755 /usr/local/bin/entrypoint-init.sh /usr/local/bin/entrypoint-daemon.sh /usr/local/bin/janus-docker /usr/local/bin/qe-docker
+COPY deploy/mpirun-docker.sh /usr/local/bin/mpirun
+RUN chmod 0755 /usr/local/bin/entrypoint-init.sh /usr/local/bin/entrypoint-daemon.sh /usr/local/bin/janus-docker /usr/local/bin/qe-docker /usr/local/bin/mpirun
 
 RUN groupadd --gid "${AIIDA_GID}" aiida \
     && useradd --uid "${AIIDA_UID}" --gid aiida --create-home --shell /bin/sh aiida \
