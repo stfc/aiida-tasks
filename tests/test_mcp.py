@@ -7,7 +7,6 @@ import anyio
 from mcp import Client
 from starlette.testclient import TestClient
 
-from aiida_tasks.adapters.mcp import build_mcp, mounted_app
 from aiida_tasks.auth import Tokens
 from aiida_tasks.models import (
     ChainSummary,
@@ -20,10 +19,12 @@ from aiida_tasks.models import (
     TaskError,
     TaskInfo,
 )
+from aiida_tasks.ops import agent_ops, approver_ops
+from aiida_tasks.transports.mcp import build_mcp, mounted_app
 
 PLAN_ID = "plan_0a1b2c3d4e5f"
 TOKENS = Tokens(agent="agent-secret-token", approver="approver-secret-token")
-TOOL_NAMES = {"search_tasks", "propose_run", "check", "list_chains", "get_result"}
+TOOL_NAMES = {op.mcp_name for op in agent_ops() if op.mcp_name is not None}
 
 
 class FakeBackend:
@@ -38,6 +39,7 @@ class FakeBackend:
                 id="md.mlip.v1",
                 version=1,
                 description="MLIP molecular dynamics",
+                fingerprint="f" * 16,
                 targets=["gpu"],
                 input_schema={"type": "object"},
                 outputs={"traj_output": "TrajectoryData"},
@@ -56,9 +58,10 @@ class FakeBackend:
                 ResolvedStep(
                     index=0,
                     task_id=plan.steps[0].task_id,
-                    version=1,
+                    version=plan.steps[0].version,
                     target="gpu",
                     inputs=plan.steps[0].inputs,
+                    fingerprint="f" * 16,
                 )
             ],
             taskset_hash="abc",
@@ -91,17 +94,23 @@ class FakeBackend:
         self.calls.append(("get_result", uuid))
         return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
 
+    def get_view(self, uuid: str, name: str, params: dict[str, Any] | None = None):
+        self.calls.append(("get_view", (uuid, name, params)))
+        return {"view": name, "data": {"k": [1.0]}}
+
 
 def _plan_args() -> dict[str, Any]:
     return {
         "steps": [
             {
                 "task_id": "md.mlip.v1",
+                "version": 1,
                 "inputs": {"structure": {"mp_id": "mp-13"}, "steps": 100},
             },
             {
                 "task_id": "exafs.ensemble.v1",
-                "inputs": {"trajectory": {"from_step": 0, "output": "traj_output"}},
+                "version": 1,
+                "inputs": {"trajectory": {"step": 0, "output": "traj_output"}},
             },
         ],
         "correlation_id": "run-1",
@@ -116,6 +125,13 @@ def _run(backend: FakeBackend, body):
     return anyio.run(main)
 
 
+def _list_tools(backend: FakeBackend | None = None):
+    async def body(client):
+        return await client.list_tools()
+
+    return _run(backend or FakeBackend(), body).tools
+
+
 def _walk_keys(node: Any):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -126,30 +142,43 @@ def _walk_keys(node: Any):
             yield from _walk_keys(item)
 
 
-def test_no_approver_tools_exposed():
-    async def body(client):
-        return await client.list_tools()
+def test_tools_are_exactly_the_agent_operations_that_name_a_tool():
+    assert {tool.name for tool in _list_tools()} == TOOL_NAMES
+    assert TOOL_NAMES == {
+        "search_tasks",
+        "propose_run",
+        "check",
+        "list_chains",
+        "get_result",
+        "get_view",
+    }
 
-    tools = _run(FakeBackend(), body).tools
-    assert {tool.name for tool in tools} == TOOL_NAMES
-    assert len(tools) == 5
 
-
-def test_series_is_not_an_mcp_tool():
-    async def body(client):
-        return await client.list_tools()
-
-    names = {tool.name for tool in _run(FakeBackend(), body).tools}
-    assert not any("series" in name for name in names)
+def test_no_approver_operation_is_a_tool():
+    names = {tool.name for tool in _list_tools()}
+    approver_names = {op.name for op in approver_ops()}
+    assert not names & approver_names
+    assert not names & {"approve", "continue", "stop", "continue_"}
 
 
 def test_schemas_carry_no_credential_argument():
-    async def body(client):
-        return await client.list_tools()
-
-    for tool in _run(FakeBackend(), body).tools:
+    for tool in _list_tools():
         keys = {key.lower() for key in _walk_keys(tool.input_schema)}
         assert not any("token" in key or "credential" in key for key in keys), tool.name
+
+
+def test_propose_run_schema_requires_an_explicit_version_per_step():
+    propose = next(tool for tool in _list_tools() if tool.name == "propose_run")
+    root = propose.input_schema
+    plan = _resolve(root["properties"]["plan"], root)
+    step = _resolve(plan["properties"]["steps"]["items"], root)
+    assert "version" in step["required"]
+
+
+def _resolve(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in schema:
+        schema = root["$defs"][schema["$ref"].rsplit("/", 1)[-1]]
+    return schema
 
 
 def test_propose_run_round_trip():
@@ -165,8 +194,21 @@ def test_propose_run_round_trip():
     (name, plan) = backend.calls[0]
     assert name == "propose_run"
     assert isinstance(plan, PlanSpec)
-    assert plan.steps[1].inputs["trajectory"] == {"from_step": 0, "output": "traj_output"}
+    assert plan.steps[0].version == 1
+    assert plan.steps[1].inputs["trajectory"] == {"step": 0, "output": "traj_output"}
     assert plan.correlation_id == "run-1"
+
+
+def test_propose_run_refuses_a_step_without_a_version():
+    args = _plan_args()
+    del args["steps"][0]["version"]
+
+    async def body(client):
+        return await client.call_tool("propose_run", {"plan": args})
+
+    backend = FakeBackend()
+    assert _run(backend, body).is_error
+    assert backend.calls == []
 
 
 def test_propose_run_rejects_unknown_fields():
@@ -182,7 +224,7 @@ def test_propose_run_rejects_unknown_fields():
 def test_task_error_becomes_tool_error_with_issues():
     backend = FakeBackend()
     backend.propose_error = TaskError(
-        [Issue(code="max_natoms", message="too many atoms", field="structure", hint="smaller")]
+        [Issue(code="limit_exceeded", message="too many atoms", field="natoms", hint="smaller")]
     )
 
     async def body(client):
@@ -191,7 +233,7 @@ def test_task_error_becomes_tool_error_with_issues():
     result = _run(backend, body)
     assert result.is_error
     payload = json.loads(result.content[0].text.split(": ", 1)[1])
-    assert payload["errors"][0]["code"] == "max_natoms"
+    assert payload["errors"][0]["code"] == "limit_exceeded"
     assert payload["errors"][0]["hint"] == "smaller"
 
 
@@ -213,6 +255,21 @@ def test_read_tools_forward_arguments():
     assert backend.calls[1] == ("check", PLAN_ID)
     assert backend.calls[2] == ("list_chains", (["paused"], "md.mlip.v1", None, True))
     assert backend.calls[3] == ("get_result", "abc-123")
+
+
+def test_get_view_forwards_arguments_and_returns_the_view():
+    backend = FakeBackend()
+
+    async def body(client):
+        return await client.call_tool(
+            "get_view",
+            {"uuid": "abc-123", "name": "chi_k", "params": {"max_frames": 4}},
+        )
+
+    result = _run(backend, body)
+    assert not result.is_error
+    assert result.structured_content["view"] == "chi_k"
+    assert backend.calls[0] == ("get_view", ("abc-123", "chi_k", {"max_frames": 4}))
 
 
 def test_check_rejects_malformed_plan_id():

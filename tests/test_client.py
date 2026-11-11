@@ -1,9 +1,16 @@
 import httpx
 import pytest
-from fakes import DATA_UUID, DONE_PLAN_ID, PLAN_ID, RESULT_UUID, FakeCore, make_tokens
 from fastapi.testclient import TestClient
+from transport_fakes import (
+    DATA_UUID,
+    DONE_PLAN_ID,
+    PLAN_ID,
+    RESULT_UUID,
+    VIEW_NAME,
+    FakeApi,
+    make_tokens,
+)
 
-from aiida_tasks.adapters.http import create_app
 from aiida_tasks.client import TasksClient
 from aiida_tasks.models import (
     ChainSummary,
@@ -16,17 +23,25 @@ from aiida_tasks.models import (
     TaskError,
     TaskInfo,
 )
+from aiida_tasks.ops import OPERATIONS
+from aiida_tasks.transports.http import create_app
 
 AGENT_TOKEN = "agent-secret"
 APPROVER_TOKEN = "approver-secret"
 FORWARDED_HEADERS = ("host", "content-length")
+PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
 
 
-def _asgi_transport(app) -> httpx.MockTransport:
-    """Route httpx requests into the ASGI app in-process, one request at a time."""
+def _asgi_transport(app, sent: list[tuple[str, str]] | None = None) -> httpx.MockTransport:
+    """Route httpx requests into the ASGI app in-process, one request at a time.
+
+    `sent` collects (method, path) of every request, without the query string.
+    """
     test_client = TestClient(app)
 
     def handle(request: httpx.Request) -> httpx.Response:
+        if sent is not None:
+            sent.append((request.method, request.url.path))
         headers = {k: v for k, v in request.headers.items() if k not in FORWARDED_HEADERS}
         response = test_client.request(
             request.method, str(request.url), headers=headers, content=request.content
@@ -38,9 +53,27 @@ def _asgi_transport(app) -> httpx.MockTransport:
     return httpx.MockTransport(handle)
 
 
+def _plan() -> PlanSpec:
+    return PlanSpec(steps=[StepSpec(task_id="md.mlip.v1", version=1, inputs={"steps": 100})])
+
+
+SAMPLE_CALLS = {
+    "search_tasks": lambda c: c.search_tasks("md"),
+    "propose_run": lambda c: c.propose_run(_plan()),
+    "check": lambda c: c.check(PLAN_ID),
+    "get_proposal": lambda c: c.get_proposal(PLAN_ID),
+    "list_chains": lambda c: c.list_chains(active=True),
+    "get_result": lambda c: c.get_result(RESULT_UUID),
+    "get_view": lambda c: c.get_view(RESULT_UUID, VIEW_NAME, {"max_frames": 4}),
+    "approve": lambda c: c.approve(PLAN_ID),
+    "continue_": lambda c: c.continue_(PLAN_ID, override_flags=["converged"]),
+    "stop": lambda c: c.stop(PLAN_ID),
+}
+
+
 @pytest.fixture
 def core():
-    return FakeCore()
+    return FakeApi()
 
 
 @pytest.fixture
@@ -62,6 +95,27 @@ def agent(app):
     client.close()
 
 
+def test_client_has_a_method_for_every_operation():
+    assert SAMPLE_CALLS.keys() == {op.name for op in OPERATIONS}
+    for op in OPERATIONS:
+        assert callable(getattr(TasksClient, op.name)), op.name
+
+
+def test_client_has_no_series_method():
+    assert not hasattr(TasksClient, "get_series")
+
+
+@pytest.mark.parametrize("op", OPERATIONS, ids=lambda op: op.name)
+def test_each_method_sends_the_operations_verb_and_path(app, core, op):
+    sent: list[tuple[str, str]] = []
+    token = APPROVER_TOKEN if op.scope == "approver" else AGENT_TOKEN
+    client = TasksClient("http://testserver", token, transport=_asgi_transport(app, sent))
+    core.states[PLAN_ID] = "paused" if op.name == "continue_" else "awaiting_approval"
+    SAMPLE_CALLS[op.name](client)
+    client.close()
+    assert sent == [(op.method, op.path.format(**PATH_VALUES))]
+
+
 def test_search_tasks_returns_task_info(agent, core):
     tasks = agent.search_tasks("md")
     assert all(isinstance(task, TaskInfo) for task in tasks)
@@ -70,7 +124,7 @@ def test_search_tasks_returns_task_info(agent, core):
 
 
 def test_propose_run_sends_plan_and_returns_proposal(agent, core):
-    plan = PlanSpec(steps=[StepSpec(task_id="md.mlip.v1", inputs={"steps": 100})])
+    plan = _plan()
     proposal = agent.propose_run(plan)
     assert isinstance(proposal, ProposeResponse)
     assert proposal.plan_id == PLAN_ID
@@ -98,10 +152,11 @@ def test_list_chains_sends_filters(agent, core):
     }
 
 
-def test_get_result_returns_envelope(agent):
+def test_get_result_returns_envelope_with_its_views(agent):
     envelope = agent.get_result(RESULT_UUID)
     assert isinstance(envelope, Envelope)
     assert envelope.uuid == RESULT_UUID
+    assert [view.name for view in envelope.views] == [VIEW_NAME]
 
 
 def test_get_result_returns_descriptor_for_data_nodes(agent):
@@ -110,41 +165,26 @@ def test_get_result_returns_descriptor_for_data_nodes(agent):
     assert descriptor.type == "data.core.int.Int"
 
 
-def test_get_series_sends_the_query_and_returns_the_payload(agent, core):
-    series = agent.get_series(RESULT_UUID, fmt="vega-lite", view="frames", max_frames=5)
-    assert series["schema_version"] == 1
+def test_get_view_sends_the_parameters_and_returns_the_payload(agent, core):
+    payload = agent.get_view(RESULT_UUID, VIEW_NAME, {"max_frames": 5, "window": None})
+    assert payload["view"] == VIEW_NAME
     assert core.calls[-1] == (
-        "get_series",
-        (RESULT_UUID,),
-        {
-            "fmt": "vega-lite",
-            "view": "frames",
-            "ft_params": None,
-            "max_frames": 5,
-            "max_sites": None,
-        },
+        "get_view",
+        (RESULT_UUID, VIEW_NAME, {"max_frames": "5"}),
+        {},
     )
 
 
-def test_get_series_forwards_ft_params_as_query_args(agent, core):
-    agent.get_series(RESULT_UUID, ft_params={"kweight": 1, "kmin": 2.5, "dk": None})
-    assert core.calls[-1] == (
-        "get_series",
-        (RESULT_UUID,),
-        {
-            "fmt": "series",
-            "view": None,
-            "ft_params": {"kweight": 1, "kmin": 2.5},
-            "max_frames": None,
-            "max_sites": None,
-        },
-    )
+def test_get_view_without_parameters_sends_none(agent, core):
+    agent.get_view(RESULT_UUID, VIEW_NAME)
+    assert core.calls[-1][1] == (RESULT_UUID, VIEW_NAME, None)
 
 
-def test_get_series_unknown_uuid_raises_task_error(agent):
+def test_get_view_unknown_view_raises_task_error(agent):
     with pytest.raises(TaskError) as excinfo:
-        agent.get_series("00000000-0000-0000-0000-000000000000")
+        agent.get_view(RESULT_UUID, "nope")
     assert excinfo.value.status == 404
+    assert excinfo.value.issues[0].code == "unknown_view"
 
 
 def test_unknown_result_raises_task_error_with_status(agent):
@@ -182,7 +222,7 @@ def test_wrong_token_raises_401(app):
     assert excinfo.value.status == 401
 
 
-def test_core_conflict_keeps_its_status(approver):
+def test_api_conflict_keeps_its_status(approver):
     with pytest.raises(TaskError) as excinfo:
         approver.approve(DONE_PLAN_ID)
     assert excinfo.value.status == 409

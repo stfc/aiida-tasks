@@ -15,7 +15,7 @@ from typing import Any
 from aiida_tasks.models import PLAN_STATES
 
 JSON_COLUMNS = frozenset(
-    {"spec", "resolved", "structure", "step_pids", "approved_flags_overridden"}
+    {"spec", "resolved", "structures", "step_pids", "approved_flags_overridden"}
 )
 
 SCHEMA = """
@@ -26,13 +26,14 @@ CREATE TABLE IF NOT EXISTS plans (
     correlation_id TEXT,
     spec TEXT NOT NULL,
     resolved TEXT NOT NULL,
-    structure TEXT,
+    structures TEXT NOT NULL,
     taskset_hash TEXT NOT NULL,
     step_pids TEXT NOT NULL,
     approved_at TEXT,
     approved_flags_overridden TEXT NOT NULL,
     stop_requested INTEGER NOT NULL,
     pause_reason TEXT,
+    pause_code TEXT,
     superseded_by TEXT,
     supersedes TEXT
 );
@@ -57,21 +58,31 @@ def _now() -> str:
 
 @dataclass
 class PlanRecord:
-    """One plan as stored. JSON fields hold plain JSON-compatible Python values."""
+    """One plan as stored. JSON fields hold plain JSON-compatible values.
+
+    `spec` is the PlanSpec as proposed, with versions and targets pinned. `resolved` holds one
+    ResolvedStep per step, including its fingerprint. `structures` maps a step index (as a
+    string) to a structure-bearing step's `{source, supercell, summary, node_uuid}`: `source` is
+    the structure input (or the StepRef), `summary` is None for a StepRef, and `node_uuid` is the
+    stored structure the step runs on, set at approval or, for a StepRef, at advance.
+    `step_pids` holds the process uuid of each submitted step. `supersedes` and `superseded_by`
+    link plans; `pause_code` is the machine-readable reason behind `pause_reason`.
+    """
 
     plan_id: str = field(default_factory=new_plan_id)
     state: str = "awaiting_approval"
     created: str = field(default_factory=_now)  # ISO-8601 UTC, sorts lexicographically
     correlation_id: str | None = None
-    spec: dict[str, Any] = field(default_factory=dict)  # PlanSpec json
-    resolved: list[dict[str, Any]] = field(default_factory=list)  # ResolvedStep json
-    structure: dict[str, Any] | None = None  # resolved-structure source + summary
+    spec: dict[str, Any] = field(default_factory=dict)
+    resolved: list[dict[str, Any]] = field(default_factory=list)
+    structures: dict[str, dict[str, Any]] = field(default_factory=dict)
     taskset_hash: str = ""
-    step_pids: list[str | None] = field(default_factory=list)  # process uuid per step
+    step_pids: list[str | None] = field(default_factory=list)
     approved_at: str | None = None
-    approved_flags_overridden: list[str] = field(default_factory=list)
+    approved_flags_overridden: list[dict[str, Any]] = field(default_factory=list)  # [{step, flag}]
     stop_requested: bool = False
     pause_reason: str | None = None
+    pause_code: str | None = None
     superseded_by: str | None = None
     supersedes: str | None = None
 

@@ -1,4 +1,7 @@
-"""Synchronous HTTP client for the aiida-tasks service, mirroring the core API."""
+"""Synchronous HTTP client for the aiida-tasks service, mirroring the API.
+
+Method names and routes come from `ops.py`: each method sends the operation's verb and path.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from aiida_tasks.models import (
     TaskError,
     TaskInfo,
 )
+from aiida_tasks.ops import by_name
 
 
 class TasksClient:
@@ -53,19 +57,19 @@ class TasksClient:
         self.close()
 
     def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
-        data = self._request("POST", "/search_tasks", json={"query": query})
+        data = self._call("search_tasks", json={"query": query})
         return [TaskInfo.model_validate(item) for item in data]
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse:
-        data = self._request("POST", "/propose_run", json=plan.model_dump(mode="json"))
+        data = self._call("propose_run", json=plan.model_dump(mode="json"))
         return ProposeResponse.model_validate(data)
 
     def check(self, plan_id: str) -> CheckResponse:
-        data = self._request("GET", f"/plans/{_segment(plan_id)}")
+        data = self._call("check", plan_id=plan_id)
         return CheckResponse.model_validate(data)
 
     def get_proposal(self, plan_id: str) -> ProposeResponse:
-        data = self._request("GET", f"/plans/{_segment(plan_id)}/proposal")
+        data = self._call("get_proposal", plan_id=plan_id)
         return ProposeResponse.model_validate(data)
 
     def list_chains(
@@ -82,62 +86,50 @@ class TasksClient:
             params["task_id"] = task_id
         if since is not None:
             params["since"] = since
-        data = self._request("GET", "/plans", params=params)
+        data = self._call("list_chains", params=params)
         return [ChainSummary.model_validate(item) for item in data]
 
     def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
-        data = self._request("GET", f"/results/{_segment(uuid)}")
+        data = self._call("get_result", uuid=uuid)
         if "task_id" in data:
             return Envelope.model_validate(data)
         return NodeDescriptor.model_validate(data)
 
-    def get_series(
-        self,
-        uuid: str,
-        fmt: str = "series",
-        view: str | None = None,
-        ft_params: dict[str, Any] | None = None,
-        max_frames: int | None = None,
-        max_sites: int | None = None,
+    def get_view(
+        self, uuid: str, name: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {"format": fmt}
-        if view is not None:
-            params["view"] = view
-        params.update({k: v for k, v in (ft_params or {}).items() if v is not None})
-        if max_frames is not None:
-            params["max_frames"] = max_frames
-        if max_sites is not None:
-            params["max_sites"] = max_sites
-        data: dict[str, Any] = self._request(
-            "GET", f"/results/{_segment(uuid)}/series", params=params
-        )
+        data: dict[str, Any] = self._call("get_view", uuid=uuid, name=name, params=params)
         return data
 
     def approve(self, plan_id: str) -> CheckResponse:
-        data = self._request("POST", f"/plans/{_segment(plan_id)}/approve")
+        data = self._call("approve", plan_id=plan_id)
         return CheckResponse.model_validate(data)
 
     def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
-        data = self._request(
-            "POST",
-            f"/plans/{_segment(plan_id)}/continue",
-            json={"override_flags": override_flags},
-        )
+        data = self._call("continue_", plan_id=plan_id, json={"override_flags": override_flags})
         return CheckResponse.model_validate(data)
 
     def stop(self, plan_id: str) -> CheckResponse:
-        data = self._request("POST", f"/plans/{_segment(plan_id)}/stop")
+        data = self._call("stop", plan_id=plan_id)
         return CheckResponse.model_validate(data)
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        response = self._http.request(method, path, **kwargs)
+    def _call(
+        self,
+        operation: str,
+        *,
+        json: Any = None,
+        params: dict[str, Any] | None = None,
+        **path_values: str,
+    ) -> Any:
+        op = by_name(operation)
+        segments = {key: quote(str(value), safe="") for key, value in path_values.items()}
+        query = {key: value for key, value in (params or {}).items() if value is not None}
+        response = self._http.request(
+            op.method, op.path.format(**segments), json=json, params=query or None
+        )
         if response.is_success:
             return response.json()
         raise _task_error(response)
-
-
-def _segment(value: str) -> str:
-    return quote(value, safe="")
 
 
 def _task_error(response: httpx.Response) -> TaskError:

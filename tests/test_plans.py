@@ -20,19 +20,27 @@ def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
         spec={
             "steps": [
                 {"task_id": "md.mlip.v1", "version": 1, "inputs": {"n": 3}, "target": "local"},
-                {"task_id": "exafs.ensemble.v1", "version": None, "inputs": {"k": [1.5, None]}},
+                {"task_id": "exafs.ensemble.v1", "version": 2, "inputs": {"k": [1.5, None]}},
             ],
             "correlation_id": "corr-1",
             "supersedes": "plan_0000000000ff",
         },
-        resolved=[{"index": 0, "task_id": "md.mlip.v1", "version": 1, "target": "local"}],
-        structure={"source": {"mp_id": "mp-13"}, "summary": {"natoms": 8, "cell": None}},
+        resolved=[{"index": 0, "task_id": "md.mlip.v1", "version": 1, "fingerprint": "f0"}],
+        structures={
+            "0": {
+                "source": {"mp_id": "mp-13"},
+                "supercell": [1, 1, 1],
+                "summary": {"natoms": 8, "cell": None},
+                "node_uuid": "node-1",
+            }
+        },
         taskset_hash="abc123",
         step_pids=["uuid-1", None],
         approved_at="2026-11-05T10:01:00.000000+00:00",
-        approved_flags_overridden=["n_frames_ok"],
+        approved_flags_overridden=[{"step": 0, "flag": "n_frames_ok"}],
         stop_requested=True,
         pause_reason="flag n_frames_ok is false",
+        pause_code="flags",
         superseded_by="plan_0000000000aa",
         supersedes="plan_0000000000ff",
     )

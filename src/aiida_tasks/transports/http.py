@@ -1,8 +1,13 @@
-"""FastAPI transport over the core: bearer auth, structured errors, and the approval page."""
+"""FastAPI transport over the API: bearer auth from `ops.py`, structured errors, the approval page.
+
+Every route is registered from its `Operation` in `ops.py`, so its method, path and scope cannot
+drift from the table.
+"""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
@@ -23,9 +28,10 @@ from aiida_tasks.models import (
     TaskError,
     TaskInfo,
 )
+from aiida_tasks.ops import Operation, by_name
 
 if TYPE_CHECKING:
-    from aiida_tasks.core import AiidaTasks
+    from aiida_tasks.api import AiidaTasks
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +40,18 @@ APPROVE_PAGE_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+# FastAPI's own documentation routes; they are not operations.
+DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
 
 
 def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
-    """Build the HTTP app. Endpoints are sync because the core blocks on the AiiDA worker."""
+    """Build the HTTP app. Endpoints are sync because the API blocks on the AiiDA worker."""
     app = FastAPI(title="aiida-tasks", version="0.0.1")
-    approve_page = files("aiida_tasks").joinpath("approve_page.html").read_text(encoding="utf-8")
+    approve_page = (
+        files("aiida_tasks.transports").joinpath("approve_page.html").read_text(encoding="utf-8")
+    )
 
-    def require(required: Principal):
+    def require(required: Principal) -> Callable[..., Principal]:
         def dependency(authorization: str | None = Header(default=None)) -> Principal:
             principal = authenticate(authorization, tokens)
             if principal is None:
@@ -70,8 +80,14 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
 
         return dependency
 
-    agent_only = [Depends(require("agent"))]
-    approver_only = [Depends(require("approver"))]
+    def route(name: str, **kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        op: Operation = by_name(name)
+        return app.api_route(
+            op.path,
+            methods=[op.method],
+            dependencies=[Depends(require(op.scope))],
+            **kwargs,
+        )
 
     @app.exception_handler(TaskError)
     async def _task_error(request: Request, exc: TaskError) -> JSONResponse:
@@ -111,15 +127,15 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     def approval_page() -> HTMLResponse:
         return HTMLResponse(approve_page, headers={"Content-Security-Policy": APPROVE_PAGE_CSP})
 
-    @app.post("/search_tasks", response_model=list[TaskInfo], dependencies=agent_only)
+    @route("search_tasks", response_model=list[TaskInfo])
     def search_tasks(query: str | None = Body(default=None, embed=True)) -> list[TaskInfo]:
         return core.search_tasks(query)
 
-    @app.post("/propose_run", response_model=ProposeResponse, dependencies=agent_only)
+    @route("propose_run", response_model=ProposeResponse)
     def propose_run(plan: PlanSpec) -> ProposeResponse:
         return core.propose_run(plan)
 
-    @app.get("/plans", response_model=list[ChainSummary], dependencies=agent_only)
+    @route("list_chains", response_model=list[ChainSummary])
     def list_chains(
         states: list[str] | None = Query(default=None),
         task_id: str | None = None,
@@ -128,79 +144,37 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     ) -> list[ChainSummary]:
         return core.list_chains(states=states, task_id=task_id, since=since, active=active)
 
-    @app.get("/plans/{plan_id}", response_model=CheckResponse, dependencies=agent_only)
+    @route("check", response_model=CheckResponse)
     def check(plan_id: str) -> CheckResponse:
         return core.check(plan_id)
 
-    @app.get("/plans/{plan_id}/proposal", response_model=ProposeResponse, dependencies=agent_only)
+    @route("get_proposal", response_model=ProposeResponse)
     def get_proposal(plan_id: str) -> ProposeResponse:
         return core.get_proposal(plan_id)
 
-    @app.get("/results/{uuid}", response_model=Envelope | NodeDescriptor, dependencies=agent_only)
+    @route("get_result", response_model=Envelope | NodeDescriptor)
     def get_result(uuid: str) -> Envelope | NodeDescriptor:
         return core.get_result(uuid)
 
-    @app.get("/results/{uuid}/series", dependencies=agent_only)
-    def get_series(
-        uuid: str,
-        fmt: str = Query(default="series", alias="format"),
-        view: str | None = None,
-        max_frames: int | None = None,
-        max_sites: int | None = None,
-        kmin: float | None = None,
-        kmax: float | None = None,
-        dk: float | None = None,
-        window: str | None = None,
-        kweight: int | None = None,
-        rmax: float | None = None,
-    ) -> dict[str, Any]:
-        """Plot-ready results series of an EXAFS ensemble archive.
+    @route("get_view")
+    def get_view(uuid: str, name: str, request: Request) -> dict[str, Any]:
+        """A read-only view of a result: its named, typed parameters are the query string.
 
-        `format=series` (default) returns the JSON series; `format=vega-lite` returns one
-        Vega-Lite spec for `view` (chi_k by default; chi_k, chi_r, sites or frames).
-        `view` limits the series to the sections that view plots (format=series with no view
-        returns sites and frames too). `max_frames` (1 to 50) and `max_sites` (1 to 100) cap the
-        per-frame and per-site spectra, evenly subsampled; the defaults are 20 and 50.
-
-        Fourier-transform parameters are optional; omit them all to use the archive's stored
-        values. `kmin`, `kmax`, `dk` and `rmax` are floats (rmax at most 30 A), `window` is
-        one of hanning, parzen, welch, gaussian, sine, kaiser, and `kweight` is an integer
-        from 0 to 4. Supplied values recompute chi(R) and the k-weighting of chi(k), and the
-        response sets `ft_params_source` to "request". Invalid values are 422 with one issue
-        per problem, naming the field.
+        The view validates its parameters; a bad value is a 422 naming the field.
         """
-        ft_params = {
-            name: value
-            for name, value in {
-                "kmin": kmin,
-                "kmax": kmax,
-                "dk": dk,
-                "window": window,
-                "kweight": kweight,
-                "rmax": rmax,
-            }.items()
-            if value is not None
-        }
-        return core.get_series(
-            uuid,
-            fmt=fmt,
-            view=view,
-            ft_params=ft_params or None,
-            max_frames=max_frames,
-            max_sites=max_sites,
-        )
+        return core.get_view(uuid, name, dict(request.query_params) or None)
 
-    @app.post("/plans/{plan_id}/approve", response_model=CheckResponse, dependencies=approver_only)
+    @route("approve", response_model=CheckResponse)
     def approve(plan_id: str) -> CheckResponse:
         return core.approve(plan_id)
 
-    @app.post("/plans/{plan_id}/continue", response_model=CheckResponse, dependencies=approver_only)
+    @route("continue_", response_model=CheckResponse)
     def continue_(
         plan_id: str, override_flags: list[str] | None = Body(default=None, embed=True)
     ) -> CheckResponse:
         return core.continue_(plan_id, override_flags=override_flags)
 
-    @app.post("/plans/{plan_id}/stop", response_model=CheckResponse, dependencies=approver_only)
+    @route("stop", response_model=CheckResponse)
     def stop(plan_id: str) -> CheckResponse:
         return core.stop(plan_id)
 

@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from typing import Any
 
 TERMINAL_FAILURES = ("failed", "excepted", "killed")
+TERMINAL_STATES = ("finished", "failed", "excepted", "killed")
+LIVE_STATES = ("waiting", "running", "needs_attention")
 
 
 def derive_status(node: Any) -> str:

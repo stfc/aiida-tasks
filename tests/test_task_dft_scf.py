@@ -4,6 +4,7 @@ builders are checked against the spec."""
 from __future__ import annotations
 
 import io
+import json
 from importlib import metadata
 from importlib.metadata import entry_points
 
@@ -12,6 +13,7 @@ import yaml
 from aiida import orm
 from aiida.common.links import LinkType
 from aiida.engine import ProcessState
+from aiida.engine.launch import instantiate_process
 from aiida.manage import manager
 from aiida.plugins import WorkflowFactory
 from aiida_pseudo.data.pseudo import UpfData
@@ -20,11 +22,11 @@ from ase.build import bulk
 from pydantic import ValidationError
 
 from aiida_tasks.compute import PRESET_PATH
-from aiida_tasks.core import submit_with_extras
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import TaskError
 from aiida_tasks.structure import ResolvedStructure, to_structure_data
+from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
 from aiida_tasks.tasks import dft_scf
-from aiida_tasks.tasks.base import BuildContext
 from aiida_tasks.tasks.dft_scf import (
     PROTOCOL,
     PSEUDO_FAMILY,
@@ -69,6 +71,24 @@ def _inputs() -> DftScfInputs:
     return DftScfInputs(structure={"mp_id": "mp-13"})
 
 
+def _target(resources: dict | None = None) -> TargetConfig:
+    return TargetConfig(
+        name="local",
+        computer="localhost",
+        codes={"pw": "pw@localhost"},
+        resources=resources or {"default": {"num_machines": 1}},
+    )
+
+
+def _step(structure: ResolvedStructure | None = None, upstream: dict | None = None) -> StepContext:
+    return StepContext(target=_target(), structure=structure, upstream=upstream or {})
+
+
+def _build(structure, code, target: TargetConfig | None = None, inputs=None):
+    ctx = BuildContext(target=target or _target(), structure=structure, codes={"pw": code})
+    return DftScfTask().build_inputs(inputs or _inputs(), ctx)
+
+
 @pytest.fixture
 def clean_db(aiida_profile_clean):
     return aiida_profile_clean
@@ -99,6 +119,9 @@ def test_contract_and_entry_point(clean_db):
     assert DftScfTask.targets == ("local",)
     assert DftScfTask.code_roles == ("pw",)
     assert DftScfTask.input_model is DftScfInputs
+    assert DftScfTask.structure_field == "structure"
+    assert DftScfTask.supercell_field is None
+    assert DftScfTask.quantities == ("natoms",)
     spec = DftScfTask.process_class().spec()
     assert DftScfTask.output_types == {
         name: port.valid_type.__name__ for name, port in spec.outputs.items()
@@ -117,36 +140,70 @@ def test_input_is_a_structure_and_parallel_settings_only():
 
 
 def test_validate_reports_a_missing_family(clean_db):
-    issues = DftScfTask().validate_inputs(_inputs(), {}, _resolved())
+    issues = DftScfTask().validate_inputs(_inputs(), _step(_resolved()))
     assert [i.code for i in issues] == ["pseudo_family_missing"]
     assert "aiida-pseudo install sssp" in issues[0].hint
 
 
 def test_validate_reports_an_element_without_a_pseudo(fe_family):
-    issues = DftScfTask().validate_inputs(_inputs(), {}, _resolved("Cu", "fcc", 3.61))
+    issues = DftScfTask().validate_inputs(_inputs(), _step(_resolved("Cu", "fcc", 3.61)))
     assert [i.code for i in issues] == ["pseudo_missing"]
     assert issues[0].severity == "error"
 
 
 def test_validate_accepts_a_covered_structure(fe_family):
-    assert DftScfTask().validate_inputs(_inputs(), {}, _resolved()) == []
+    assert DftScfTask().validate_inputs(_inputs(), _step(_resolved())) == []
 
 
 def test_validate_flags_an_unresolved_structure(fe_family):
-    issues = DftScfTask().validate_inputs(_inputs(), {}, None)
+    issues = DftScfTask().validate_inputs(_inputs(), _step(None))
     assert [i.code for i in issues] == ["structure_unresolved"]
 
 
+def test_validate_needs_an_upstream_structure_for_a_step_ref():
+    inputs = DftScfInputs(structure={"step": 0, "output": "output_structure"})
+    issues = DftScfTask().validate_inputs(inputs, _step(upstream={0: Prediction()}))
+    assert [i.code for i in issues] == ["upstream_structure_missing"]
+
+
+def test_validate_accepts_a_step_ref_to_a_predicted_structure():
+    inputs = DftScfInputs(structure={"step": 0, "output": "output_structure"})
+    upstream = {0: Prediction(structure=PredictedStructure(natoms=2))}
+    assert DftScfTask().validate_inputs(inputs, _step(upstream=upstream)) == []
+
+
+def test_validate_checks_pseudo_coverage_of_a_step_ref_structure(fe_family):
+    inputs = DftScfInputs(structure={"step": 0, "output": "output_structure"})
+    covered = {0: Prediction(structure=PredictedStructure(natoms=1, symbols=["Fe"]))}
+    missing = {0: Prediction(structure=PredictedStructure(natoms=1, symbols=["Cu"]))}
+
+    assert DftScfTask().validate_inputs(inputs, _step(upstream=covered)) == []
+    issues = DftScfTask().validate_inputs(inputs, _step(upstream=missing))
+    assert [i.code for i in issues] == ["pseudo_missing"]
+
+
+def test_preflight_reports_a_missing_family(clean_db):
+    assert [i.code for i in DftScfTask().preflight(_target())] == ["pseudo_family_missing"]
+
+
+def test_preflight_passes_with_the_family_installed(fe_family):
+    assert DftScfTask().preflight(_target()) == []
+
+
 def test_predict_counts_the_atoms():
-    prediction = DftScfTask().predict(_inputs(), {}, _resolved())
-    assert prediction.natoms == 1
-    assert prediction.n_feff_jobs is None
+    prediction = DftScfTask().predict(_inputs(), _step(_resolved()))
+    assert prediction.quantities == {"natoms": 1.0}
+
+
+def test_predict_takes_the_atoms_of_an_upstream_structure():
+    inputs = DftScfInputs(structure={"step": 0, "output": "output_structure"})
+    upstream = {0: Prediction(structure=PredictedStructure(natoms=4, cell=None))}
+    prediction = DftScfTask().predict(inputs, _step(upstream=upstream))
+    assert prediction.quantities == {"natoms": 4.0}
 
 
 def test_build_uses_the_family_pseudos_and_cutoffs(fe_family, pw_code):
-    structure = _stored_structure()
-    ctx = BuildContext(structure=structure, codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(_inputs(), ctx)
+    builder = _build(_stored_structure(), pw_code)
 
     assert builder.pw["pseudos"]["Fe"].uuid == fe_family.get_pseudo("Fe").uuid
     parameters = builder.pw["parameters"].get_dict()
@@ -154,24 +211,71 @@ def test_build_uses_the_family_pseudos_and_cutoffs(fe_family, pw_code):
     assert parameters["SYSTEM"]["ecutrho"] == pytest.approx(CUTOFFS_RY["cutoff_rho"])
 
 
-def test_build_defaults_to_one_mpi_rank_and_one_thread(fe_family, pw_code):
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(_inputs(), ctx)
-
-    assert builder.pw.metadata.options.resources["num_mpiprocs_per_machine"] == 1
-    assert builder.pw.metadata.options.prepend_text == "export OMP_NUM_THREADS=1"
-
-
-def test_build_sets_mpi_ranks_and_threads_per_job(fe_family, pw_code):
-    inputs = DftScfInputs(structure={"mp_id": "mp-13"}, mpi_procs=8, omp_threads=2)
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(inputs, ctx)
+def test_build_leaves_the_parallel_layout_to_the_target(fe_family, pw_code):
+    target = _target({"default": {"num_machines": 1, "num_mpiprocs_per_machine": 4}})
+    builder = _build(_stored_structure(), pw_code, target)
 
     assert builder.pw.metadata.options.resources == {
         "num_machines": 1,
+        "num_mpiprocs_per_machine": 4,
+    }
+    assert "prepend_text" not in builder.pw.metadata.options
+
+
+def test_build_sets_mpi_ranks_and_threads_per_job(fe_family, pw_code):
+    target = _target({"default": {"num_machines": 2, "num_mpiprocs_per_machine": 4}})
+    inputs = DftScfInputs(structure={"mp_id": "mp-13"}, mpi_procs=8, omp_threads=2)
+    builder = _build(_stored_structure(), pw_code, target, inputs)
+
+    assert builder.pw.metadata.options.resources == {
+        "num_machines": 2,
         "num_mpiprocs_per_machine": 8,
     }
     assert builder.pw.metadata.options.prepend_text == "export OMP_NUM_THREADS=2"
+
+
+def test_build_appends_the_thread_export_to_the_operator_prepend_text(fe_family, pw_code):
+    target = TargetConfig(
+        name="local",
+        computer="localhost",
+        codes={"pw": "pw@localhost"},
+        resources={"pw": {"num_machines": 1, "prepend_text": "module load qe"}},
+    )
+    inputs = DftScfInputs(structure={"mp_id": "mp-13"}, omp_threads=4)
+    options = _build(_stored_structure(), pw_code, target, inputs).pw.metadata.options
+
+    assert options.prepend_text == "module load qe\nexport OMP_NUM_THREADS=4"
+
+
+def test_build_takes_scheduler_options_from_the_target(fe_family, pw_code):
+    target = _target(
+        {
+            "default": {
+                "num_machines": 2,
+                "num_mpiprocs_per_machine": 4,
+                "queue_name": "debug",
+                "max_wallclock_seconds": 3600,
+            }
+        }
+    )
+    options = _build(_stored_structure(), pw_code, target).pw.metadata.options
+
+    assert options.resources == {"num_machines": 2, "num_mpiprocs_per_machine": 4}
+    assert options.queue_name == "debug"
+    assert options.max_wallclock_seconds == 3600
+
+
+def test_build_takes_the_resources_of_the_pw_role_over_the_default(fe_family, pw_code):
+    target = _target(
+        {
+            "default": {"num_machines": 1, "queue_name": "short"},
+            "pw": {"num_machines": 4, "num_mpiprocs_per_machine": 16},
+        }
+    )
+    options = _build(_stored_structure(), pw_code, target).pw.metadata.options
+
+    assert options.resources == {"num_machines": 4, "num_mpiprocs_per_machine": 16}
+    assert "queue_name" not in options
 
 
 def test_parallel_settings_must_be_positive():
@@ -180,15 +284,20 @@ def test_parallel_settings_must_be_positive():
 
 
 def test_build_keeps_the_plugin_kpoints_distance(fe_family, pw_code):
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(_inputs(), ctx)
+    builder = _build(_stored_structure(), pw_code)
 
     assert builder.kpoints_distance.value == pytest.approx(_protocol_inputs()["kpoints_distance"])
 
 
+def test_pins_are_json_clean_and_name_the_protocol_and_family():
+    assert json.loads(json.dumps(DftScfTask.pins)) == DftScfTask.pins
+    assert DftScfTask.pins["protocol"] == PROTOCOL
+    assert DftScfTask.pins["pseudo_family"] == PSEUDO_FAMILY
+    assert DftScfTask.pins["pinned_inputs"] == dft_scf.PINNED
+
+
 def test_build_pins_the_inherited_values_in_the_input(fe_family, pw_code):
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(_inputs(), ctx)
+    builder = _build(_stored_structure(), pw_code)
 
     parameters = builder.pw["parameters"].get_dict()
     system, electrons, control = (
@@ -214,10 +323,19 @@ def test_pinned_values_missing_from_the_input_are_refused():
 
 
 def test_builder_satisfies_the_workchain_spec(fe_family, pw_code):
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    builder = DftScfTask().build_inputs(_inputs(), ctx)
+    builder = _build(_stored_structure(), pw_code)
     spec_inputs = DftScfTask.process_class().spec().inputs
     assert spec_inputs.validate(builder._inputs(prune=True)) is None
+
+
+def submit_with_extras(builder, extras, runner):
+    """Set extras before the broker sees the process, as the kernel's submit does."""
+    process = instantiate_process(runner, builder)
+    process.node.base.extras.set_many(extras)
+    runner.persister.save_checkpoint(process)
+    process.close()
+    runner.controller.continue_process(process.pid, nowait=False, no_reply=True)
+    return process.node
 
 
 class _Persister:
@@ -250,9 +368,7 @@ class _RunnerWithBroker:
 
 
 def test_submit_creates_a_pw_base_workchain(fe_family, pw_code):
-    builder = DftScfTask().build_inputs(
-        _inputs(), BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
-    )
+    builder = _build(_stored_structure(), pw_code)
     extras = {
         "plan_id": "plan_000000000001",
         "step": 0,
@@ -271,13 +387,12 @@ def test_submit_creates_a_pw_base_workchain(fe_family, pw_code):
 
 def test_build_needs_the_stored_structure(fe_family, pw_code):
     with pytest.raises(ValueError, match="stored structure"):
-        DftScfTask().build_inputs(_inputs(), BuildContext(codes={"pw": pw_code}))
+        _build(None, pw_code)
 
 
 def test_build_refuses_a_missing_family(clean_db, pw_code):
-    ctx = BuildContext(structure=_stored_structure(), codes={"pw": pw_code})
     with pytest.raises(TaskError) as excinfo:
-        DftScfTask().build_inputs(_inputs(), ctx)
+        _build(_stored_structure(), pw_code)
     assert [i.code for i in excinfo.value.issues] == ["pseudo_family_missing"]
 
 
@@ -317,6 +432,11 @@ def _pw_node(
         ).store()
         output.base.links.add_incoming(node, LinkType.RETURN, "output_parameters")
     return node
+
+
+def test_classify_maps_the_exit_status_to_an_outcome(clean_db):
+    assert DftScfTask().classify(_pw_node()) == "finished"
+    assert DftScfTask().classify(_pw_node(exit_status=201, with_output=False)) == "failed"
 
 
 def test_finished_run_envelope_carries_energy(clean_db):
@@ -363,7 +483,16 @@ def test_compute_preset_declares_the_quantum_espresso_code():
     pw = codes["pw@localhost"]
     assert pw["computer"] == "localhost"
     assert pw["kind"] == "containerized"
-    assert pw["image_name"] == "nvcr.io/hpc/quantum_espresso:qe-7.3.1"
+    assert pw["image_name"] == "aiida-tasks-qe:7.4.1"
     assert pw["engine_command"] == "/usr/local/bin/qe-docker {image_name}"
     assert pw["filepath_executable"] == "pw.x"
     assert pw["default_calc_job_plugin"] == "quantumespresso.pw"
+
+
+def test_qe_image_tag_in_the_preset_is_the_one_the_compose_file_builds():
+    compose = yaml.safe_load((PRESET_PATH.parents[3] / "deploy" / "docker-compose.yml").read_text())
+    qe_image = compose["services"]["qe-image"]
+    pw = yaml.safe_load(PRESET_PATH.read_text())["codes"]["pw@localhost"]
+    assert qe_image["image"] == pw["image_name"]
+    assert qe_image["profiles"] == ["build"]
+    assert qe_image["image"].endswith(f":{qe_image['build']['args']['QE_VERSION']}")

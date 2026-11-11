@@ -1,16 +1,28 @@
+import threading
+
 import httpx
 import numpy as np
 import pytest
+from aiida import orm
+from aiida.common.links import LinkType
+from aiida.engine import calcfunction
+from aiida.orm import CalcFunctionNode
 from ase import Atoms
 from pymatgen.core import Lattice, Structure
 
-from aiida_tasks.models import TaskError
+from aiida_tasks.models import MpIdSource, StepRef, TaskError
 from aiida_tasks.structure import (
     ResolvedStructure,
     fetch_mp_structure,
+    materialise_structure,
+    resolve_node_structure,
     resolve_structure,
+    scaled_prediction,
+    structure_from_node,
+    supercell_node,
     to_structure_data,
 )
+from aiida_tasks.task import PredictedStructure
 
 SI_CIF = """data_si
 _cell_length_a 5.43
@@ -241,3 +253,236 @@ def test_to_structure_data_fidelity(aiida_profile):
     assert np.allclose(back.positions, resolved.atoms.positions)
     assert np.allclose(back.cell[:], resolved.atoms.cell[:])
     assert list(back.pbc) == list(resolved.atoms.pbc)
+
+
+@calcfunction
+def _stub_producer(structure: orm.StructureData) -> orm.StructureData:
+    return orm.StructureData(ase=structure.get_ase())
+
+
+def _structure_count() -> int:
+    return orm.QueryBuilder().append(orm.StructureData).count()
+
+
+def _creator_and_inputs(node):
+    creator = node.base.links.get_incoming(link_type=LinkType.CREATE).one().node
+    return creator, creator.base.links.get_incoming(link_type=LinkType.INPUT_CALC).all_nodes()
+
+
+def _stored_si(atoms: Atoms | None = None) -> orm.StructureData:
+    return orm.StructureData(ase=atoms if atoms is not None else _si_atoms()).store()
+
+
+def test_step_ref_source_rejected():
+    for source in (StepRef(step=0, output="structure"), {"step": 0, "output": "structure"}):
+        with pytest.raises(TaskError) as exc:
+            resolve_structure(source)
+        assert _issue_codes(exc) == ["step_ref_unresolved"]
+
+
+def test_structure_input_model_accepted():
+    resolved = resolve_structure(MpIdSource(mp_id="mp-149"), mp_fetcher=lambda _: _si_atoms())
+    assert resolved.source == {"mp_id": "mp-149"}
+    assert resolved.summary["natoms"] == 2
+
+
+def test_resolved_keeps_base_and_supercell():
+    resolved = resolve_structure({"cif": SI_CIF}, (2, 1, 1))
+    assert len(resolved.base_atoms) == 2
+    assert resolved.supercell == (2, 1, 1)
+    assert len(resolved.atoms) == 4
+
+
+def test_supercell_node_identity_stores_nothing(aiida_profile):
+    parent = _stored_si()
+    before = _structure_count()
+    assert supercell_node(parent, (1, 1, 1)).uuid == parent.uuid
+    assert _structure_count() == before
+
+
+def test_supercell_node_linked_to_parent_by_provenance(aiida_profile):
+    parent = _stored_si()
+    derived = supercell_node(parent, (2, 1, 1))
+    assert derived.is_stored and derived.uuid != parent.uuid
+    creator, inputs = _creator_and_inputs(derived)
+    assert isinstance(creator, CalcFunctionNode)
+    assert parent.uuid in {node.uuid for node in inputs}
+    assert len(derived.get_ase()) == 4
+    assert np.allclose(derived.get_ase().cell[0], [10.86, 0, 0])
+
+
+def test_supercell_node_records_a_finished_calcfunction(aiida_profile):
+    parent = _stored_si()
+    derived = supercell_node(parent, (2, 1, 1))
+    creator, inputs = _creator_and_inputs(derived)
+    assert creator.process_label == "supercell"
+    assert creator.base.attributes.get("function_name") == "supercell"
+    assert creator.is_finished_ok and creator.is_sealed
+    input_labels = {
+        link.link_label: link.node
+        for link in creator.base.links.get_incoming(link_type=LinkType.INPUT_CALC).all()
+    }
+    assert set(input_labels) == {"structure", "repeats"}
+    assert input_labels["structure"].uuid == parent.uuid
+    assert input_labels["repeats"].get_list() == [2, 1, 1]
+
+
+def _in_thread(fn, *args):
+    outcome = {}
+
+    def target():
+        try:
+            outcome["value"] = fn(*args)
+        except BaseException as exc:  # re-raised on the calling thread below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def test_supercell_and_materialise_work_off_the_main_thread(aiida_profile):
+    from aiida.manage import get_manager
+
+    storage = get_manager().get_profile_storage()
+
+    def on_worker():
+        # The default user is cached on the storage and bound to the session that loaded it.
+        # Clear it so this thread loads its own, and clear it again on exit for the main thread.
+        storage.reset_default_user()
+        try:
+            parent = _stored_si()
+            derived = supercell_node(parent, (2, 1, 1))
+            _, inputs = _creator_and_inputs(derived)
+            assert parent.uuid in {node.uuid for node in inputs}
+            assert len(derived.get_ase()) == 4
+            resolved = resolve_structure({"cif": SI_CIF}, (1, 2, 1))
+            return materialise_structure(resolved).get_ase()
+        finally:
+            storage.reset_default_user()
+
+    assert len(_in_thread(on_worker)) == 4
+
+
+def test_supercell_error_propagates_from_thread(aiida_profile):
+    with pytest.raises(TaskError) as exc:
+        _in_thread(supercell_node, _stored_si(), (0, 1, 1))
+    assert _issue_codes(exc) == ["invalid_supercell"]
+
+
+def test_supercell_node_matches_resolve_structure(aiida_profile):
+    resolved = resolve_structure({"cif": SI_CIF}, (2, 1, 2))
+    base = to_structure_data(resolve_structure({"cif": SI_CIF})).store()
+    back = supercell_node(base, (2, 1, 2)).get_ase()
+    assert list(back.get_chemical_symbols()) == list(resolved.atoms.get_chemical_symbols())
+    assert np.allclose(back.positions, resolved.atoms.positions)
+    assert np.allclose(back.cell[:], resolved.atoms.cell[:])
+
+
+@pytest.mark.parametrize("supercell", [(1, 1, 1), (2, 1, 1), (2, 1, 2)])
+def test_scaled_prediction_matches_resolved_structure(supercell):
+    base = resolve_structure({"cif": SI_CIF})
+    predicted = PredictedStructure(natoms=2, cell=base.summary["cell"])
+    resolved = resolve_structure({"cif": SI_CIF}, supercell)
+    scaled = scaled_prediction(predicted, supercell)
+    assert scaled.natoms == resolved.summary["natoms"]
+    assert np.allclose(scaled.cell, resolved.summary["cell"])
+
+
+@pytest.mark.parametrize("supercell", [(1, 1, 1), (2, 1, 1), (2, 1, 2)])
+def test_scaled_prediction_symbols_match_derived_node(aiida_profile, supercell):
+    base_atoms = Atoms(
+        "SiGe", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0]], cell=[5.43] * 3, pbc=True
+    )
+    base = resolve_structure({"uuid": "x"}, uuid_loader=lambda _: base_atoms)
+    predicted = PredictedStructure(
+        natoms=2, cell=base.summary["cell"], symbols=list(base.atoms.get_chemical_symbols())
+    )
+    derived = supercell_node(to_structure_data(base).store(), supercell)
+    scaled = scaled_prediction(predicted, supercell)
+    assert scaled.symbols == list(derived.get_ase().get_chemical_symbols())
+    assert len(scaled.symbols) == scaled.natoms
+
+
+def test_scaled_prediction_without_cell_keeps_no_cell():
+    scaled = scaled_prediction(PredictedStructure(natoms=3), (2, 2, 2))
+    assert scaled == PredictedStructure(natoms=24, cell=None)
+
+
+def test_scaled_prediction_rejects_invalid_supercell():
+    with pytest.raises(TaskError) as exc:
+        scaled_prediction(PredictedStructure(natoms=2), (0, 1, 1))
+    assert _issue_codes(exc) == ["invalid_supercell"]
+
+
+def test_structure_from_node_accepts_structure_and_rejects_others(aiida_profile):
+    structure = _stored_si()
+    assert structure_from_node(structure).uuid == structure.uuid
+    with pytest.raises(TaskError) as exc:
+        structure_from_node(orm.Int(3).store())
+    assert _issue_codes(exc) == ["output_not_structure"]
+
+
+def test_resolve_node_structure_applies_supercell(aiida_profile):
+    node = _stored_si()
+    resolved = resolve_node_structure(node, (1, 2, 1))
+    assert resolved.summary["natoms"] == 4
+    assert resolved.summary["supercell"] == [1, 2, 1]
+    assert resolved.source == {"uuid": node.uuid}
+
+
+def test_resolve_node_structure_rejects_partial_occupancy(aiida_profile):
+    node = orm.StructureData(cell=[[5.43, 0, 0], [0, 5.43, 0], [0, 0, 5.43]])
+    node.append_atom(position=(0, 0, 0), symbols=["Si"])
+    node.append_atom(position=(2.715, 2.715, 0), symbols=["Si", "Ge"], weights=[0.5, 0.5])
+    node.store()
+    with pytest.raises(TaskError) as exc:
+        resolve_node_structure(node)
+    assert _issue_codes(exc) == ["partial_occupancy"]
+    with pytest.raises(TaskError) as exc:
+        resolve_structure({"uuid": node.uuid})
+    assert _issue_codes(exc) == ["partial_occupancy"]
+
+
+def test_materialise_cif_stores_base_and_supercell(aiida_profile):
+    resolved = resolve_structure({"cif": SI_CIF}, (1, 2, 1))
+    before = _structure_count()
+    derived = materialise_structure(resolved, extras={"plan_id": "plan_abc"})
+    assert _structure_count() == before + 2
+    assert np.allclose(derived.get_ase().positions, resolved.atoms.positions)
+    _, inputs = _creator_and_inputs(derived)
+    (base,) = [node for node in inputs if isinstance(node, orm.StructureData)]
+    assert len(base.get_ase()) == 2
+    assert base.base.extras.get("plan_id") == "plan_abc"
+
+
+def test_materialise_unsupercelled_stores_only_base(aiida_profile):
+    resolved = resolve_structure({"mp_id": "mp-149"}, mp_fetcher=lambda _: _si_atoms())
+    before = _structure_count()
+    stored = materialise_structure(resolved)
+    assert _structure_count() == before + 1
+    assert len(stored.get_ase()) == 2
+    assert not stored.base.links.get_incoming(link_type=LinkType.CREATE).all()
+
+
+def test_materialise_uuid_reuses_stored_base(aiida_profile):
+    node = _stored_si()
+    resolved = resolve_structure({"uuid": node.uuid}, (2, 1, 1))
+    before = _structure_count()
+    derived = materialise_structure(resolved)
+    assert _structure_count() == before + 1
+    _, inputs = _creator_and_inputs(derived)
+    assert node.uuid in {n.uuid for n in inputs}
+    assert len(derived.get_ase()) == 4
+
+
+def test_chained_structure_from_producer_output(aiida_profile):
+    produced = _stub_producer(structure=_stored_si())
+    node = structure_from_node(produced)
+    assert resolve_node_structure(node, (2, 1, 1)).summary["natoms"] == 4
+    derived = supercell_node(node, (2, 1, 1))
+    _, inputs = _creator_and_inputs(derived)
+    assert produced.uuid in {n.uuid for n in inputs}

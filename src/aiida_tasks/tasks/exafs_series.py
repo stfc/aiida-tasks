@@ -1,0 +1,231 @@
+"""The `series` view: plot-ready series and Vega-Lite specs of an EXAFS ensemble archive.
+
+The archive is the `ExafsArchiveData` written by aiida-feff, found on the node itself or on a
+process's `archive` output. Rendering reads the file through md-exafs; nothing is stored.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, ClassVar
+
+from aiida import orm
+from aiida_feff.data.archive import ExafsArchiveData
+from pydantic import BaseModel
+
+from aiida_tasks.models import Issue, Model, TaskError
+from aiida_tasks.task import View
+
+SERIES_FORMATS = ("series", "vega-lite")
+# Bounds on the breakdown sizes a caller may request (archive_series max_frames, max_sites).
+MAX_FRAMES_RANGE = (1, 50)
+MAX_SITES_RANGE = (1, 100)
+MAX_SERIES_BYTES = 8 * 1024 * 1024
+
+_SECTIONS_BY_VIEW = {
+    "chi_k": (),
+    "chi_r": (),
+    "sites": ("sites",),
+    "frames": ("frames",),
+}
+_FT_FIELDS = ("kmin", "kmax", "dk", "window", "kweight", "rmax")
+
+
+class SeriesParams(Model):
+    format: str = "series"
+    view: str | None = None
+    kmin: float | None = None
+    kmax: float | None = None
+    dk: float | None = None
+    window: str | None = None
+    kweight: int | None = None
+    rmax: float | None = None
+    max_frames: int | None = None
+    max_sites: int | None = None
+
+
+class ExafsSeriesView(View):
+    name: ClassVar[str] = "series"
+    description: ClassVar[str] = (
+        "Plot-ready chi(k) and chi(R) series of an EXAFS ensemble archive, or one Vega-Lite spec "
+        "(view chi_k, chi_r, sites or frames)."
+    )
+    params_model: ClassVar[type[BaseModel]] = SeriesParams
+
+    def applies(self, node: Any) -> bool:
+        try:
+            archive = _archive_node(node)
+        except TaskError:
+            return False
+        return _is_ensemble(archive)
+
+    def describe(self, node: Any) -> dict[str, Any]:
+        """Frame and site counts and overall-average array shapes of the archive. An unreadable
+        file is reported in `error`, not raised."""
+        archive = _archive_node(node)
+        try:
+            with archive.reader() as reader:
+                overall = reader.get_overall_average()
+                return {
+                    "is_ensemble": True,
+                    "n_frames": len(reader.frame_indices),
+                    "n_sites": len(reader.site_indices),
+                    "overall_arrays": {name: list(arr.shape) for name, arr in overall.items()},
+                }
+        except (OSError, KeyError, ValueError) as exc:
+            return {"error": f"archive not readable: {exc}"}
+
+    def render(self, node: Any, params: BaseModel | None) -> dict[str, Any]:
+        from md_exafs import InvalidFtParamsError, archive_series, series_to_vega_lite
+        from md_exafs.archive_series import SECTIONS
+        from md_exafs.viz import VIEWS, ViewUnavailableError
+
+        params = params or SeriesParams()
+        fmt, view = params.format, params.view
+        _check_series_params(fmt, view, VIEWS, params.max_frames, params.max_sites)
+        if fmt == "vega-lite" and view is None:
+            view = "chi_k"
+        include = SECTIONS if view is None else _SECTIONS_BY_VIEW[view]
+        limits = {
+            name: value
+            for name, value in {
+                "max_frames": params.max_frames,
+                "max_sites": params.max_sites,
+            }.items()
+            if value is not None
+        }
+        ft_params = {
+            name: value for name in _FT_FIELDS if (value := getattr(params, name)) is not None
+        }
+        archive = _archive_node(node)
+        try:
+            with archive.as_path() as path:
+                series = archive_series(
+                    path, ft_params=ft_params or None, include=include, **limits
+                )
+            result = series if fmt == "series" else series_to_vega_lite(series, view=view)
+        except InvalidFtParamsError as exc:
+            raise TaskError(_ft_issues(exc.problems), status=422) from exc
+        except ViewUnavailableError as exc:
+            raise TaskError(
+                [Issue(code="view_unavailable", message=str(exc), field="view")], status=409
+            ) from exc
+        except ValueError as exc:
+            raise TaskError(
+                [Issue(code="archive_not_plottable", message=str(exc), field="uuid")], status=409
+            ) from exc
+        except OSError as exc:
+            raise TaskError(
+                [Issue(code="archive_unreadable", message=f"cannot read the archive: {exc}")],
+                status=500,
+            ) from exc
+        size = len(json.dumps(result, separators=(",", ":")))
+        if size > MAX_SERIES_BYTES:
+            raise TaskError(
+                [
+                    Issue(
+                        code="series_too_large",
+                        message=f"the series is {size} bytes; the limit is {MAX_SERIES_BYTES}",
+                        hint="request a smaller breakdown: fewer frames with max_frames "
+                        "or fewer sites with max_sites, or a single view",
+                    )
+                ],
+                status=413,
+            )
+        return result
+
+
+def _archive_node(node: Any) -> ExafsArchiveData:
+    """The `ExafsArchiveData` behind `node`: the node itself or its `archive` output."""
+    if isinstance(node, ExafsArchiveData):
+        return node
+    outgoing = (
+        node.base.links.get_outgoing(link_label_filter="archive").all()
+        if isinstance(node, orm.ProcessNode)
+        else []
+    )
+    if outgoing and isinstance(outgoing[0].node, ExafsArchiveData):
+        return outgoing[0].node
+    raise TaskError(
+        [
+            Issue(
+                code="no_archive",
+                message=f"node {node.uuid} has no EXAFS archive output",
+                field="uuid",
+                hint="use the UUID of a finished exafs.ensemble.v1 step",
+            )
+        ],
+        status=409,
+    )
+
+
+def _is_ensemble(archive: ExafsArchiveData) -> bool:
+    """False for an unreadable file or a non-ensemble archive, rather than an error."""
+    try:
+        with archive.reader() as reader:
+            return reader.is_ensemble is True
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+def _ft_issues(problems: list[str]) -> list[Issue]:
+    """One `invalid_ft_params` issue per md-exafs problem; the field is the parameter it names."""
+    from md_exafs.archive_series import KWEIGHT_RANGE, RMAX_MAX
+    from md_exafs.spectra import FT_WINDOWS
+
+    hints = {
+        "kmin": "kmin is a number >= 0 and must be below kmax",
+        "kmax": "kmax is a finite number above kmin",
+        "dk": "dk is a number >= 0",
+        "window": f"window is one of {list(FT_WINDOWS)}",
+        "kweight": f"kweight is an integer from {KWEIGHT_RANGE[0]} to {KWEIGHT_RANGE[1]}",
+        "rmax": f"rmax is in (0, {RMAX_MAX:g}] A",
+    }
+    issues = []
+    for message in problems:
+        field = next((name for name in _FT_FIELDS if message.startswith(name)), None)
+        issues.append(
+            Issue(
+                code="invalid_ft_params",
+                message=message,
+                field=field,
+                hint=hints.get(field),
+            )
+        )
+    return issues
+
+
+def _check_series_params(
+    fmt: str,
+    view: str | None,
+    views: tuple[str, ...],
+    max_frames: int | None,
+    max_sites: int | None,
+) -> None:
+    issues = []
+    if fmt not in SERIES_FORMATS:
+        issues.append(
+            Issue(
+                code="invalid_format",
+                message=f"format must be one of {SERIES_FORMATS}",
+                field="format",
+            )
+        )
+    if view is not None and view not in views:
+        issues.append(
+            Issue(code="invalid_view", message=f"view must be one of {views}", field="view")
+        )
+    for name, value, (lo, hi) in (
+        ("max_frames", max_frames, MAX_FRAMES_RANGE),
+        ("max_sites", max_sites, MAX_SITES_RANGE),
+    ):
+        if value is not None and not lo <= value <= hi:
+            issues.append(
+                Issue(
+                    code=f"invalid_{name}",
+                    message=f"{name} must be between {lo} and {hi}",
+                    field=name,
+                )
+            )
+    if issues:
+        raise TaskError(issues, status=422)

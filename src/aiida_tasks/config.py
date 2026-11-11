@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any
 
 import yaml
-from pydantic import field_validator
+from pydantic import Field, field_validator, model_validator
 
 from aiida_tasks.models import Model
 
@@ -18,7 +18,28 @@ DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 
-CodeRole = Literal["janus", "feff", "python", "pw"]
+
+class TargetConfig(Model):
+    """One compute target, defined only by the operator (handoff section 7).
+
+    `codes` maps a role name (a plain string a task declares in `code_roles`) to an AiiDA code
+    label. `resources` maps a role name, or `default`, to scheduler resource options.
+    `max_concurrent` caps active steps on this target across all plans; None is unlimited.
+    `name` is the key under `Settings.targets`, filled in when the settings load.
+    """
+
+    name: str = ""
+    computer: str = Field(min_length=1)
+    codes: dict[str, str] = Field(default_factory=dict)
+    resources: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    max_concurrent: int | None = None
+
+    @field_validator("max_concurrent")
+    @classmethod
+    def _at_least_one(cls, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise ValueError("max_concurrent must be null or at least 1")
+        return value
 
 
 class Settings(Model):
@@ -28,7 +49,7 @@ class Settings(Model):
     agent_token_file: Path
     approver_token_file: Path
     base_url: str = "http://127.0.0.1:8765"
-    codes: dict[CodeRole, str] = {}  # role -> AiiDA code label, e.g. "feff@localhost"
+    targets: dict[str, TargetConfig] = Field(default_factory=dict)
     mp_api_key_env: str = "MP_API_KEY"
     daemon_check: bool = True
     work_dir: Path = DEFAULT_WORK_DIR  # localhost work directory; same absolute path on the host
@@ -47,6 +68,12 @@ class Settings(Model):
     @classmethod
     def _expand_user(cls, value: Path | None) -> Path | None:
         return None if value is None else value.expanduser()
+
+    @model_validator(mode="after")
+    def _name_targets(self) -> Settings:
+        for key, target in self.targets.items():
+            target.name = key
+        return self
 
 
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:

@@ -1,0 +1,157 @@
+"""The plugin contracts (handoff sections 4 and 3.2): `Task` and `View`.
+
+Tasks and views are registered under the entry-point groups `aiida_tasks.tasks` and
+`aiida_tasks.views`. A task submits nothing and stores nothing except through the builder it
+returns; only `execution.py` submits. The kernel reads the class-level declarations without
+running any task code. Nothing in the kernel may name an engine or a code role.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Literal
+
+from pydantic import BaseModel
+
+from aiida_tasks.config import TargetConfig
+from aiida_tasks.models import Envelope, Issue
+from aiida_tasks.structure import ResolvedStructure
+
+StepOutcome = Literal["finished", "partial", "failed"]
+
+
+@dataclass
+class PredictedStructure:
+    """Structure a step is expected to output, so chained steps can be checked before it runs."""
+
+    natoms: int
+    cell: list[list[float]] | None = None
+    symbols: list[str] | None = None  # chemical symbols in atom order, when known
+
+
+@dataclass
+class Prediction:
+    """What a step will produce, computed from inputs (and upstream predictions).
+
+    `quantities` names are the ones in `Task.quantities` (e.g. natoms, steps, jobs,
+    stored_bytes); operator policy limits refer to them by name.
+    """
+
+    quantities: dict[str, float] = field(default_factory=dict)
+    shapes: dict[str, Any] = field(default_factory=dict)  # e.g. {"traj_output": {"n_frames": 101}}
+    structure: PredictedStructure | None = None
+
+
+@dataclass
+class StepContext:
+    """Read-only services the kernel hands to `validate_inputs` and `predict`.
+
+    structure: this step's resolved, supercelled structure (None if the task has no structure
+    input, or it is a StepRef whose producer has not run: then use upstream[...].structure).
+    upstream: step index -> that step's Prediction. target: the resolved target.
+    """
+
+    target: TargetConfig
+    structure: ResolvedStructure | None = None
+    upstream: dict[int, Prediction] = field(default_factory=dict)
+
+
+@dataclass
+class BuildContext:
+    """Services the kernel hands to `build_inputs` so the task stays pure.
+
+    structure: the stored (post-supercell) StructureData for the step's structure field, else None.
+    codes: role -> loaded AbstractCode, for the roles in `Task.code_roles` on this target.
+    refs: input field name -> real upstream node, for fields given as a StepRef or NodeRef.
+    target: the resolved target; resources come from `target.resources`.
+    """
+
+    target: TargetConfig
+    structure: Any = None
+    codes: dict[str, Any] = field(default_factory=dict)
+    refs: dict[str, Any] = field(default_factory=dict)
+
+
+class Task(ABC):
+    # identity
+    id: ClassVar[str]  # read from the plugin's exported TASK_ID where one exists
+    version: ClassVar[int]
+    description: ClassVar[str]
+
+    # declarations, read by the kernel without running task code
+    input_model: ClassVar[type[BaseModel]]
+    targets: ClassVar[tuple[str, ...]] = ()  # targets this task may run on
+    code_roles: ClassVar[tuple[str, ...]] = ()  # role names; operator config maps role -> code
+    # roles in code_roles that a target may leave unmapped; absent from BuildContext.codes then
+    optional_code_roles: ClassVar[tuple[str, ...]] = ()
+    structure_field: ClassVar[str | None] = None  # input holding a StructureInput
+    supercell_field: ClassVar[str | None] = None  # input holding the supercell, if any
+    # input fields that hold a StepRef | NodeRef to a non-structure node -> expected type name
+    ref_fields: ClassVar[dict[str, str]] = {}
+    allowlisted_fields: ClassVar[dict[str, str]] = {}  # input field -> allowlist name
+    output_types: ClassVar[dict[str, str]]  # output port -> AiiDA type class name
+    quantities: ClassVar[tuple[str, ...]] = ()  # names predict() reports, usable in limits
+    units: ClassVar[dict[str, str]] = {}  # headline key -> unit
+    pins: ClassVar[dict[str, Any]] = {}  # physics-relevant constants; part of the fingerprint
+
+    @classmethod
+    @abstractmethod
+    def process_class(cls) -> type:
+        """The AiiDA CalcJob or WorkChain class, named in code (never a free string)."""
+
+    def preflight(self, target: TargetConfig) -> list[Issue]:
+        """Check this task's runtime on `target`. Any error issue marks the task unavailable
+        for that target (visible in search_tasks, not delisted). Default: nothing to check."""
+        return []
+
+    @abstractmethod
+    def validate_inputs(self, inputs: BaseModel, ctx: StepContext) -> list[Issue]:
+        """Plugin-level validation after the pydantic model. Never raises for bad input."""
+
+    @abstractmethod
+    def predict(self, inputs: BaseModel, ctx: StepContext) -> Prediction:
+        """Pure. Never touches the database."""
+
+    @abstractmethod
+    def build_inputs(self, inputs: BaseModel, ctx: BuildContext) -> Any:
+        """Pure over `ctx`. Returns an unstored ProcessBuilder with every relied-on value set."""
+
+    def observed_shapes(self, node: Any) -> dict[str, Any]:
+        """Shapes of the real outputs of a finished process, by output port. They replace the
+        predicted shapes for downstream steps. Default: nothing to refresh."""
+        return {}
+
+    @abstractmethod
+    def classify(self, node: Any) -> StepOutcome:
+        """`partial` pauses the plan and can be overridden; `failed` and `finished` are
+        terminal. Called only for a terminated process node."""
+
+    @abstractmethod
+    def summarise(self, node: Any) -> Envelope:
+        """Pure over stored nodes. Generated on request, never stored."""
+
+    @abstractmethod
+    def flags(self, node: Any) -> dict[str, bool | None]:
+        """Deterministic. False pauses the plan; None means unknowable (not a pause)."""
+
+
+class View(ABC):
+    """A read-only renderer for a stored node. It takes a node and typed parameters and returns
+    JSON-able data. It cannot submit, store or modify anything."""
+
+    name: ClassVar[str]
+    description: ClassVar[str]
+    params_model: ClassVar[type[BaseModel] | None] = None
+
+    @abstractmethod
+    def applies(self, node: Any) -> bool:
+        """True when this view can render `node`."""
+
+    def describe(self, node: Any) -> dict[str, Any]:
+        """Extra facts about `node` for `NodeDescriptor.summary`, called only when `applies`."""
+        return {}
+
+    @abstractmethod
+    def render(self, node: Any, params: BaseModel | None) -> dict[str, Any]:
+        """Raises TaskError (422) with model-correctable issues for bad parameters."""

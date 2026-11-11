@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -11,10 +12,13 @@ from aiida.engine import ProcessState
 from aiida.orm import CalcJobNode, Dict, Str, StructureData, TrajectoryData
 from ase import Atoms
 from ase.build import bulk
+from packaging.specifiers import SpecifierSet
 from pydantic import ValidationError
 
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.structure import ResolvedStructure
-from aiida_tasks.tasks.base import BuildContext
+from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
+from aiida_tasks.tasks import md_mlip
 from aiida_tasks.tasks.md_mlip import MODEL_REGISTRY, MdMlipInput, MdMlipTask
 
 JANUS_ENSEMBLES = [
@@ -30,6 +34,20 @@ JANUS_ENSEMBLES = [
 ]
 
 
+def _target(**overrides) -> TargetConfig:
+    fields = {
+        "name": "local",
+        "computer": "localhost",
+        "codes": {"janus": "janus@localhost"},
+        "resources": {"default": {"num_machines": 1, "num_mpiprocs_per_machine": 1}},
+        **overrides,
+    }
+    return TargetConfig(**fields)
+
+
+TARGET = _target()
+
+
 def _structure(natoms_repeat: tuple[int, int, int] = (1, 1, 1)) -> ResolvedStructure:
     atoms = bulk("Si", "diamond", a=5.43).repeat(natoms_repeat)
     return ResolvedStructure(atoms=atoms, source={"mp_id": "mp-149"})
@@ -38,6 +56,10 @@ def _structure(natoms_repeat: tuple[int, int, int] = (1, 1, 1)) -> ResolvedStruc
 def _inputs(**overrides) -> MdMlipInput:
     fields = {"structure": {"mp_id": "mp-149"}, **overrides}
     return MdMlipInput(**fields)
+
+
+def _ctx(structure: ResolvedStructure | None = None, upstream=None) -> StepContext:
+    return StepContext(target=TARGET, structure=structure, upstream=upstream or {})
 
 
 def test_schema_is_flat_and_described():
@@ -83,7 +105,7 @@ def test_registry_entry_is_mace_mp_0_medium():
 
 
 def test_validate_accepts_defaults():
-    assert MdMlipTask().validate_inputs(_inputs(), {}, _structure()) == []
+    assert MdMlipTask().validate_inputs(_inputs(), _ctx(_structure())) == []
 
 
 def test_validate_reports_each_bad_field_with_a_hint():
@@ -97,7 +119,7 @@ def test_validate_reports_each_bad_field_with_a_hint():
         traj_every=0,
         stats_every=0,
     )
-    issues = task.validate_inputs(bad, {}, _structure())
+    issues = task.validate_inputs(bad, _ctx(_structure()))
     codes = {issue.code for issue in issues}
 
     assert codes == {
@@ -114,22 +136,27 @@ def test_validate_reports_each_bad_field_with_a_hint():
 
 
 def test_validate_rejects_traj_every_above_steps():
-    issues = MdMlipTask().validate_inputs(_inputs(steps=50, traj_every=60), {}, _structure())
+    issues = MdMlipTask().validate_inputs(_inputs(steps=50, traj_every=60), _ctx(_structure()))
     assert [issue.code for issue in issues] == ["traj_every_exceeds_steps"]
     assert issues[0].field == "traj_every"
 
 
 def test_validate_flags_unresolved_structure():
-    issues = MdMlipTask().validate_inputs(_inputs(), {}, None)
+    issues = MdMlipTask().validate_inputs(_inputs(), _ctx(None))
     assert [issue.code for issue in issues] == ["structure_unresolved"]
 
 
+def test_validate_accepts_a_step_ref_whose_producer_has_not_run():
+    inputs = _inputs(structure={"step": 0, "output": "final_structure"})
+    assert MdMlipTask().validate_inputs(inputs, _ctx(None)) == []
+
+
 def test_predict_defaults_give_about_150_frames_including_step_0():
-    prediction = MdMlipTask().predict(_inputs(steps=1000), {}, _structure())
+    prediction = MdMlipTask().predict(_inputs(steps=1000), _ctx(_structure()))
     # ceil(1000 / 150) = 7, and 1000 // 7 + 1 = 143 stored frames.
     assert prediction.shapes["traj_output"]["n_frames"] == 143
-    assert prediction.steps == 1000
-    assert prediction.natoms == 2
+    assert prediction.quantities["steps"] == 1000
+    assert prediction.quantities["natoms"] == 2
 
 
 def test_predict_frame_count_matches_janus_behaviour():
@@ -137,13 +164,13 @@ def test_predict_frame_count_matches_janus_behaviour():
     # tests: steps=4, traj_every=3 gives 2 frames; steps=4, traj_every=1 gives 5).
     task = MdMlipTask()
     assert (
-        task.predict(_inputs(steps=4, traj_every=3), {}, _structure()).shapes["traj_output"][
+        task.predict(_inputs(steps=4, traj_every=3), _ctx(_structure())).shapes["traj_output"][
             "n_frames"
         ]
         == 2
     )
     assert (
-        task.predict(_inputs(steps=4, traj_every=1), {}, _structure()).shapes["traj_output"][
+        task.predict(_inputs(steps=4, traj_every=1), _ctx(_structure())).shapes["traj_output"][
             "n_frames"
         ]
         == 5
@@ -152,46 +179,73 @@ def test_predict_frame_count_matches_janus_behaviour():
 
 def test_predict_shapes_and_bytes_use_structure_atoms():
     structure = _structure((2, 2, 2))  # 16 atoms
-    prediction = MdMlipTask().predict(_inputs(steps=100, traj_every=10), {}, structure)
+    prediction = MdMlipTask().predict(_inputs(steps=100, traj_every=10), _ctx(structure))
     traj = prediction.shapes["traj_output"]
 
     assert traj["n_frames"] == 11
     assert traj["natoms"] == 16
     assert traj["symbols"] == ["Si"] * 16
-    assert prediction.natoms == 16
+    assert prediction.quantities["natoms"] == 16
     # float64 xyz, stored twice (traj_file and traj_output)
-    assert prediction.stored_bytes == 16 * 11 * 3 * 8 * 2
+    assert prediction.quantities["stored_bytes"] == 16 * 11 * 3 * 8 * 2
 
 
 def test_predict_without_structure_has_no_atom_numbers():
-    prediction = MdMlipTask().predict(_inputs(steps=100, traj_every=10), {}, None)
+    prediction = MdMlipTask().predict(_inputs(steps=100, traj_every=10), _ctx(None))
     assert prediction.shapes["traj_output"] == {"n_frames": 11, "periodic": None}
-    assert prediction.stored_bytes is None
+    assert "natoms" not in prediction.quantities
+    assert "stored_bytes" not in prediction.quantities
+    assert prediction.structure is None
+
+
+def test_predict_chained_step_takes_natoms_from_upstream_and_supercell():
+    upstream = {0: Prediction(quantities={"natoms": 2}, structure=PredictedStructure(natoms=2))}
+    inputs = _inputs(
+        structure={"step": 0, "output": "final_structure"},
+        supercell=(2, 2, 1),
+        steps=100,
+        traj_every=10,
+    )
+    prediction = MdMlipTask().predict(inputs, _ctx(None, upstream))
+
+    assert prediction.quantities["natoms"] == 8
+    assert prediction.structure.natoms == 8
+    assert "symbols" not in prediction.shapes["traj_output"]
 
 
 def test_predict_periodic_flag_needs_pbc_and_a_nonzero_cell():
     task = MdMlipTask()
     inputs = _inputs(steps=100, traj_every=10)
 
-    periodic = task.predict(inputs, {}, _structure()).shapes["traj_output"]["periodic"]
+    periodic = task.predict(inputs, _ctx(_structure())).shapes["traj_output"]["periodic"]
     assert periodic is True
 
     molecule = bulk("Si", "diamond", a=5.43)
     molecule.pbc = False
     cluster = ResolvedStructure(atoms=molecule, source={"cif": "x"})
-    assert task.predict(inputs, {}, cluster).shapes["traj_output"]["periodic"] is False
+    assert task.predict(inputs, _ctx(cluster)).shapes["traj_output"]["periodic"] is False
 
     zero_cell = Atoms("Si2", positions=[[0, 0, 0], [1, 1, 1]], pbc=True)
     no_cell = ResolvedStructure(atoms=zero_cell, source={"cif": "x"})
-    assert task.predict(inputs, {}, no_cell).shapes["traj_output"]["periodic"] is False
+    assert task.predict(inputs, _ctx(no_cell)).shapes["traj_output"]["periodic"] is False
 
 
 def test_task_declares_its_contract():
     assert MdMlipTask.id == "md.mlip.v1"
     assert MdMlipTask.version == 1
+    assert MdMlipTask.targets == ("local", "scarf")
     assert MdMlipTask.code_roles == ("janus",)
+    assert MdMlipTask.structure_field == "structure"
+    assert MdMlipTask.supercell_field == "supercell"
+    assert MdMlipTask.allowlisted_fields == {"model": "model"}
+    assert set(MdMlipTask.quantities) >= {"natoms", "steps"}
     assert MdMlipTask.output_types["traj_output"] == "TrajectoryData"
     assert MdMlipTask.units["n_frames"] == "frames"
+
+
+def test_pins_are_json_clean_and_name_the_model_registry():
+    assert json.loads(json.dumps(MdMlipTask.pins)) == MdMlipTask.pins
+    assert MdMlipTask.pins["models"] == MODEL_REGISTRY
 
 
 def test_output_types_cover_every_port_of_the_process_spec():
@@ -208,6 +262,72 @@ def test_module_import_loads_no_mlip_runtime():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_preflight_flags_a_target_without_a_janus_code():
+    issues = MdMlipTask().preflight(_target(codes={}))
+    assert [issue.code for issue in issues] == ["janus_unavailable"]
+    assert issues[0].severity == "error"
+
+
+def test_preflight_passes_the_target_janus_label_to_the_check(monkeypatch):
+    seen = []
+
+    def fake_check(label):
+        seen.append(label)
+        return True, "janus-core 0.9.1 satisfies"
+
+    monkeypatch.setattr(md_mlip, "_janus_check", fake_check)
+    target = _target(codes={"janus": "janus-scarf@scarf"})
+
+    assert MdMlipTask().preflight(target) == []
+    assert seen == ["janus-scarf@scarf"]
+
+
+def test_preflight_reports_a_failed_check_as_an_error_issue(monkeypatch):
+    monkeypatch.setattr(md_mlip, "_janus_check", lambda label: (False, "janus is too old"))
+
+    issues = MdMlipTask().preflight(TARGET)
+
+    assert [issue.code for issue in issues] == ["janus_unavailable"]
+    assert issues[0].message == "janus is too old"
+    assert issues[0].severity == "error"
+
+
+def test_preflight_turns_an_unexpected_exception_into_an_issue(monkeypatch):
+    def boom(label):
+        raise RuntimeError("docker daemon is down")
+
+    monkeypatch.setattr(md_mlip, "_janus_check", boom)
+
+    issues = MdMlipTask().preflight(TARGET)
+
+    assert [issue.code for issue in issues] == ["janus_unavailable"]
+    assert "docker daemon is down" in issues[0].message
+
+
+def test_janus_version_verdict_accepts_a_matching_janus():
+    ok, message = md_mlip._janus_version_verdict(
+        0, "janus-core 0.9.1\n", "janus:0.9", SpecifierSet(">=0.9,<0.10"), ["docker"]
+    )
+    assert ok is True
+    assert "0.9.1" in message
+
+
+def test_janus_version_verdict_rejects_a_mismatched_janus():
+    ok, message = md_mlip._janus_version_verdict(
+        0, "janus-core 0.8.0\n", "janus:0.8", SpecifierSet(">=0.9,<0.10"), ["docker"]
+    )
+    assert ok is False
+    assert "janus:0.8" in message
+
+
+def test_janus_version_verdict_rejects_a_failed_or_silent_run():
+    required = SpecifierSet(">=0.9,<0.10")
+    failed, _ = md_mlip._janus_version_verdict(1, "boom", "janus:0.9", required, ["docker"])
+    silent, _ = md_mlip._janus_version_verdict(0, "no numbers", "janus:0.9", required, ["docker"])
+    assert failed is False
+    assert silent is False
 
 
 @pytest.fixture
@@ -228,7 +348,7 @@ def dummy_model(tmp_path, monkeypatch):
 def test_build_inputs_passes_the_process_spec(aiida_localhost, aiida_code_installed, dummy_model):
     code = aiida_code_installed(default_calc_job_plugin="mlip.md")
     structure = StructureData(ase=bulk("Si", "diamond", a=5.43))
-    ctx = BuildContext(structure=structure, codes={"janus": code})
+    ctx = BuildContext(target=TARGET, structure=structure, codes={"janus": code})
 
     builder = MdMlipTask().build_inputs(
         _inputs(steps=100, traj_every=10, temperature=500.0, timestep=0.5), ctx
@@ -252,11 +372,52 @@ def test_build_inputs_passes_the_process_spec(aiida_localhost, aiida_code_instal
         "traj-file": "aiida-traj.xyz",
         "stats-file": "aiida-stats.dat",
     }
+    assert builder.metadata.options.max_wallclock_seconds > 0
+
+
+def test_build_inputs_takes_resources_from_the_target_role(
+    aiida_localhost, aiida_code_installed, dummy_model
+):
+    code = aiida_code_installed(default_calc_job_plugin="mlip.md")
+    target = _target(
+        resources={
+            "default": {"num_machines": 1, "num_mpiprocs_per_machine": 1},
+            "janus": {"num_machines": 2, "num_mpiprocs_per_machine": 8, "queue_name": "gpu"},
+        }
+    )
+    ctx = BuildContext(
+        target=target,
+        structure=StructureData(ase=bulk("Si", "diamond", a=5.43)),
+        codes={"janus": code},
+    )
+
+    builder = MdMlipTask().build_inputs(_inputs(steps=100, traj_every=10), ctx)
+
+    assert builder.metadata.options.resources == {
+        "num_machines": 2,
+        "num_mpiprocs_per_machine": 8,
+    }
+    assert builder.metadata.options.queue_name == "gpu"
+    assert builder.metadata.options.max_wallclock_seconds == md_mlip.MAX_WALLCLOCK_S
+
+
+def test_build_inputs_falls_back_to_the_target_default_resources(
+    aiida_localhost, aiida_code_installed, dummy_model
+):
+    code = aiida_code_installed(default_calc_job_plugin="mlip.md")
+    target = _target(resources={"default": {"num_machines": 1, "num_mpiprocs_per_machine": 4}})
+    ctx = BuildContext(
+        target=target,
+        structure=StructureData(ase=bulk("Si", "diamond", a=5.43)),
+        codes={"janus": code},
+    )
+
+    builder = MdMlipTask().build_inputs(_inputs(steps=100, traj_every=10), ctx)
+
     assert builder.metadata.options.resources == {
         "num_machines": 1,
-        "num_mpiprocs_per_machine": 1,
+        "num_mpiprocs_per_machine": 4,
     }
-    assert builder.metadata.options.max_wallclock_seconds > 0
 
 
 def test_build_inputs_writes_defaults_explicitly(
@@ -264,7 +425,9 @@ def test_build_inputs_writes_defaults_explicitly(
 ):
     code = aiida_code_installed(default_calc_job_plugin="mlip.md")
     ctx = BuildContext(
-        structure=StructureData(ase=bulk("Si", "diamond", a=5.43)), codes={"janus": code}
+        target=TARGET,
+        structure=StructureData(ase=bulk("Si", "diamond", a=5.43)),
+        codes={"janus": code},
     )
     md = MdMlipTask().build_inputs(_inputs(steps=1000), ctx).md_kwargs.get_dict()
     assert md["traj-every"] == 7
@@ -276,7 +439,9 @@ def test_build_inputs_needs_the_stored_structure(
 ):
     code = aiida_code_installed(default_calc_job_plugin="mlip.md")
     with pytest.raises(ValueError):
-        MdMlipTask().build_inputs(_inputs(), BuildContext(structure=None, codes={"janus": code}))
+        MdMlipTask().build_inputs(
+            _inputs(), BuildContext(target=TARGET, structure=None, codes={"janus": code})
+        )
 
 
 def _md_node(
@@ -357,6 +522,14 @@ def test_finished_run_with_expected_frames(aiida_profile):
     assert env.extra["ensemble"] == "nvt"
 
 
+def test_classify_maps_a_finished_and_a_failed_run(aiida_profile):
+    task = MdMlipTask()
+    assert task.classify(_md_node(traj_frames=11)) == "finished"
+    assert task.classify(_md_node(traj_frames=None, exit_status=305, with_results=False)) == (
+        "failed"
+    )
+
+
 def test_frame_mismatch_fails_the_flag_and_warns(aiida_profile):
     node = _md_node(traj_frames=5)
     flags = MdMlipTask().flags(node)
@@ -388,3 +561,18 @@ def test_unfinished_run_has_unknowable_flags(aiida_profile):
     assert MdMlipTask().flags(node) == {"completed": None, "n_frames_ok": None}
     assert env.status == "running"
     assert env.exit == {"code": None, "message": None}
+
+
+def test_observed_shapes_read_the_stored_trajectory(aiida_profile):
+    node = _md_node(traj_frames=3)
+
+    shapes = MdMlipTask().observed_shapes(node)
+
+    assert shapes["traj_output"]["n_frames"] == 3
+    assert shapes["traj_output"]["symbols"] == ["Si", "Si"]
+    assert shapes["traj_output"]["natoms"] == 2
+    assert shapes["traj_output"]["periodic"] is True
+
+
+def test_observed_shapes_are_empty_without_a_trajectory(aiida_profile):
+    assert MdMlipTask().observed_shapes(_md_node(traj_frames=None)) == {}

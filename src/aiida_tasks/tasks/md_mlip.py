@@ -1,22 +1,36 @@
 """MLIP molecular dynamics (`md.mlip.v1`) over aiida-mlip's `mlip.md` calcjob.
 
-The MACE run happens in the janus container behind `ctx.codes["janus"]`. This module builds
+The MACE run happens in the janus container behind the `janus` code role. This module builds
 inputs and reads stored outputs; it never imports MLIP runtimes.
 """
 
 from __future__ import annotations
 
 import math
+import re
+import subprocess
 from datetime import datetime
+from importlib import metadata
 from typing import Any, ClassVar, Literal
 
 import numpy as np
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 from pydantic import Field
 
-from aiida_tasks.models import Envelope, Issue, Model, StructureSource
+from aiida_tasks.config import TargetConfig
+from aiida_tasks.models import Envelope, Issue, Model, StepRef, StructureInput
 from aiida_tasks.status import derive_status
-from aiida_tasks.structure import ResolvedStructure
-from aiida_tasks.tasks.base import BuildContext, Prediction, Task
+from aiida_tasks.targets import metadata_options
+from aiida_tasks.task import (
+    BuildContext,
+    PredictedStructure,
+    Prediction,
+    StepContext,
+    StepOutcome,
+    Task,
+)
 
 Ensemble = Literal[
     "nph",
@@ -46,11 +60,17 @@ STATS_FILE = "aiida-stats.dat"
 TARGET_FRAMES = 150
 MAX_WALLCLOCK_S = 12 * 3600
 SUMMARY_TIME_FORMAT = "%d/%m/%Y, %H:%M:%S"
+JANUS_ROLE = "janus"
+JANUS_DIST = "janus-core"
+MLIP_DIST = "aiida-mlip"
+JANUS_CHECK_TIMEOUT_S = 120
+VERSION_PATTERN = re.compile(r"(\d+\.\d+(?:\.\d+)?[^\s]*)")
 
 
 class MdMlipInput(Model):
-    structure: StructureSource = Field(
-        description="Starting structure: {mp_id}, {cif: text} or {uuid} of a StructureData."
+    structure: StructureInput = Field(
+        description="Starting structure: {mp_id}, {cif: text}, {uuid} of a StructureData, "
+        "or {step, output} of an earlier step."
     )
     supercell: tuple[int, int, int] = Field(
         (1, 1, 1),
@@ -112,6 +132,104 @@ def _wall_time(results: dict[str, Any]) -> float | None:
     return (end - start).total_seconds()
 
 
+def _natoms(inputs: MdMlipInput, ctx: StepContext) -> int | None:
+    if ctx.structure is not None:
+        return len(ctx.structure.atoms)
+    if isinstance(inputs.structure, StepRef):
+        upstream = ctx.upstream.get(inputs.structure.step)
+        if upstream is not None and upstream.structure is not None:
+            return upstream.structure.natoms * math.prod(inputs.supercell)
+    return None
+
+
+def _trajectory_shape(node: Any) -> dict[str, Any]:
+    """Frame count, symbols and periodicity of a stored TrajectoryData, as predict reports them."""
+    symbols = list(node.base.attributes.get("symbols", []))
+    names = node.get_arraynames()
+    return {
+        "n_frames": int(node.get_shape("positions")[0]),
+        "symbols": symbols,
+        "natoms": len(symbols),
+        "periodic": bool(np.any(node.get_array("cells"))) if "cells" in names else None,
+    }
+
+
+def _janus_unavailable(message: str) -> Issue:
+    return Issue(
+        code="janus_unavailable",
+        message=message,
+        field="target",
+        hint=(
+            "fix the janus code label on this target, or rebuild the janus image with a "
+            f"{JANUS_DIST} that satisfies {MLIP_DIST}'s pin"
+        ),
+    )
+
+
+def _janus_check(label: str) -> tuple[bool, str]:
+    """Run `janus --version` in the janus image and compare it with aiida-mlip's pin.
+
+    Calls the docker CLI directly. Needs the AiiDA profile loaded on the calling thread.
+    """
+    from aiida import orm
+    from aiida.common.exceptions import NotExistent
+
+    try:
+        code = orm.load_code(label)
+    except NotExistent:
+        return False, f"janus code {label!r} does not exist in the AiiDA profile"
+    if not isinstance(code, orm.ContainerizedCode):
+        return False, f"janus code {label!r} is not a containerized code"
+    try:
+        required = _janus_requirement()
+    except RuntimeError as exc:
+        return False, str(exc)
+    cmd = ["docker", "run", "--rm", code.image_name, str(code.filepath_executable), "--version"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=JANUS_CHECK_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"could not run {' '.join(cmd)}: {exc}"
+    output = f"{result.stdout}\n{result.stderr}"
+    return _janus_version_verdict(result.returncode, output, code.image_name, required, cmd)
+
+
+def _janus_version_verdict(
+    returncode: int, output: str, image: str, required: SpecifierSet, cmd: list[str]
+) -> tuple[bool, str]:
+    command = " ".join(cmd)
+    if returncode != 0:
+        return False, f"{command} exited {returncode}: {output.strip()}"
+    match = VERSION_PATTERN.search(output)
+    if match is None:
+        return False, f"no version number in the output of {command}: {output.strip()}"
+    found = match.group(1)
+    try:
+        found_version = Version(found)
+    except ValueError:
+        return False, f"unparseable janus version {found!r} from image {image!r}"
+    if found_version not in required:
+        return False, (
+            f"{JANUS_DIST} {found} in image {image!r} does not satisfy {MLIP_DIST} "
+            f"{metadata.version(MLIP_DIST)}'s requirement {required}; rebuild the janus image "
+            f"with a matching {JANUS_DIST}"
+        )
+    return True, f"{JANUS_DIST} {found} in image {image!r} satisfies {required}"
+
+
+def _janus_requirement() -> SpecifierSet:
+    try:
+        lines = metadata.requires(MLIP_DIST) or []
+    except metadata.PackageNotFoundError as exc:
+        raise RuntimeError(
+            f"{MLIP_DIST} is not installed, so the janus pin cannot be read"
+        ) from exc
+    for line in lines:
+        req = Requirement(line)
+        if req.name == JANUS_DIST and req.marker is None:
+            return req.specifier
+    raise RuntimeError(f"{MLIP_DIST} declares no unconditional {JANUS_DIST} requirement")
+
+
 class MdMlipTask(Task):
     id: ClassVar[str] = "md.mlip.v1"
     version: ClassVar[int] = 1
@@ -119,8 +237,12 @@ class MdMlipTask(Task):
         "Molecular dynamics of a structure with an MLIP (MACE) at fixed temperature. "
         "Returns the trajectory as TrajectoryData and a summary."
     )
-    code_roles: ClassVar[tuple[str, ...]] = ("janus",)
+    targets: ClassVar[tuple[str, ...]] = ("local", "scarf")
+    code_roles: ClassVar[tuple[str, ...]] = (JANUS_ROLE,)
     input_model: ClassVar[type[MdMlipInput]] = MdMlipInput
+    structure_field: ClassVar[str | None] = "structure"
+    supercell_field: ClassVar[str | None] = "supercell"
+    allowlisted_fields: ClassVar[dict[str, str]] = {"model": "model"}
     output_types: ClassVar[dict[str, str]] = {
         "remote_folder": "RemoteData",
         "remote_stash": "RemoteStashData",
@@ -134,7 +256,15 @@ class MdMlipTask(Task):
         "traj_output": "TrajectoryData",
         "final_structure": "StructureData",
     }
+    quantities: ClassVar[tuple[str, ...]] = ("natoms", "steps", "stored_bytes")
     units: ClassVar[dict[str, str]] = {"n_atoms": "atoms", "n_frames": "frames", "wall_time": "s"}
+    pins: ClassVar[dict[str, Any]] = {
+        "models": MODEL_REGISTRY,
+        "target_frames": TARGET_FRAMES,
+        "device": "cpu",
+        "traj_file": TRAJ_FILE,
+        "stats_file": STATS_FILE,
+    }
 
     @classmethod
     def process_class(cls) -> type:
@@ -142,14 +272,19 @@ class MdMlipTask(Task):
 
         return CalculationFactory("mlip.md")
 
-    def validate_inputs(
-        self,
-        inputs: MdMlipInput,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> list[Issue]:
+    def preflight(self, target: TargetConfig) -> list[Issue]:
+        label = target.codes.get(JANUS_ROLE)
+        if label is None:
+            return [_janus_unavailable(f"target {target.name!r} has no janus code")]
+        try:
+            ok, message = _janus_check(label)
+        except Exception as exc:
+            return [_janus_unavailable(f"janus check raised {type(exc).__name__}: {exc}")]
+        return [] if ok else [_janus_unavailable(message)]
+
+    def validate_inputs(self, inputs: MdMlipInput, ctx: StepContext) -> list[Issue]:
         issues: list[Issue] = []
-        if structure is None:
+        if ctx.structure is None and not isinstance(inputs.structure, StepRef):
             issues.append(
                 Issue(
                     code="structure_unresolved",
@@ -236,31 +371,33 @@ class MdMlipTask(Task):
             )
         return issues
 
-    def predict(
-        self,
-        inputs: MdMlipInput,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> Prediction:
+    def predict(self, inputs: MdMlipInput, ctx: StepContext) -> Prediction:
         n_frames = _n_frames(inputs.steps, _traj_every(inputs))
         traj_shape: dict[str, Any] = {"n_frames": n_frames, "periodic": None}
-        natoms = None
-        stored_bytes = None
-        if structure is not None:
+        natoms = _natoms(inputs, ctx)
+        quantities: dict[str, float] = {"steps": inputs.steps}
+        if natoms is not None:
+            quantities["natoms"] = natoms
+            # float64 xyz, stored twice: traj_file and traj_output.
+            quantities["stored_bytes"] = natoms * n_frames * 3 * 8 * 2
+        if ctx.structure is not None:
+            structure = ctx.structure
             symbols = structure.atoms.get_chemical_symbols()
-            natoms = len(symbols)
             periodic = bool(structure.atoms.pbc.any()) and bool(
                 np.any(structure.atoms.cell.array != 0)
             )
-            traj_shape.update(symbols=symbols, natoms=natoms, periodic=periodic)
-            # float64 xyz, stored twice: traj_file and traj_output.
-            stored_bytes = natoms * n_frames * 3 * 8 * 2
+            traj_shape.update(symbols=symbols, natoms=len(symbols), periodic=periodic)
+        structure_out = None if natoms is None else PredictedStructure(natoms=natoms)
         return Prediction(
+            quantities=quantities,
             shapes={"traj_output": traj_shape},
-            natoms=natoms,
-            steps=inputs.steps,
-            stored_bytes=stored_bytes,
+            structure=structure_out,
         )
+
+    def observed_shapes(self, node: Any) -> dict[str, Any]:
+        if "traj_output" not in node.outputs:
+            return {}
+        return {"traj_output": _trajectory_shape(node.outputs.traj_output)}
 
     def build_inputs(self, inputs: MdMlipInput, ctx: BuildContext) -> Any:
         from aiida.orm import Dict, Str
@@ -273,11 +410,11 @@ class MdMlipTask(Task):
 
         builder = self.process_class().get_builder()
         builder.struct = ctx.structure
-        builder.code = ctx.codes["janus"]
+        builder.code = ctx.codes[JANUS_ROLE]
         builder.model = model
         builder.arch = Str(entry["architecture"])
         builder.ensemble = Str(inputs.ensemble)
-        builder.device = Str("cpu")
+        builder.device = Str(self.pins["device"])
         builder.md_kwargs = Dict(
             {
                 "steps": inputs.steps,
@@ -289,12 +426,14 @@ class MdMlipTask(Task):
                 "stats-file": STATS_FILE,
             }
         )
-        builder.metadata.options.resources = {
-            "num_machines": 1,
-            "num_mpiprocs_per_machine": 1,
-        }
-        builder.metadata.options.max_wallclock_seconds = MAX_WALLCLOCK_S
+        for key, value in metadata_options(
+            ctx.target, JANUS_ROLE, max_wallclock_seconds=MAX_WALLCLOCK_S
+        ).items():
+            builder.metadata.options[key] = value
         return builder
+
+    def classify(self, node: Any) -> StepOutcome:
+        return "finished" if node.is_finished_ok else "failed"
 
     def summarise(self, node: Any) -> Envelope:
         headline: dict[str, dict[str, Any]] = {}

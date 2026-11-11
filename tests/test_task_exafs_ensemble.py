@@ -12,9 +12,10 @@ from aiida.engine import ProcessState
 from aiida.plugins import WorkflowFactory
 from pydantic import ValidationError
 
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import STEP_STATES, NodeRef, StepRef, TaskError
+from aiida_tasks.task import BuildContext, Prediction, StepContext
 from aiida_tasks.tasks import exafs_ensemble
-from aiida_tasks.tasks.base import BuildContext, Prediction
 from aiida_tasks.tasks.exafs_ensemble import (
     ExafsEnsembleInputs,
     ExafsEnsembleTask,
@@ -24,11 +25,17 @@ from aiida_tasks.tasks.exafs_ensemble import (
 
 BCC_A = 2.87
 UPSTREAM_OUTPUT = "traj_output"
+TARGET = TargetConfig(
+    name="local",
+    computer="localhost",
+    codes={"feff": "feff@localhost", "python": "python@localhost"},
+    resources={"default": {"num_machines": 1, "num_mpiprocs_per_machine": 1}},
+)
 
 
 def _inputs(**overrides) -> ExafsEnsembleInputs:
     data = {
-        "trajectory": {"from_step": 0, "output": UPSTREAM_OUTPUT},
+        "trajectory": {"step": 0, "output": UPSTREAM_OUTPUT},
         "absorber": "Fe",
         "edge": "K",
     }
@@ -39,6 +46,10 @@ def _inputs(**overrides) -> ExafsEnsembleInputs:
 def _upstream(n_frames: int, symbols: list[str], **extra) -> dict[int, Prediction]:
     shapes = {UPSTREAM_OUTPUT: {"n_frames": n_frames, "symbols": symbols, **extra}}
     return {0: Prediction(shapes=shapes)}
+
+
+def _ctx(upstream: dict[int, Prediction] | None = None) -> StepContext:
+    return StepContext(target=TARGET, upstream=upstream or {})
 
 
 def _bcc_trajectory(reps: int = 3, n_frames: int = 3, steps=None, cells=None, store=True):
@@ -112,40 +123,42 @@ class TestPredictJobCounts:
     )
     def test_jobs_are_frames_times_absorber_sites(self, overrides, n_jobs):
         task = ExafsEnsembleTask()
-        prediction = task.predict(_inputs(**overrides), _upstream(200, ["Fe"] * 40))
-        assert prediction.n_feff_jobs == n_jobs
-        assert prediction.stored_bytes > 0
+        prediction = task.predict(_inputs(**overrides), _ctx(_upstream(200, ["Fe"] * 40)))
+        assert prediction.quantities["feff_jobs"] == n_jobs
+        assert prediction.quantities["stored_bytes"] > 0
 
     def test_absorber_sites_are_counted_from_upstream_symbols(self):
         symbols = ["Fe", "O", "Fe", "O", "Fe"]
-        prediction = ExafsEnsembleTask().predict(_inputs(absorber="Fe"), _upstream(10, symbols))
-        assert prediction.n_feff_jobs == 10 * 3
+        prediction = ExafsEnsembleTask().predict(
+            _inputs(absorber="Fe"), _ctx(_upstream(10, symbols))
+        )
+        assert prediction.quantities["feff_jobs"] == 10 * 3
         assert prediction.shapes["averaged_xas"]["n_sites"] == 3
 
     def test_missing_upstream_predicts_nothing(self):
-        prediction = ExafsEnsembleTask().predict(_inputs(), {})
-        assert prediction.n_feff_jobs is None
+        prediction = ExafsEnsembleTask().predict(_inputs(), _ctx())
+        assert "feff_jobs" not in prediction.quantities
 
     @pytest.mark.usefixtures("aiida_profile_clean")
     def test_stored_trajectory_is_counted_by_node_ref(self):
         traj = _bcc_trajectory(reps=2, n_frames=3)
         inputs = _inputs(trajectory={"uuid": traj.uuid}, absorber="Fe")
-        prediction = ExafsEnsembleTask().predict(inputs, {})
-        assert prediction.n_feff_jobs == 3 * 16
+        prediction = ExafsEnsembleTask().predict(inputs, _ctx())
+        assert prediction.quantities["feff_jobs"] == 3 * 16
 
 
 class TestValidateStepRef:
     def test_clean_inputs_have_no_issues(self):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(), _upstream(10, ["Fe"] * 4))
+        issues = ExafsEnsembleTask().validate_inputs(_inputs(), _ctx(_upstream(10, ["Fe"] * 4)))
         assert issues == []
 
     def test_missing_upstream_is_an_error(self):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(), {})
+        issues = ExafsEnsembleTask().validate_inputs(_inputs(), _ctx())
         assert [i.code for i in issues] == ["upstream_missing"]
 
     def test_non_periodic_upstream_is_refused_at_propose_time(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(), _upstream(10, ["Fe"] * 4, periodic=False)
+            _inputs(), _ctx(_upstream(10, ["Fe"] * 4, periodic=False))
         )
         assert [i.code for i in issues] == ["zero_cells"]
         assert issues[0].field == "trajectory"
@@ -153,17 +166,17 @@ class TestValidateStepRef:
 
     def test_periodic_upstream_is_accepted(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(), _upstream(10, ["Fe"] * 4, periodic=True)
+            _inputs(), _ctx(_upstream(10, ["Fe"] * 4, periodic=True))
         )
         assert issues == []
 
     def test_unknown_periodicity_is_not_an_issue(self):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(), _upstream(10, ["Fe"] * 4))
+        issues = ExafsEnsembleTask().validate_inputs(_inputs(), _ctx(_upstream(10, ["Fe"] * 4)))
         assert issues == []
 
     def test_unknown_output_is_an_error(self):
-        inputs = _inputs(trajectory={"from_step": 0, "output": "nope"})
-        issues = ExafsEnsembleTask().validate_inputs(inputs, _upstream(10, ["Fe"]))
+        inputs = _inputs(trajectory={"step": 0, "output": "nope"})
+        issues = ExafsEnsembleTask().validate_inputs(inputs, _ctx(_upstream(10, ["Fe"])))
         assert [i.code for i in issues] == ["upstream_output_unknown"]
 
     @pytest.mark.parametrize(
@@ -177,33 +190,39 @@ class TestValidateStepRef:
         ],
     )
     def test_bad_absorber_is_an_error(self, overrides, symbols):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(**overrides), _upstream(10, symbols))
+        issues = ExafsEnsembleTask().validate_inputs(
+            _inputs(**overrides), _ctx(_upstream(10, symbols))
+        )
         assert [i.code for i in issues] == ["absorber_unresolved"]
         assert issues[0].field == "absorber"
 
     def test_step_ids_out_of_range_is_an_error(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(step_ids=[0, 10]), _upstream(10, ["Fe"])
+            _inputs(step_ids=[0, 10]), _ctx(_upstream(10, ["Fe"]))
         )
         assert [i.code for i in issues] == ["step_ids_out_of_range"]
 
     def test_skip_past_the_end_is_an_error(self):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(skip_frames=10), _upstream(10, ["Fe"]))
+        issues = ExafsEnsembleTask().validate_inputs(
+            _inputs(skip_frames=10), _ctx(_upstream(10, ["Fe"]))
+        )
         assert [i.code for i in issues] == ["skip_frames_out_of_range"]
 
     def test_empty_step_ids_is_an_error(self):
-        issues = ExafsEnsembleTask().validate_inputs(_inputs(step_ids=[]), _upstream(10, ["Fe"]))
+        issues = ExafsEnsembleTask().validate_inputs(
+            _inputs(step_ids=[]), _ctx(_upstream(10, ["Fe"]))
+        )
         assert [i.code for i in issues] == ["empty_step_ids"]
 
     def test_duplicate_step_ids_is_only_a_warning(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(step_ids=[1, 1, 2]), _upstream(10, ["Fe"])
+            _inputs(step_ids=[1, 1, 2]), _ctx(_upstream(10, ["Fe"]))
         )
         assert [(i.code, i.severity) for i in issues] == [("duplicate_step_ids", "warning")]
 
     def test_ignored_selection_fields_are_warned_about(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(step_ids=[1], skip_frames=2), _upstream(10, ["Fe"])
+            _inputs(step_ids=[1], skip_frames=2), _ctx(_upstream(10, ["Fe"]))
         )
         assert [(i.code, i.severity) for i in issues] == [("selection_ignored", "warning")]
 
@@ -215,9 +234,9 @@ class TestInputModel:
 
     def test_absorber_and_edge_have_no_default(self):
         with pytest.raises(ValidationError):
-            ExafsEnsembleInputs(trajectory={"from_step": 0, "output": "x"}, edge="K")
+            ExafsEnsembleInputs(trajectory={"step": 0, "output": "x"}, edge="K")
         with pytest.raises(ValidationError):
-            ExafsEnsembleInputs(trajectory={"from_step": 0, "output": "x"}, absorber="Fe")
+            ExafsEnsembleInputs(trajectory={"step": 0, "output": "x"}, absorber="Fe")
 
     @pytest.mark.parametrize("edge", ["Fe", "k", "N1"])
     def test_edge_is_a_known_label(self, edge):
@@ -243,20 +262,20 @@ class TestNodeRefValidation:
     def test_zero_cells_are_rejected(self):
         traj = _bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), {}
+            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), _ctx()
         )
         assert "zero_cells" in [i.code for i in issues]
 
     def test_a_good_trajectory_runs_the_plugin_check_without_errors(self):
         traj = _bcc_trajectory(reps=3, n_frames=3)
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), {}
+            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), _ctx()
         )
         assert [i for i in issues if i.severity == "error"] == []
 
     def test_unknown_uuid_is_an_error(self):
         issues = ExafsEnsembleTask().validate_inputs(
-            _inputs(trajectory={"uuid": "00000000-0000-0000-0000-000000000000"}), {}
+            _inputs(trajectory={"uuid": "00000000-0000-0000-0000-000000000000"}), _ctx()
         )
         assert [i.code for i in issues] == ["unknown_trajectory"]
 
@@ -290,7 +309,7 @@ class TestBuildInputs:
             skip_frames=1,
             sample_interval=2,
         )
-        ctx = BuildContext(codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         builder = ExafsEnsembleTask().build_inputs(inputs, ctx)
 
         assert builder.step_ids.get_list() == [10, 30, 50]
@@ -303,12 +322,47 @@ class TestBuildInputs:
         }
         assert "python_code" not in builder._inputs(prune=True)
 
+    def test_scheduler_options_come_from_the_target(self, feff_code):
+        traj = _bcc_trajectory(reps=3, n_frames=3)
+        target = TARGET.model_copy(
+            update={
+                "resources": {
+                    "feff": {
+                        "num_machines": 2,
+                        "num_mpiprocs_per_machine": 4,
+                        "queue_name": "short",
+                    }
+                }
+            }
+        )
+        ctx = BuildContext(target=target, codes={"feff": feff_code}, refs={"trajectory": traj})
+        builder = ExafsEnsembleTask().build_inputs(
+            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
+        )
+        assert builder.options.get_dict() == {
+            "resources": {"num_machines": 2, "num_mpiprocs_per_machine": 4},
+            "queue_name": "short",
+        }
+
+    def test_no_target_resources_leave_the_key_absent_for_aiida_feff(self, feff_code):
+        traj = _bcc_trajectory(reps=3, n_frames=3)
+        target = TARGET.model_copy(update={"resources": {}})
+        ctx = BuildContext(target=target, codes={"feff": feff_code}, refs={"trajectory": traj})
+        builder = ExafsEnsembleTask().build_inputs(
+            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
+        )
+        assert "resources" not in builder.options.get_dict()
+
     def test_absorber_species_and_python_code_are_passed_through(self, feff_code):
         traj = _bcc_trajectory(reps=3, n_frames=4)
         python = orm.InstalledCode(
             label="dry-run-python", computer=feff_code.computer, filepath_executable="/bin/true"
         ).store()
-        ctx = BuildContext(codes={"feff": feff_code, "python": python}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=TARGET,
+            codes={"feff": feff_code, "python": python},
+            refs={"trajectory": traj},
+        )
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, absorber="Fe:0,1", protocol="fast"), ctx
         )
@@ -317,7 +371,7 @@ class TestBuildInputs:
 
     def test_builder_satisfies_the_workchain_spec(self, feff_code):
         traj = _bcc_trajectory(reps=3, n_frames=4)
-        ctx = BuildContext(codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
         )
@@ -326,7 +380,7 @@ class TestBuildInputs:
 
     def test_zero_cells_are_refused_at_build(self, feff_code):
         traj = _bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
-        ctx = BuildContext(codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(
                 _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
@@ -335,7 +389,7 @@ class TestBuildInputs:
 
     def test_out_of_range_step_ids_are_refused_at_build(self, feff_code):
         traj = _bcc_trajectory(reps=3, n_frames=3)
-        ctx = BuildContext(codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(
                 _inputs(trajectory={"uuid": traj.uuid}, protocol="fast", step_ids=[5]), ctx
@@ -361,6 +415,15 @@ class TestRegistration:
         }
         assert ExafsEnsembleTask.ref_fields == {"trajectory": "TrajectoryData"}
 
+    def test_pins_are_json_serialisable_and_match_the_protocol_default(self):
+        json.dumps(ExafsEnsembleTask.pins)
+        default = ExafsEnsembleInputs.model_fields["protocol"].default
+        assert ExafsEnsembleTask.pins["default_protocol"] == default
+
+    def test_declared_quantities_are_the_ones_predicted(self):
+        prediction = ExafsEnsembleTask().predict(_inputs(), _ctx(_upstream(10, ["Fe"])))
+        assert set(prediction.quantities) == set(ExafsEnsembleTask.quantities)
+
 
 def _workchain(state=None, exit_status=None, paused=False):
     """A stored EnsembleExafsWorkChain node built by hand, with no run behind it."""
@@ -376,6 +439,22 @@ def _workchain(state=None, exit_status=None, paused=False):
 
 
 @pytest.mark.usefixtures("aiida_profile_clean")
+class TestClassify:
+    @pytest.mark.parametrize(
+        ("exit_status", "outcome"),
+        [(0, "finished"), (301, "partial"), (300, "failed"), (1, "failed")],
+    )
+    def test_exit_code_maps_to_outcome(self, exit_status, outcome):
+        node = _workchain(ProcessState.FINISHED, exit_status=exit_status)
+        assert ExafsEnsembleTask().classify(node) == outcome
+
+    def test_partial_success_is_partial_even_though_the_status_is_failed(self):
+        node = _workchain(ProcessState.FINISHED, exit_status=301)
+        assert ExafsEnsembleTask().summarise(node).status == "failed"
+        assert ExafsEnsembleTask().classify(node) == "partial"
+
+
+@pytest.mark.usefixtures("aiida_profile_clean")
 class TestSummarise:
     def test_finished_node_has_no_headline_and_no_outputs(self):
         node = _workchain(ProcessState.FINISHED, exit_status=0)
@@ -387,16 +466,11 @@ class TestSummarise:
         assert envelope.headline == {}
         assert envelope.outputs == {}
         assert envelope.extra["partial"] is False
-        assert envelope.flags["no_partial_failure"] is True
         assert envelope.flags["archive_present"] is False
 
-    def test_no_archive_means_no_series_url(self):
-        node = _workchain(ProcessState.FINISHED, exit_status=0)
-        assert "series_url" not in ExafsEnsembleTask().summarise(node).extra
-
-    def test_archive_output_adds_a_relative_series_url(self, tmp_path):
-        import numpy as np
-        from core_stubs import attach_archive
+    def test_archive_output_is_listed_in_outputs(self, tmp_path):
+        from aiida.common.links import LinkType
+        from aiida_feff.data.archive import ExafsArchiveData
         from md_exafs import EnsembleWriter
 
         k = np.arange(0.05, 16.0, 0.05)
@@ -404,11 +478,14 @@ class TestSummarise:
         with EnsembleWriter(path, k_grid=k) as writer:
             writer.set_overall_average(k, np.sin(k))
         node = _workchain(ProcessState.FINISHED, exit_status=0)
-        archive = attach_archive(node, path)
+        calc = orm.CalcFunctionNode().store()
+        archive = ExafsArchiveData(file=str(path))
+        archive.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
+        archive.store()
+        archive.base.links.add_incoming(node, link_type=LinkType.RETURN, link_label="archive")
 
         envelope = ExafsEnsembleTask().summarise(node)
         assert envelope.outputs["archive"] == archive.uuid
-        assert envelope.extra["series_url"] == f"/results/{node.uuid}/series"
 
     def test_envelope_serialises_to_json(self):
         node = _workchain(ProcessState.FINISHED, exit_status=300)
@@ -422,14 +499,12 @@ class TestSummarise:
         assert envelope.exit["code"] == 300
         assert envelope.exit["message"]
         assert envelope.extra["exit_hint"]["name"] == "ERROR_ALL_FAILED"
-        assert envelope.flags["no_partial_failure"] is True
 
-    def test_unfinished_node_has_unknown_partial_failure(self):
+    def test_unfinished_node_has_no_exit_code(self):
         node = _workchain(ProcessState.RUNNING)
         envelope = ExafsEnsembleTask().summarise(node)
         assert envelope.status == "running"
         assert envelope.exit["code"] is None
-        assert envelope.flags["no_partial_failure"] is None
 
     def test_paused_node_needs_attention(self):
         node = _workchain(ProcessState.WAITING, paused=True)
@@ -450,8 +525,7 @@ class TestSummarise:
         envelope = ExafsEnsembleTask().summarise(node)
         assert envelope.status == "failed"
         assert envelope.extra["partial"] is True
-        assert envelope.flags["no_partial_failure"] is False
-        assert ExafsEnsembleTask().flags(node)["no_partial_failure"] is False
+        assert "no_partial_failure" not in envelope.flags
 
     def test_headline_is_taken_from_plugin_results_with_units_and_cite(self, monkeypatch):
         real = exafs_ensemble.feff_summary.summarise
@@ -501,7 +575,7 @@ class TestSummarise:
         node = _workchain(state, exit_status=0 if state is ProcessState.FINISHED else None)
         assert ExafsEnsembleTask().summarise(node).status in STEP_STATES
 
-    def test_flags_have_the_plugin_keys_and_the_partial_key(self):
+    def test_flags_are_the_plugin_flags(self):
         node = _workchain(ProcessState.FINISHED, exit_status=0)
         flags = ExafsEnsembleTask().flags(node)
         assert set(flags) == {
@@ -509,7 +583,6 @@ class TestSummarise:
             "k_coverage_full",
             "ft_window_covered",
             "archive_present",
-            "no_partial_failure",
         }
 
 

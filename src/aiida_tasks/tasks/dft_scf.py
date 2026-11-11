@@ -12,39 +12,66 @@ from typing import Any, ClassVar
 from aiida import orm
 from aiida.plugins import WorkflowFactory
 from aiida_pseudo.groups.family import SsspFamily
+from ase import Atoms
 from pydantic import Field
 
-from aiida_tasks.models import Envelope, Issue, Model, StructureSource, TaskError
+from aiida_tasks.config import TargetConfig
+from aiida_tasks.models import Envelope, Issue, Model, StepRef, StructureInput, TaskError
 from aiida_tasks.status import derive_status
-from aiida_tasks.structure import ResolvedStructure, to_structure_data
-from aiida_tasks.tasks.base import BuildContext, Prediction, Task
+from aiida_tasks.structure import to_structure_data
+from aiida_tasks.targets import metadata_options
+from aiida_tasks.task import (
+    BuildContext,
+    PredictedStructure,
+    Prediction,
+    StepContext,
+    StepOutcome,
+    Task,
+)
 
 PROCESS = "quantumespresso.pw.base"
 PROTOCOL = "balanced"
 PSEUDO_FAMILY = "SSSP/1.3/PBEsol/efficiency"
+PW_ROLE = "pw"
 #: Inherited values the input must carry explicitly, not left to pw.x defaults (ticket 04).
-PINNED = {
-    "CONTROL": ("etot_conv_thr", "forc_conv_thr"),
-    "SYSTEM": ("smearing", "occupations", "nosym"),
-    "ELECTRONS": ("conv_thr", "mixing_beta", "electron_maxstep"),
+PINNED: dict[str, list[str]] = {
+    "CONTROL": ["etot_conv_thr", "forc_conv_thr"],
+    "SYSTEM": ["smearing", "occupations", "nosym"],
+    "ELECTRONS": ["conv_thr", "mixing_beta", "electron_maxstep"],
 }
 _INSTALL_HINT = "install it with: aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency"
 
 
 class DftScfInputs(Model):
-    structure: StructureSource = Field(
-        description="Structure to compute: {mp_id}, {cif: text} or {uuid} of a StructureData."
+    structure: StructureInput = Field(
+        description=(
+            "Structure to compute: {mp_id}, {cif: text}, {uuid} of a StructureData, or "
+            "{step, output} of an earlier step that outputs a StructureData."
+        )
     )
-    mpi_procs: int = Field(
-        default=1, ge=1, description="MPI ranks, run as mpirun -np N pw.x (OpenMPI in the image)."
+    mpi_procs: int | None = Field(
+        default=None,
+        ge=1,
+        description="MPI ranks per machine. Default: the target's resources for pw.",
     )
-    omp_threads: int = Field(
-        default=1, ge=1, description="OpenMP threads per MPI rank (OMP_NUM_THREADS)."
+    omp_threads: int | None = Field(
+        default=None,
+        ge=1,
+        description="OpenMP threads per MPI rank (OMP_NUM_THREADS). Default: not set.",
     )
 
 
 def _family() -> SsspFamily | None:
     return orm.QueryBuilder().append(SsspFamily, filters={"label": PSEUDO_FAMILY}).first(flat=True)
+
+
+def _family_missing() -> Issue:
+    return Issue(
+        code="pseudo_family_missing",
+        message=f"the pseudo family {PSEUDO_FAMILY!r} is not installed",
+        field="structure",
+        hint=_INSTALL_HINT,
+    )
 
 
 def _pseudo_inputs(structure: orm.StructureData) -> tuple[dict[str, Any], float, float]:
@@ -55,16 +82,7 @@ def _pseudo_inputs(structure: orm.StructureData) -> tuple[dict[str, Any], float,
     """
     family = _family()
     if family is None:
-        raise TaskError(
-            [
-                Issue(
-                    code="pseudo_family_missing",
-                    message=f"the pseudo family {PSEUDO_FAMILY!r} is not installed",
-                    field="structure",
-                    hint=_INSTALL_HINT,
-                )
-            ]
-        )
+        raise TaskError([_family_missing()])
     try:
         pseudos = family.get_pseudos(structure=structure)
         ecutwfc, ecutrho = family.get_recommended_cutoffs(structure=structure, unit="Ry")
@@ -109,6 +127,18 @@ def _input_parameters(node: Any) -> dict[str, Any]:
     return links[0].node.get_dict() if links else {}
 
 
+def _structure_prediction(inputs: DftScfInputs, ctx: StepContext) -> PredictedStructure | None:
+    ref = inputs.structure
+    if isinstance(ref, StepRef):
+        upstream = ctx.upstream.get(ref.step)
+        return None if upstream is None else upstream.structure
+    if ctx.structure is None:
+        return None
+    atoms = ctx.structure.atoms
+    cell = [[float(x) for x in row] for row in atoms.cell[:]]
+    return PredictedStructure(natoms=len(atoms), cell=cell, symbols=atoms.get_chemical_symbols())
+
+
 class DftScfTask(Task):
     id: ClassVar[str] = "dft.scf.v1"
     version: ClassVar[int] = 1
@@ -116,9 +146,14 @@ class DftScfTask(Task):
         "Self-consistent field DFT energy of a structure with Quantum ESPRESSO (pw.x), with the "
         "balanced protocol and the SSSP 1.3 PBEsol efficiency pseudopotentials."
     )
+    # Only the local target has a verified pw code (the QE container preset). Adding a target here
+    # changes the fingerprint, so approvals made before the change are refused, as intended.
     targets: ClassVar[tuple[str, ...]] = ("local",)
-    code_roles: ClassVar[tuple[str, ...]] = ("pw",)
+    code_roles: ClassVar[tuple[str, ...]] = (PW_ROLE,)
     input_model: ClassVar[type[Model]] = DftScfInputs
+    structure_field: ClassVar[str | None] = "structure"
+    supercell_field: ClassVar[str | None] = None
+    allowlisted_fields: ClassVar[dict[str, str]] = {}
     output_types: ClassVar[dict[str, str]] = {
         "remote_folder": "RemoteData",
         "remote_stash": "RemoteStashData",
@@ -130,18 +165,45 @@ class DftScfTask(Task):
         "output_kpoints": "KpointsData",
         "output_atomic_occupations": "Dict",
     }
+    quantities: ClassVar[tuple[str, ...]] = ("natoms",)
+    units: ClassVar[dict[str, str]] = {"total_energy": "eV", "fermi_energy": "eV"}
+    pins: ClassVar[dict[str, Any]] = {
+        "protocol": PROTOCOL,
+        "pseudo_family": PSEUDO_FAMILY,
+        "pinned_inputs": PINNED,
+    }
 
     @classmethod
     def process_class(cls) -> type:
         return WorkflowFactory(PROCESS)
 
-    def validate_inputs(
-        self,
-        inputs: DftScfInputs,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> list[Issue]:
-        if structure is None:
+    def preflight(self, target: TargetConfig) -> list[Issue]:
+        if _family() is None:
+            return [_family_missing()]
+        return []
+
+    def validate_inputs(self, inputs: DftScfInputs, ctx: StepContext) -> list[Issue]:
+        ref = inputs.structure
+        if isinstance(ref, StepRef):
+            upstream = ctx.upstream.get(ref.step)
+            if upstream is None or upstream.structure is None:
+                return [
+                    Issue(
+                        code="upstream_structure_missing",
+                        message=f"step {ref.step} does not predict a structure",
+                        field="structure",
+                        hint="Reference an earlier step that outputs a StructureData.",
+                    )
+                ]
+            symbols = upstream.structure.symbols
+            if symbols is None:
+                return []
+            try:
+                _pseudo_inputs(orm.StructureData(ase=Atoms(symbols=symbols)))
+            except TaskError as exc:
+                return exc.issues
+            return []
+        if ctx.structure is None:
             return [
                 Issue(
                     code="structure_unresolved",
@@ -151,36 +213,40 @@ class DftScfTask(Task):
                 )
             ]
         try:
-            _pseudo_inputs(to_structure_data(structure))
+            _pseudo_inputs(to_structure_data(ctx.structure))
         except TaskError as exc:
             return exc.issues
         return []
 
-    def predict(
-        self,
-        inputs: DftScfInputs,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> Prediction:
-        return Prediction(natoms=None if structure is None else len(structure.atoms))
+    def predict(self, inputs: DftScfInputs, ctx: StepContext) -> Prediction:
+        structure = _structure_prediction(inputs, ctx)
+        quantities = {} if structure is None else {"natoms": float(structure.natoms)}
+        return Prediction(quantities=quantities)
 
     def build_inputs(self, inputs: DftScfInputs, ctx: BuildContext) -> Any:
         if ctx.structure is None:
             raise ValueError("dft.scf.v1 needs the stored structure in ctx.structure")
         pseudos, ecutwfc, ecutrho = _pseudo_inputs(ctx.structure)
         builder = self.process_class().get_builder_from_protocol(
-            ctx.codes["pw"],
+            ctx.codes[PW_ROLE],
             ctx.structure,
             protocol=PROTOCOL,
             overrides=_overrides(pseudos, ecutwfc, ecutrho),
         )
         _check_pinned(builder.pw["parameters"].get_dict())
-        builder.pw.metadata.options.resources = {
-            "num_machines": 1,
-            "num_mpiprocs_per_machine": inputs.mpi_procs,
-        }
-        builder.pw.metadata.options.prepend_text = f"export OMP_NUM_THREADS={inputs.omp_threads}"
+
+        builder.pw.metadata.options.update(
+            metadata_options(
+                ctx.target,
+                PW_ROLE,
+                omp_threads=inputs.omp_threads,
+                num_mpiprocs_per_machine=inputs.mpi_procs,
+            )
+        )
         return builder
+
+    def classify(self, node: Any) -> StepOutcome:
+        return "finished" if node.is_finished_ok else "failed"
 
     def summarise(self, node: Any) -> Envelope:
         cite = f"{self.id} pk={node.pk}"
@@ -189,12 +255,8 @@ class DftScfTask(Task):
         )
         headline: dict[str, dict[str, Any]] = {}
         for key, name in (("energy", "total_energy"), ("fermi_energy", "fermi_energy")):
-            if key in results and f"{key}_units" in results:
-                headline[name] = {
-                    "value": results[key],
-                    "unit": results[f"{key}_units"],
-                    "cite": cite,
-                }
+            if key in results:
+                headline[name] = {"value": results[key], "unit": self.units[name], "cite": cite}
 
         exit_code = node.exit_status
         return Envelope(

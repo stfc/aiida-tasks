@@ -1,7 +1,7 @@
-"""MCP transport: the agent-facing tools over the core or a `TasksClient` (duck-typed).
+"""MCP transport: the agent-facing tools over the API or a `TasksClient` (duck-typed).
 
-Exposes only the agent operations. Approve, continue and stop are never registered here.
-Targets the `mcp` 2.x SDK (`MCPServer`, formerly `FastMCP`).
+Registers exactly the agent operations that name an MCP tool in `ops.py`. Approve, continue and
+stop are never registered here. Targets the `mcp` 2.x SDK (`MCPServer`, formerly `FastMCP`).
 """
 
 from __future__ import annotations
@@ -41,19 +41,21 @@ INPUTS_HELP = (
     "Task inputs, as listed by search_tasks. A structure input takes exactly one of: "
     '{"mp_id": "mp-13"} (Materials Project ID), {"cif": "<CIF text>"}, or {"uuid": "<existing '
     'StructureData node>"}. To use an output of an earlier step in this plan, pass '
-    '{"from_step": <0-based index of that step>, "output": "<output port name>"}, for example '
-    '{"from_step": 0, "output": "traj_output"}. Do not invent values the task does not list.'
+    '{"step": <0-based index of that step>, "output": "<output port name>"}, for example '
+    '{"step": 0, "output": "traj_output"}. Do not invent values the task does not list.'
 )
 
 
 class ProposeStep(StepSpec):
     task_id: str = Field(description="Task ID from search_tasks, e.g. 'md.mlip.v1'.")
-    version: int | None = Field(
-        default=None, description="Pinned task version. Omit to use the latest."
+    version: int = Field(
+        description="Task version from search_tasks. Required: a plan always names the exact "
+        "version, and approval refuses a step whose task has changed since the proposal."
     )
     inputs: dict[str, Any] = Field(default_factory=dict, description=INPUTS_HELP)
     target: str | None = Field(
-        default=None, description="Compute target allowed by policy. Omit for the default."
+        default=None,
+        description="Target name from search_tasks' targets. Omit for the task's default target.",
     )
 
 
@@ -62,7 +64,7 @@ class ProposePlan(PlanSpec):
         min_length=1,
         description=(
             "Ordered steps. Each step runs after the previous one finished and its flags "
-            "passed. A step may reference an earlier step's output with from_step."
+            "passed. A step may reference an earlier step's output with {step, output}."
         ),
     )
     correlation_id: str | None = Field(
@@ -92,29 +94,37 @@ class TasksBackend(Protocol):
 
     def get_result(self, uuid: str) -> Envelope | NodeDescriptor: ...
 
+    def get_view(
+        self, uuid: str, name: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]: ...
+
 
 SEARCH_DESCRIPTION = (
     "List the available computational tasks and their input schemas. Call this first, then "
-    "build a plan from the returned task IDs and versions. Optional query filters by text in "
-    "the task ID or description."
+    "build a plan from the returned task IDs and versions, and targets. Optional query filters "
+    "by text in the task ID or description. A task marked unavailable for a target cannot run "
+    "there yet."
 )
 
 PROPOSE_DESCRIPTION = (
     "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
-    "until a person approves it. The reply contains plan_id, a list of resolved steps with "
-    "predicted outputs and warnings, and approve_url. Show the approve_url to the user and "
-    "tell them a person must open it and approve the plan. Do not treat the plan as running. "
-    "If the reply is an error, its errors list says what to change in the inputs; fix them "
-    "and propose again. Inputs: see the plan schema for the structure forms ({mp_id}, {cif} "
-    'or {uuid}) and for chaining with {"from_step": i, "output": "port"}.'
+    "until a person approves it. Every step names its task_id and exact version. The reply "
+    "contains plan_id, a list of resolved steps with predicted outputs and warnings, and "
+    "approve_url. Show the approve_url to the user and tell them a person must open it and "
+    "approve the plan. Do not treat the plan as running. If the reply is an error, its errors "
+    "list says what to change in the inputs; fix them and propose again. Inputs: see the plan "
+    "schema for the structure forms ({mp_id}, {cif} or {uuid}) and for chaining with "
+    '{"step": i, "output": "port"}.'
 )
 
 CHECK_DESCRIPTION = (
     "Return the status of a plan: its state, each step's state, and the envelope of each "
     "finished step. A plan can pause on flags (state 'paused', with pause_reason). When that "
     "happens, explain the failed flags and the pause to the user and wait for them. Do not "
-    "carry on, retry, or change inputs on your own. Quote every value from an envelope with "
-    "its PK, using its cite string (for example 'md.mlip.v1 pk=1234')."
+    "carry on, retry, or change inputs on your own. A pause with pause_code "
+    "'fingerprint_changed' means the task changed after the plan was proposed: propose the run "
+    "again. Quote every value from an envelope with its PK, using its cite string (for example "
+    "'md.mlip.v1 pk=1234')."
 )
 
 LIST_CHAINS_DESCRIPTION = (
@@ -126,18 +136,26 @@ LIST_CHAINS_DESCRIPTION = (
 GET_RESULT_DESCRIPTION = (
     "Fetch one result by its AiiDA node or process UUID. A task process gives its envelope "
     "(headline values, flags, outputs, warnings: quote values with their PK and cite string). "
-    "Any other node gives a small descriptor (type, producer, array shapes); it never gives arrays."
+    "The envelope's views list the named views of the result; read one with get_view. Any other "
+    "node gives a small descriptor (type, producer, array shapes, views); it never gives arrays."
+)
+
+GET_VIEW_DESCRIPTION = (
+    "Read one view of a result: a read-only, plot-ready or tabular rendering. Name it as listed "
+    "in the result's views, and pass params as listed in that view's params_schema (scalar "
+    "values only). The view is data for you to report, not a plan or a submission."
 )
 
 
 def build_mcp(backend: TasksBackend) -> MCPServer:
-    """Build the MCP server with the five agent tools over `backend`."""
+    """Build the MCP server with the agent tools over `backend`."""
     server = MCPServer(
         name="aiida-tasks",
         instructions=(
             "Plan and run AiiDA computational chains. Workflow: search_tasks, then "
             "propose_run, then show the approve_url to the user. A person approves; you never "
-            "can. Use check to follow progress and quote results with their PK."
+            "can. Use check to follow progress, get_result and get_view to read results, and "
+            "quote results with their PK."
         ),
     )
 
@@ -187,6 +205,17 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
     ) -> dict[str, Any]:
         return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
+
+    @server.tool(name="get_view", description=GET_VIEW_DESCRIPTION)
+    def get_view(
+        uuid: Annotated[str, Field(description="AiiDA node or process UUID of the result.")],
+        name: Annotated[str, Field(description="View name, from the result's views list.")],
+        params: Annotated[
+            dict[str, Any] | None,
+            Field(description="View parameters, as listed in its params_schema."),
+        ] = None,
+    ) -> dict[str, Any]:
+        return _guard(lambda: backend.get_view(uuid, name, params))
 
     return server
 

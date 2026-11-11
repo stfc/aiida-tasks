@@ -1,28 +1,35 @@
-"""The `aiida-tasks` CLI: JSON output, token routing, bind rules, config and token files."""
+"""The `aiida-tasks` CLI: JSON output, token routing, bind rules, config, token files and doctor."""
 
 from __future__ import annotations
 
 import json
 import logging
 import stat
+from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
-from aiida_tasks.adapters import cli
-from aiida_tasks.adapters.cli import main
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import Issue, TaskError
+from aiida_tasks.ops import OPERATIONS
+from aiida_tasks.transports import cli
+from aiida_tasks.transports.cli import main
+
+PLAN_ID = "plan_0123456789ab"
+UUID = "11111111-2222-3333-4444-555555555555"
 
 
 class FakeClient:
+    """Answers every call with its method name and arguments, so tests can see what was sent."""
+
     def __init__(self, token: str, base_url: str) -> None:
         self.token = token
         self.base_url = base_url
 
     def __getattr__(self, name: str):
         def call(*args, **kwargs):
-            if name == "stop":
-                raise TaskError([Issue(code="forbidden", message="approver only")], status=403)
             return {"method": name, "args": list(args), "kwargs": kwargs}
 
         return call
@@ -49,56 +56,102 @@ def config(tmp_path):
     return base / "config.yaml", base
 
 
-EXPECTED_METHODS = {"search_tasks", "check", "list_chains", "get_result"}
-
-
 def _tokens(base):
     return (base / "agent.token").read_text().strip(), (base / "approver.token").read_text().strip()
 
 
+def _argv(tmp_path) -> dict[str, list[str]]:
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {}}]}))
+    return {
+        "search": ["search"],
+        "propose": ["propose", str(plan)],
+        "check": ["check", PLAN_ID],
+        "list": ["list", "--active"],
+        "result": ["result", UUID],
+        "view": ["view", UUID, "chi_k", "--param", "max_frames=4"],
+        "approve": ["approve", PLAN_ID],
+        "continue": ["continue", PLAN_ID],
+        "stop": ["stop", PLAN_ID],
+    }
+
+
+def test_every_operation_with_a_command_is_invoked_with_its_scope_and_method(
+    config, clients, tmp_path
+):
+    config_path, base = config
+    agent, approver = _tokens(base)
+    argv = _argv(tmp_path)
+    with_command = [op for op in OPERATIONS if op.cli_name is not None]
+    assert set(argv) == {op.cli_name for op in with_command}
+    for op in with_command:
+        result = CliRunner().invoke(main, ["--config", str(config_path), *argv[op.cli_name]])
+        assert result.exit_code == 0, (op.name, result.output)
+        expected_token = approver if op.scope == "approver" else agent
+        assert clients[-1].token == expected_token, op.name
+        assert json.loads(result.output)["method"] == op.name
+
+
 def test_approve_uses_approver_token(config, clients):
     config_path, base = config
-    agent, approver = _tokens(base)
-    result = CliRunner().invoke(
-        main, ["--config", str(config_path), "approve", "plan_0123456789ab"]
-    )
+    _, approver = _tokens(base)
+    result = CliRunner().invoke(main, ["--config", str(config_path), "approve", PLAN_ID])
     assert result.exit_code == 0, result.output
     assert clients[-1].token == approver
-    assert json.loads(result.output)["method"] == "approve"
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["search"],
-        ["check", "plan_0123456789ab"],
-        ["list", "--active"],
-        ["result", "11111111-2222-3333-4444-555555555555"],
-    ],
-)
-def test_agent_commands_use_agent_token(config, clients, args):
-    config_path, base = config
-    agent, approver = _tokens(base)
-    result = CliRunner().invoke(main, ["--config", str(config_path), *args])
-    assert result.exit_code == 0, result.output
-    assert clients[-1].token == agent
-    assert json.loads(result.output)["method"] in EXPECTED_METHODS
 
 
 def test_continue_passes_override_flags(config, clients):
     config_path, _ = config
     result = CliRunner().invoke(
         main,
-        ["--config", str(config_path), "continue", "plan_0123456789ab", "--override", "completed"],
+        ["--config", str(config_path), "continue", PLAN_ID, "--override", "completed"],
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["kwargs"] == {"override_flags": ["completed"]}
 
 
+def test_view_passes_name_and_typed_parameters(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main,
+        [
+            "--config",
+            str(config_path),
+            "view",
+            UUID,
+            "chi_r",
+            "--param",
+            "max_frames=4",
+            "--param",
+            "window=welch",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["method"] == "get_view"
+    assert payload["args"] == [UUID, "chi_r", {"max_frames": "4", "window": "welch"}]
+
+
+def test_view_without_parameters_sends_none(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(main, ["--config", str(config_path), "view", UUID, "chi_k"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["args"] == [UUID, "chi_k", None]
+
+
+def test_view_rejects_a_parameter_without_a_value(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main, ["--config", str(config_path), "view", UUID, "chi_k", "--param", "max_frames"]
+    )
+    assert result.exit_code == 2
+    assert clients == []
+
+
 def test_propose_reads_plan_file(config, clients, tmp_path):
     config_path, _ = config
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"steps": [{"task_id": "md.mlip.v1", "inputs": {}}]}))
+    plan.write_text(json.dumps({"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {}}]}))
     result = CliRunner().invoke(main, ["--config", str(config_path), "propose", str(plan)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -114,9 +167,15 @@ def test_propose_rejects_invalid_plan(config, clients, tmp_path):
     assert result.exit_code != 0
 
 
-def test_task_error_is_json_on_stderr_with_exit_1(config, clients):
+def test_task_error_is_json_on_stderr_with_exit_1(config, monkeypatch):
     config_path, _ = config
-    result = CliRunner().invoke(main, ["--config", str(config_path), "stop", "plan_0123456789ab"])
+
+    class RefusingClient(FakeClient):
+        def stop(self, plan_id):
+            raise TaskError([Issue(code="forbidden", message="approver only")], status=403)
+
+    monkeypatch.setattr(cli, "make_client", lambda settings, token: RefusingClient(token, ""))
+    result = CliRunner().invoke(main, ["--config", str(config_path), "stop", PLAN_ID])
     assert result.exit_code == 1
     assert "forbidden" in result.stderr
     assert result.stdout == ""
@@ -151,7 +210,7 @@ def test_serve_accepts_non_loopback_with_container_override(monkeypatch, caplog,
         raise RuntimeError("reached build_service")
 
     monkeypatch.setattr(service, "build_service", fake_build)
-    with caplog.at_level(logging.WARNING, logger="aiida_tasks.adapters.cli"):
+    with caplog.at_level(logging.WARNING, logger="aiida_tasks.transports.cli"):
         result = CliRunner().invoke(
             main, ["--config", str(config_path), "serve", "--host", "0.0.0.0"]
         )
@@ -235,3 +294,84 @@ def test_init_config_is_idempotent_and_never_rotates(tmp_path, monkeypatch):
     assert payload["written"] == []
     assert (base / "config.yaml").read_text() == text_before
     assert _tokens(base) == tokens_before
+
+
+@dataclass
+class FakeTask:
+    id: str
+    version: int
+    targets: tuple[str, ...]
+    code_roles: tuple[str, ...] = ()
+    optional_code_roles: tuple[str, ...] = ()
+    issues: list[Issue] = field(default_factory=list)
+
+    def preflight(self, target):
+        return self.issues
+
+
+def _settings_with(*targets: TargetConfig):
+    return SimpleNamespace(targets={target.name: target for target in targets})
+
+
+def _collect(task, settings):
+    checks: list[tuple[str, bool, str]] = []
+    registry = SimpleNamespace(list=lambda: [task])
+
+    def add(name: str, ok: bool, detail: str) -> None:
+        checks.append((name, ok, detail))
+
+    cli._target_checks(settings, registry, add)
+    return checks
+
+
+def test_doctor_reports_a_missing_role_code_by_target_and_role():
+    local = TargetConfig(name="local", computer="localhost", codes={})
+    task = FakeTask("md.mlip.v1", 1, ("local",), code_roles=("janus",))
+    [(name, ok, detail)] = _collect(task, _settings_with(local))
+    assert name == "task md.mlip.v1@1 on local"
+    assert ok is False
+    assert "'local'" in detail and "'janus'" in detail
+
+
+def test_doctor_reports_preflight_errors_and_passes_warnings():
+    local = TargetConfig(name="local", computer="localhost", codes={"janus": "janus@localhost"})
+    failing = FakeTask(
+        "md.mlip.v1", 1, ("local",), code_roles=("janus",), issues=[Issue(code="x", message="no")]
+    )
+    [(_, ok, detail)] = _collect(failing, _settings_with(local))
+    assert (ok, detail) == (False, "no")
+    warning = FakeTask(
+        "md.mlip.v1",
+        1,
+        ("local",),
+        code_roles=("janus",),
+        issues=[Issue(code="x", message="heads up", severity="warning")],
+    )
+    [(_, ok, detail)] = _collect(warning, _settings_with(local))
+    assert (ok, detail) == (True, "ready")
+
+
+def test_doctor_checks_only_the_targets_a_task_may_run_on():
+    local = TargetConfig(name="local", computer="localhost", codes={"feff": "feff@localhost"})
+    scarf = TargetConfig(name="scarf", computer="scarf", codes={})
+    task = FakeTask("exafs.ensemble.v1", 1, ("local",), code_roles=("feff",))
+    checks = _collect(task, _settings_with(local, scarf))
+    assert [name for name, _, _ in checks] == ["task exafs.ensemble.v1@1 on local"]
+
+
+def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
+    config_path, _ = config
+
+    class FakeRegistry:
+        delisted = {"broken.v1": "ImportError: boom"}
+
+        def list(self):
+            return []
+
+    monkeypatch.setattr(cli, "Registry", FakeRegistry)
+    result = CliRunner().invoke(main, ["--config", str(config_path), "doctor"])
+    assert result.exit_code == 1
+    checks = json.loads(result.output)
+    delisted = next(item for item in checks if item["check"] == "task broken.v1")
+    assert delisted["ok"] is False
+    assert "boom" in delisted["detail"]

@@ -1,0 +1,265 @@
+"""The `AiidaTasks` facade: the one API the transports call (handoff sections 4 and 13).
+
+Every public method runs on the AiiDA worker thread, so plan writes are serialised there. The
+run-time operations (submit, advance, stop, reconcile) belong to the injected `Execution`, and
+result reads to `Results`.
+"""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Protocol
+
+from aiida_tasks import lifecycle
+from aiida_tasks.config import Settings
+from aiida_tasks.models import (
+    ACTIVE_PLAN_STATES,
+    ChainSummary,
+    CheckResponse,
+    Envelope,
+    Issue,
+    NodeDescriptor,
+    PlanSpec,
+    ProposeResponse,
+    ResolvedStep,
+    TaskError,
+    TaskInfo,
+)
+from aiida_tasks.planning import Availability, Planner
+from aiida_tasks.plans import PlanRecord, PlanStore, new_plan_id
+from aiida_tasks.policy import Policy
+from aiida_tasks.registry import Registry
+from aiida_tasks.worker import AiiDAWorker
+
+if TYPE_CHECKING:
+    from aiida_tasks.results import Results
+
+
+class Execution(Protocol):
+    """Run-time operations, implemented by `execution.py`. Each is called on the worker thread.
+
+    `advance` submits what is due and returns nothing; `check` reports the plan. `is_live` says
+    whether any step process of the plan is still non-terminal.
+    """
+
+    def advance(self, plan_id: str) -> None: ...
+
+    def check(self, plan_id: str) -> CheckResponse: ...
+
+    def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse: ...
+
+    def stop(self, plan_id: str) -> CheckResponse: ...
+
+    def is_live(self, plan: PlanRecord) -> bool: ...
+
+    def reconcile(self) -> dict[str, Any]: ...
+
+
+class AiidaTasks:
+    """The facade. Construct once per service; every method is safe to call from any thread."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        registry: Registry,
+        policy: Policy,
+        plans: PlanStore,
+        worker: AiiDAWorker,
+        execution: Execution,
+        results: Results,
+        *,
+        availability: Availability | None = None,
+        mp_fetcher: Callable[[str], Any] | None = None,
+        uuid_loader: Callable[[str], Any] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry
+        self.policy = policy
+        self.plans = plans
+        self.worker = worker
+        self.execution = execution
+        self.results = results
+        self.planner = Planner(
+            settings,
+            registry,
+            policy,
+            availability or Availability(),
+            mp_fetcher=mp_fetcher,
+            uuid_loader=uuid_loader,
+        )
+
+    # ---- tasks and proposals ----------------------------------------------------------
+
+    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
+        return self.worker.run(self.planner.search, query)
+
+    def propose_run(self, plan: PlanSpec) -> ProposeResponse:
+        return self.worker.run(self._propose, plan)
+
+    def get_proposal(self, plan_id: str) -> ProposeResponse:
+        return self.worker.run(self._get_proposal, plan_id)
+
+    def approve(self, plan_id: str) -> CheckResponse:
+        return self.worker.run(self._approve, plan_id)
+
+    # ---- running plans ----------------------------------------------------------------
+
+    def check(self, plan_id: str) -> CheckResponse:
+        return self.worker.run(self.execution.check, plan_id)
+
+    def advance(self, plan_id: str) -> CheckResponse:
+        return self.worker.run(self._advance, plan_id)
+
+    def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
+        return self.worker.run(self.execution.continue_, plan_id, override_flags)
+
+    def stop(self, plan_id: str) -> CheckResponse:
+        return self.worker.run(self.execution.stop, plan_id)
+
+    def list_chains(
+        self,
+        states: list[str] | None = None,
+        task_id: str | None = None,
+        since: str | None = None,
+        active: bool = False,
+    ) -> list[ChainSummary]:
+        return self.worker.run(self._list_chains, states, task_id, since, active)
+
+    def reconcile(self) -> dict[str, Any]:
+        return self.worker.run(self.execution.reconcile)
+
+    # ---- results ----------------------------------------------------------------------
+
+    def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
+        return self.worker.run(self.results.get_result, uuid)
+
+    def get_view(
+        self, uuid: str, name: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self.worker.run(self.results.get_view, uuid, name, params)
+
+    # ---- implementation (worker thread only) ------------------------------------------
+
+    def _propose(self, spec: PlanSpec) -> ProposeResponse:
+        checked = self.planner.check(spec)
+        if spec.supersedes is not None and self.plans.get(spec.supersedes) is None:
+            checked.issues.append(
+                Issue(
+                    code="unknown_plan",
+                    message=f"no plan {spec.supersedes!r} to supersede",
+                    field="supersedes",
+                    hint="use the plan_id of an existing plan, or leave supersedes empty",
+                )
+            )
+        if checked.errors():
+            raise TaskError(checked.issues, status=422)
+
+        n = len(spec.steps)
+        plan_id = new_plan_id()
+        correlation_id = spec.correlation_id or f"corr_{secrets.token_hex(6)}"
+        pinned = PlanSpec(
+            steps=[checked.pinned[i] for i in range(n)],
+            correlation_id=correlation_id,
+            supersedes=spec.supersedes,
+        )
+        self.plans.create(
+            lifecycle.proposed(
+                plan_id,
+                correlation_id=correlation_id,
+                spec=pinned,
+                resolved=[checked.resolved[i] for i in range(n)],
+                structures=checked.structures,
+                taskset_hash=self.registry.taskset_hash,
+                supersedes=spec.supersedes,
+            )
+        )
+        self.plans.add_event(plan_id, "proposed", {"steps": n, "correlation_id": correlation_id})
+        return self._proposal_view(self._plan(plan_id))
+
+    def _get_proposal(self, plan_id: str) -> ProposeResponse:
+        return self._proposal_view(self._plan(plan_id))
+
+    def _proposal_view(self, plan: PlanRecord) -> ProposeResponse:
+        structure = None
+        for key, entry in plan.structures.items():
+            if entry["summary"] is not None:
+                structure = {"step": int(key), **entry["summary"]}
+                break
+        return ProposeResponse(
+            plan_id=plan.plan_id,
+            approve_url=f"{self.settings.base_url.rstrip('/')}/approve/{plan.plan_id}",
+            state=plan.state,
+            steps=[ResolvedStep.model_validate(r) for r in plan.resolved],
+            structure=structure,
+            policy=self.policy.describe(),
+            taskset_hash=plan.taskset_hash,
+            correlation_id=plan.correlation_id,
+        )
+
+    def _approve(self, plan_id: str) -> CheckResponse:
+        plan = self._plan(plan_id)
+        lifecycle.check_approvable(plan)
+        issues = self.planner.approval_issues(plan)
+        if issues:
+            raise TaskError(issues, status=409)
+        old = None
+        if plan.supersedes is not None:
+            old = self.plans.get(plan.supersedes)
+            live = old is not None and self.execution.is_live(old)
+            lifecycle.check_supersedable(plan.supersedes, old, live=live)
+
+        node_uuids = self.planner.materialise(plan)
+        self.plans.update(
+            plan_id,
+            **lifecycle.approved_updates(plan, at=lifecycle.now(), node_uuids=node_uuids),
+        )
+        self.plans.add_event(plan_id, "approved", {"structure_nodes": node_uuids})
+        if old is not None:
+            self.plans.update(old.plan_id, **lifecycle.superseded_updates(plan_id))
+            self.plans.add_event(old.plan_id, "superseded", {"by": plan_id})
+        self.execution.advance(plan_id)
+        return self.execution.check(plan_id)
+
+    def _advance(self, plan_id: str) -> CheckResponse:
+        self._plan(plan_id)
+        self.execution.advance(plan_id)
+        return self.execution.check(plan_id)
+
+    def _list_chains(
+        self,
+        states: list[str] | None,
+        task_id: str | None,
+        since: str | None,
+        active: bool,
+    ) -> list[ChainSummary]:
+        if active:
+            wanted = states if states is not None else list(ACTIVE_PLAN_STATES)
+            states = [s for s in wanted if s in ACTIVE_PLAN_STATES]
+        return [
+            ChainSummary(
+                plan_id=p.plan_id,
+                state=p.state,
+                created=p.created,
+                task_ids=[s["task_id"] for s in p.spec["steps"]],
+                correlation_id=p.correlation_id,
+                superseded_by=p.superseded_by,
+            )
+            for p in self.plans.list(states=states, task_id=task_id, since=since)
+        ]
+
+    def _plan(self, plan_id: str) -> PlanRecord:
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            raise TaskError(
+                [
+                    Issue(
+                        code="unknown_plan",
+                        message=f"no plan {plan_id!r}",
+                        field="plan_id",
+                        hint="call list_chains to find plan ids",
+                    )
+                ],
+                status=404,
+            )
+        return plan

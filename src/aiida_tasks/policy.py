@@ -1,7 +1,11 @@
-"""Policy YAML: per-task limits, targets and model licences (handoff section 8)."""
+"""Operator policy (handoff section 6.1): per `task_id@version` targets, limits and allowlists.
+
+Limits and allowlists are hard gates. Their values come only from this file, never from a task.
+"""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,44 +13,58 @@ import yaml
 from pydantic import field_validator, model_validator
 
 from aiida_tasks.models import Issue, Model, TaskError
-from aiida_tasks.tasks.base import Prediction
+from aiida_tasks.task import Prediction, Task
 
-DEFAULT_LOCAL_CONCURRENCY = 1
+_KEY = re.compile(r"^(?P<task_id>[^@\s]+)@(?P<version>\d+)$")
+
+
+def policy_key(task_id: str, version: int) -> str:
+    return f"{task_id}@{version}"
+
+
+def _not_in_policy(task_id: str, version: int) -> Issue:
+    key = policy_key(task_id, version)
+    return Issue(
+        code="task_not_in_policy",
+        message=f"the policy has no entry for {key!r}",
+        field="version",
+        hint=f"add a {key!r} entry under tasks: in the policy file, or propose a version "
+        "that has one",
+    )
 
 
 class TaskPolicy(Model):
     targets: list[str]
-    default: str
-    max_natoms: int | None = None
-    max_steps: int | None = None
-    max_feff_jobs: int | None = None
+    default_target: str
+    limits: dict[str, float] = {}
+    allow: dict[str, list[str]] = {}
+
+    @field_validator("limits")
+    @classmethod
+    def _limits_are_not_negative(cls, value: dict[str, float]) -> dict[str, float]:
+        for name, limit in value.items():
+            if limit < 0:
+                raise ValueError(f"limit {name!r} must not be negative")
+        return value
 
     @model_validator(mode="after")
     def _default_is_a_target(self) -> TaskPolicy:
-        if self.default not in self.targets:
-            raise ValueError(f"default target {self.default!r} is not in targets {self.targets}")
+        if self.default_target not in self.targets:
+            raise ValueError(
+                f"default target {self.default_target!r} is not in targets {self.targets}"
+            )
         return self
 
 
-class ModelPolicy(Model):
-    family: str
-    licence: str
-    hosted_use_allowed: bool
-
-
 class Policy(Model):
-    hosted: bool = True  # True: models with hosted_use_allowed false are blocked
     tasks: dict[str, TaskPolicy] = {}
-    models: dict[str, ModelPolicy] = {}
-    # Max concurrently active top-level steps per target across all plans; null is unlimited.
-    concurrency: dict[str, int | None] = {}
 
-    @field_validator("concurrency")
+    @field_validator("tasks")
     @classmethod
-    def _limits_are_positive(cls, value: dict[str, int | None]) -> dict[str, int | None]:
-        for target, limit in value.items():
-            if limit is not None and limit < 1:
-                raise ValueError(f"concurrency for {target!r} must be at least 1 or null")
+    def _keys_name_a_task_version(cls, value: dict[str, TaskPolicy]) -> dict[str, TaskPolicy]:
+        for key in value:
+            if not _KEY.match(key):
+                raise ValueError(f"policy key {key!r} must be <task_id>@<version>, e.g. x.v1@1")
         return value
 
     @classmethod
@@ -54,125 +72,122 @@ class Policy(Model):
         data = yaml.safe_load(Path(path).expanduser().read_text()) or {}
         return cls.model_validate(data)
 
-    def concurrency_limit(self, target: str) -> int | None:
-        """Max active steps on `target`, or None when unlimited. `local` defaults to 1."""
-        if target in self.concurrency:
-            return self.concurrency[target]
-        return DEFAULT_LOCAL_CONCURRENCY if target == "local" else None
+    def entry(self, task_id: str, version: int) -> TaskPolicy:
+        found = self.tasks.get(policy_key(task_id, version))
+        if found is None:
+            raise TaskError([_not_in_policy(task_id, version)])
+        return found
 
     def check_step(
         self,
-        task_id: str,
+        task: Task,
         target: str,
-        inputs_model: Any,
+        inputs: Any,
         prediction: Prediction | None,
     ) -> list[Issue]:
         """Hard gates for one step. Every returned issue is severity 'error'."""
-        policy = self.tasks.get(task_id)
-        if policy is None:
-            return [
-                Issue(
-                    code="task_not_in_policy",
-                    message=f"the policy has no entry for task {task_id!r}",
-                    field="task_id",
-                    hint="use a task listed under tasks: in the policy file",
-                )
-            ]
+        found = self.tasks.get(policy_key(task.id, task.version))
+        if found is None:
+            return [_not_in_policy(task.id, task.version)]
         issues: list[Issue] = []
-        if target not in policy.targets:
+        if target not in found.targets:
             issues.append(
                 Issue(
                     code="target_not_allowed",
-                    message=f"target {target!r} is not allowed for {task_id}",
+                    message=f"target {target!r} is not allowed for {task.id}@{task.version}",
                     field="target",
-                    hint=f"use one of the allowed targets: {policy.targets}",
+                    hint=f"use one of the allowed targets: {found.targets}",
                 )
             )
-        natoms = getattr(prediction, "natoms", None)
-        if policy.max_natoms is not None and natoms is not None and natoms > policy.max_natoms:
-            issues.append(
-                Issue(
-                    code="max_natoms_exceeded",
-                    message=f"{natoms} atoms exceeds the limit of {policy.max_natoms}",
-                    field="supercell",
-                    hint=f"reduce the supercell so the structure has at most "
-                    f"{policy.max_natoms} atoms",
-                )
-            )
-        steps = getattr(prediction, "steps", None)
-        if policy.max_steps is not None and steps is not None and steps > policy.max_steps:
-            issues.append(
-                Issue(
-                    code="max_steps_exceeded",
-                    message=f"{steps} steps exceeds the limit of {policy.max_steps}",
-                    field="steps",
-                    hint=f"set steps to at most {policy.max_steps}",
-                )
-            )
-        feff_jobs = getattr(prediction, "n_feff_jobs", None)
-        if (
-            policy.max_feff_jobs is not None
-            and feff_jobs is not None
-            and feff_jobs > policy.max_feff_jobs
-        ):
-            issues.append(
-                Issue(
-                    code="max_feff_jobs_exceeded",
-                    message=f"{feff_jobs} FEFF jobs exceeds the limit of {policy.max_feff_jobs}",
-                    field="step_ids",
-                    hint=f"select fewer frames (sample_interval, step_ids, skip_frames) or fewer "
-                    f"absorber sites, so the job count is at most {policy.max_feff_jobs}",
-                )
-            )
-        issues.extend(self._check_model(getattr(inputs_model, "model", None)))
+        if prediction is not None:
+            issues.extend(_limit_issues(found.limits, prediction))
+        issues.extend(_allowlist_issues(task, found, inputs))
         return issues
 
-    def default_target(self, task_id: str) -> str:
-        policy = self.tasks.get(task_id)
-        if policy is None:
-            raise TaskError(
-                [
-                    Issue(
-                        code="task_not_in_policy",
-                        message=f"the policy has no entry for task {task_id!r}",
-                        field="task_id",
-                        hint="use a task listed under tasks: in the policy file",
-                    )
-                ]
-            )
-        return policy.default
+    def default_target(self, task: Task) -> str:
+        return self.entry(task.id, task.version).default_target
 
     def describe(self) -> dict[str, Any]:
-        """The policy as JSON. `concurrency` lists the effective limit (null: unlimited) for
-        every target named in a task entry or in the concurrency section."""
-        described = self.model_dump(mode="json")
-        targets = {t for task in self.tasks.values() for t in task.targets} | set(self.concurrency)
-        described["concurrency"] = {t: self.concurrency_limit(t) for t in sorted(targets)}
-        return described
+        return self.model_dump(mode="json")
 
-    def _check_model(self, model: Any) -> list[Issue]:
-        if model is None:
-            return []
-        name = str(getattr(model, "value", model))
-        entry = self.models.get(name)
-        if entry is None:
-            return [
+    def problems(self, registry: Any) -> list[str]:
+        """Mismatches between this policy and the loaded tasks. Empty when consistent.
+
+        `registry` is any object with `list()` returning loaded tasks.
+        """
+        loaded = {(task.id, task.version): task for task in registry.list()}
+        found: list[str] = []
+        for key, entry in self.tasks.items():
+            task_id, version = key.rsplit("@", 1)
+            task = loaded.get((task_id, int(version)))
+            if task is None:
+                found.append(f"{key}: the policy names a task version that is not loaded")
+                continue
+            for name in entry.limits:
+                if name not in task.quantities:
+                    found.append(
+                        f"{key}: limit {name!r} is not a quantity the task reports "
+                        f"(quantities: {list(task.quantities)})"
+                    )
+            allowlists = set(task.allowlisted_fields.values())
+            for name in entry.allow:
+                if name not in allowlists:
+                    found.append(f"{key}: allowlist {name!r} is not used by any task field")
+            for name in sorted(allowlists - set(entry.allow)):
+                found.append(f"{key}: the task needs an allowlist {name!r}, which is missing")
+            for target in entry.targets:
+                if target not in task.targets:
+                    found.append(f"{key}: target {target!r} is not one the task may run on")
+        return found
+
+
+def _limit_issues(limits: dict[str, float], prediction: Prediction) -> list[Issue]:
+    issues: list[Issue] = []
+    for name, limit in limits.items():
+        value = prediction.quantities.get(name)
+        if value is None or value <= limit:
+            continue
+        issues.append(
+            Issue(
+                code="limit_exceeded",
+                message=f"{name} is {_number(value)}, above the operator limit of {_number(limit)}",
+                field=name,
+                hint=f"change the inputs so that {name} is at most {_number(limit)}",
+            )
+        )
+    return issues
+
+
+def _allowlist_issues(task: Task, entry: TaskPolicy, inputs: Any) -> list[Issue]:
+    issues: list[Issue] = []
+    for field_name, allowlist in task.allowlisted_fields.items():
+        if allowlist not in entry.allow:
+            issues.append(
                 Issue(
-                    code="model_not_in_policy",
-                    message=f"model {name!r} has no licence entry in the policy",
-                    field="model",
-                    hint="choose a model listed under models: in the policy file",
+                    code="allowlist_missing",
+                    message=f"the policy has no {allowlist!r} allowlist for field "
+                    f"{field_name!r} of {task.id}@{task.version}",
+                    field=field_name,
+                    hint=f"add allow: {{{allowlist}: [...]}} under this task's entry",
                 )
-            ]
-        if self.hosted and not entry.hosted_use_allowed:
-            return [
+            )
+            continue
+        value = getattr(inputs, field_name, None)
+        if value is None:
+            continue
+        value = str(getattr(value, "value", value))
+        if value not in entry.allow[allowlist]:
+            issues.append(
                 Issue(
-                    code="model_licence_blocked",
-                    message=f"model {name!r} ({entry.licence}) is not allowed for hosted use",
-                    field="model",
-                    hint="choose a model with hosted_use_allowed: true, such as "
-                    "mace-mp-0-medium, or set hosted: false if this deployment is licensed "
-                    "for that model",
+                    code="value_not_allowed",
+                    message=f"{field_name} {value!r} is not in the operator's {allowlist!r} "
+                    "allowlist",
+                    field=field_name,
+                    hint=f"use one of the allowed values: {entry.allow[allowlist]}",
                 )
-            ]
-        return []
+            )
+    return issues
+
+
+def _number(value: float) -> int | float:
+    return int(value) if float(value).is_integer() else value

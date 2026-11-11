@@ -1,21 +1,34 @@
-"""Structure sources (mp_id | cif | uuid) resolved to a supercelled ase.Atoms. No nodes stored."""
+"""Structure sources (mp_id | cif | uuid) resolved to ase.Atoms, and the kernel's supercells.
+
+Resolution stores nothing. `materialise_structure` is the only path that stores a structure for
+a step. A supercell is recorded as a finished calcfunction node built by hand, because AiiDA's
+own calcfunction runner needs the main thread and the service runs on a worker thread (handoff D1).
+"""
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
+from aiida import orm
+from aiida.common.links import LinkType
 from ase import Atoms
+from pydantic import BaseModel
 
-from aiida_tasks.models import Issue, TaskError
+from aiida_tasks.models import Issue, StepRef, StructureInput, TaskError
+
+if TYPE_CHECKING:
+    from aiida_tasks.task import PredictedStructure
 
 MP_SUMMARY_URL = "https://api.materialsproject.org/materials/summary/"
 MP_API_KEY_ENV = "MP_API_KEY"
 MP_ID_PATTERN = re.compile(r"^[A-Za-z]+-\d+$")
 DISORDER_TAGS = ("_atom_site_disorder_group", "_atom_site_disorder_assembly")
+SUPERCELL_FUNCTION = "supercell"
 
 
 @dataclass
@@ -23,22 +36,26 @@ class ResolvedStructure:
     atoms: Atoms  # after the supercell, atom order preserved
     source: dict[str, Any]  # the original tagged-union source, kept for reproducibility
     summary: dict[str, Any] = field(default_factory=dict)  # formula, natoms, cell, pbc, supercell
+    base_atoms: Atoms | None = None  # before the supercell; None means `atoms` is the base
+    supercell: tuple[int, int, int] = (1, 1, 1)
 
 
 def resolve_structure(
-    source: dict[str, Any],
+    source: StructureInput | dict[str, Any],
     supercell: Sequence[int] = (1, 1, 1),
     *,
     mp_fetcher: Callable[[str], Any] | None = None,
     uuid_loader: Callable[[str], Any] | None = None,
 ) -> ResolvedStructure:
-    """Resolve one tagged-union source into a supercelled structure.
+    """Resolve one structure source into a supercelled structure.
 
     `mp_fetcher(mp_id)` and `uuid_loader(uuid)` return ase.Atoms or pymatgen Structure
     (MP only). Defaults: httpx against the MP API (key from `MP_API_KEY`) and the
     stored StructureData. Raises TaskError for invalid sources, partial occupancy or
-    disorder, empty or non-3D structures, and invalid supercells.
+    disorder, empty or non-3D structures, and invalid supercells. A StepRef is rejected:
+    the kernel resolves it at advance time with `resolve_node_structure`.
     """
+    source = _source_dict(source)
     kind = _source_kind(source)
     repeats = _validate_supercell(supercell)
     if kind == "mp_id":
@@ -47,10 +64,10 @@ def resolve_structure(
         raw = parse_cif(source["cif"])
     else:
         raw = (uuid_loader or load_structure_node)(source["uuid"])
-    atoms = _as_atoms(raw)
-    if len(atoms) == 0:
+    base = _as_atoms(raw)
+    if len(base) == 0:
         raise TaskError([Issue(code="empty_structure", message="The structure has no atoms.")])
-    if atoms.cell.rank != 3:
+    if base.cell.rank != 3:
         raise TaskError(
             [
                 Issue(
@@ -62,7 +79,7 @@ def resolve_structure(
                 )
             ]
         )
-    atoms = atoms.repeat(repeats)
+    atoms = base.repeat(repeats)
     summary = {
         "formula": atoms.get_chemical_formula(),
         "natoms": len(atoms),
@@ -70,13 +87,121 @@ def resolve_structure(
         "pbc": [bool(p) for p in atoms.pbc],
         "supercell": list(repeats),
     }
-    return ResolvedStructure(atoms=atoms, source=dict(source), summary=summary)
+    return ResolvedStructure(
+        atoms=atoms,
+        source=dict(source),
+        summary=summary,
+        base_atoms=base,
+        supercell=repeats,
+    )
+
+
+def resolve_node_structure(node: Any, supercell: Sequence[int] = (1, 1, 1)) -> ResolvedStructure:
+    """Resolve a stored StructureData (a step output or a uuid) with a supercell.
+
+    Used at advance time to re-check the limits against the real structure.
+    """
+    structure = structure_from_node(node)
+    return resolve_structure(
+        {"uuid": structure.uuid},
+        supercell,
+        uuid_loader=lambda _: _stored_atoms(structure),
+    )
+
+
+def structure_from_node(node: Any) -> orm.StructureData:
+    """Return `node` if it is a StructureData; otherwise TaskError `output_not_structure`."""
+    if not isinstance(node, orm.StructureData):
+        raise TaskError(
+            [
+                Issue(
+                    code="output_not_structure",
+                    message=f"The output is a {type(node).__name__}, not a StructureData.",
+                    field="structure",
+                    hint="Chain only outputs of type StructureData.",
+                )
+            ]
+        )
+    return node
+
+
+def supercell_node(parent: Any, supercell: Sequence[int]) -> orm.StructureData:
+    """The supercell of a stored structure, as a node linked to `parent` by provenance.
+
+    The derived node is created by a `supercell` calcfunction node whose input is `parent`. A
+    (1, 1, 1) supercell returns `parent` itself. The atom order matches `resolve_structure`.
+    """
+    repeats = _validate_supercell(supercell)
+    structure = structure_from_node(parent)
+    if repeats == (1, 1, 1):
+        return structure
+    return _record_supercell(structure, repeats)
+
+
+def materialise_structure(
+    resolved: ResolvedStructure, *, extras: dict[str, Any] | None = None
+) -> orm.StructureData:
+    """Store what a step needs and return its (supercelled) StructureData.
+
+    A uuid source reuses the stored node as the base. Other sources store their unsupercelled
+    atoms, with `extras` set on that base. The supercell is then derived with `supercell_node`.
+    """
+    if "uuid" in resolved.source:
+        base = _load_structure(resolved.source["uuid"])
+    else:
+        base_atoms = resolved.base_atoms if resolved.base_atoms is not None else resolved.atoms
+        base = orm.StructureData(ase=base_atoms)
+        for key, value in (extras or {}).items():
+            base.base.extras.set(key, value)
+        base.store()
+    return supercell_node(base, resolved.supercell)
+
+
+def scaled_prediction(
+    predicted: PredictedStructure, supercell: Sequence[int]
+) -> PredictedStructure:
+    """The natoms and cell a predicted structure has after `supercell`, before it exists."""
+    repeats = _validate_supercell(supercell)
+    images = math.prod(repeats)
+    cell = (
+        None
+        if predicted.cell is None
+        else [[float(x) * n for x in row] for row, n in zip(predicted.cell, repeats)]
+    )
+    symbols = None if predicted.symbols is None else list(predicted.symbols) * images
+    return replace(predicted, natoms=predicted.natoms * images, cell=cell, symbols=symbols)
+
+
+def _record_supercell(
+    parent: orm.StructureData, repeats: tuple[int, int, int]
+) -> orm.StructureData:
+    """Store the supercell and a finished calcfunction node that produced it.
+
+    Same graph as an AiiDA calcfunction run: INPUT_CALC links labelled by argument, a CREATE
+    link labelled `result`, and a sealed node. Order matters: the calc must be stored before
+    its CREATE link is added, and sealed last, because a sealed node takes no outgoing links.
+    """
+    repeats_node = orm.List(list=list(repeats)).store()
+    calc = orm.CalcFunctionNode()
+    calc.set_process_type(f"{__name__}.{SUPERCELL_FUNCTION}")
+    calc.set_process_label(SUPERCELL_FUNCTION)
+    calc.set_process_state("finished")
+    calc.set_exit_status(0)
+    calc.base.attributes.set_many(
+        {"function_name": SUPERCELL_FUNCTION, "function_namespace": __name__}
+    )
+    calc.base.links.add_incoming(parent, link_type=LinkType.INPUT_CALC, link_label="structure")
+    calc.base.links.add_incoming(repeats_node, link_type=LinkType.INPUT_CALC, link_label="repeats")
+    calc.store()
+    derived = orm.StructureData(ase=parent.get_ase().repeat(list(repeats)))
+    derived.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
+    derived.store()
+    calc.seal()
+    return derived
 
 
 def to_structure_data(resolved: ResolvedStructure) -> Any:
     """Build an unstored aiida StructureData with the same symbols, order, cell and pbc."""
-    from aiida import orm
-
     return orm.StructureData(ase=resolved.atoms)
 
 
@@ -132,26 +257,7 @@ def fetch_mp_structure(mp_id: str) -> Any:
 
 def load_structure_node(uuid: str) -> Atoms:
     """Load a stored StructureData by UUID on the calling thread and return its ase.Atoms."""
-    from aiida import orm
-    from aiida.common import exceptions
-
-    try:
-        node = orm.load_node(uuid=uuid)
-    except (exceptions.NotExistent, exceptions.MultipleObjectsError, ValueError) as exc:
-        raise TaskError(
-            [Issue(code="uuid_not_found", message=f"No node with UUID {uuid}.", field="uuid")]
-        ) from exc
-    if not isinstance(node, orm.StructureData):
-        raise TaskError(
-            [
-                Issue(
-                    code="uuid_not_structure",
-                    message=f"Node {uuid} is not a StructureData.",
-                    field="uuid",
-                )
-            ]
-        )
-    return node.get_ase()
+    return _stored_atoms(_load_structure(uuid))
 
 
 def parse_cif(text: str) -> Any:
@@ -180,6 +286,53 @@ def parse_cif(text: str) -> Any:
             ]
         )
     return structures[0]
+
+
+def _load_structure(uuid: str) -> orm.StructureData:
+    from aiida.common import exceptions
+
+    try:
+        node = orm.load_node(uuid=uuid)
+    except (exceptions.NotExistent, exceptions.MultipleObjectsError, ValueError) as exc:
+        raise TaskError(
+            [Issue(code="uuid_not_found", message=f"No node with UUID {uuid}.", field="uuid")]
+        ) from exc
+    if not isinstance(node, orm.StructureData):
+        raise TaskError(
+            [
+                Issue(
+                    code="uuid_not_structure",
+                    message=f"Node {uuid} is not a StructureData.",
+                    field="uuid",
+                )
+            ]
+        )
+    return node
+
+
+def _stored_atoms(node: orm.StructureData) -> Atoms:
+    if any(kind.is_alloy or kind.has_vacancies for kind in node.kinds):
+        raise _partial_occupancy_error()
+    return node.get_ase()
+
+
+def _source_dict(source: Any) -> dict[str, Any]:
+    if isinstance(source, StepRef) or (
+        isinstance(source, dict) and set(source) == {"step", "output"}
+    ):
+        raise TaskError(
+            [
+                Issue(
+                    code="step_ref_unresolved",
+                    message="A structure from an earlier step is resolved when the plan advances.",
+                    field="structure",
+                    hint="Give mp_id, cif or uuid here; chained structures resolve at advance.",
+                )
+            ]
+        )
+    if isinstance(source, BaseModel):
+        return source.model_dump(mode="json")
+    return source
 
 
 def _source_kind(source: Any) -> str:

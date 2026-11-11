@@ -2,37 +2,43 @@ import inspect
 import logging
 
 import pytest
-from fakes import DONE_PLAN_ID, PLAN_ID, RESULT_UUID, FakeCore, make_tokens
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from transport_fakes import (
+    DONE_PLAN_ID,
+    PLAN_ID,
+    RESULT_UUID,
+    VIEW_NAME,
+    FakeApi,
+    make_tokens,
+)
 
-from aiida_tasks.adapters.http import create_app
 from aiida_tasks.models import ErrorResponse
+from aiida_tasks.ops import OPERATIONS, PAGE_ROUTES, agent_ops, approver_ops, by_name
+from aiida_tasks.transports.http import create_app
 
 AGENT = {"Authorization": "Bearer agent-secret"}
 APPROVER = {"Authorization": "Bearer approver-secret"}
 BAD = {"Authorization": "Bearer nope"}
-PLAN_BODY = {"steps": [{"task_id": "md.mlip.v1", "inputs": {"steps": 100}}]}
+PLAN_BODY = {"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {"steps": 100}}]}
+DOCS_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
+BODIES = {
+    "search_tasks": {"query": "md"},
+    "propose_run": PLAN_BODY,
+    "continue_": {"override_flags": ["converged"]},
+}
+STATES = {"continue_": "paused"}
 
-AGENT_ROUTES = [
-    ("POST", "/search_tasks", {"query": "md"}),
-    ("POST", "/propose_run", PLAN_BODY),
-    ("GET", "/plans?states=running&active=true", None),
-    ("GET", f"/plans/{PLAN_ID}", None),
-    ("GET", f"/plans/{PLAN_ID}/proposal", None),
-    ("GET", f"/results/{RESULT_UUID}", None),
-    ("GET", f"/results/{RESULT_UUID}/series", None),
-]
-APPROVER_ROUTES = [
-    ("POST", f"/plans/{PLAN_ID}/approve", None, "awaiting_approval"),
-    ("POST", f"/plans/{PLAN_ID}/continue", {"override_flags": ["converged"]}, "paused"),
-    ("POST", f"/plans/{PLAN_ID}/stop", None, "running"),
-]
+
+def concrete(name: str) -> tuple[str, str]:
+    op = by_name(name)
+    return op.method, op.path.format(**PATH_VALUES)
 
 
 @pytest.fixture
 def core():
-    return FakeCore()
+    return FakeApi()
 
 
 @pytest.fixture
@@ -40,17 +46,21 @@ def client(core, tmp_path):
     return TestClient(create_app(core, make_tokens(tmp_path)))
 
 
-@pytest.mark.parametrize("method,path,body", AGENT_ROUTES)
-def test_agent_routes_need_agent_or_approver(client, method, path, body):
+@pytest.mark.parametrize("op", agent_ops(), ids=lambda op: op.name)
+def test_agent_operations_need_agent_or_approver(client, op):
+    method, path = concrete(op.name)
+    body = BODIES.get(op.name)
     assert client.request(method, path, json=body).status_code == 401
     assert client.request(method, path, json=body, headers=BAD).status_code == 401
     assert client.request(method, path, json=body, headers=AGENT).status_code == 200
     assert client.request(method, path, json=body, headers=APPROVER).status_code == 200
 
 
-@pytest.mark.parametrize("method,path,body,state", APPROVER_ROUTES)
-def test_approver_routes_need_the_approver_token(client, core, method, path, body, state):
-    core.states[PLAN_ID] = state
+@pytest.mark.parametrize("op", approver_ops(), ids=lambda op: op.name)
+def test_approver_operations_need_the_approver_token(client, core, op):
+    method, path = concrete(op.name)
+    core.states[PLAN_ID] = STATES.get(op.name, "awaiting_approval")
+    body = BODIES.get(op.name)
     response = client.request(method, path, json=body)
     assert response.status_code == 401
     assert response.json()["errors"][0]["code"] == "unauthenticated"
@@ -69,7 +79,18 @@ def test_agent_token_cannot_approve(client, core):
     assert core.states[PLAN_ID] == "awaiting_approval"
 
 
-def test_health_and_approval_page_need_no_token(client):
+def test_routes_are_exactly_the_operations_and_the_page_routes(client):
+    listed = {
+        (method, route.path)
+        for route in client.app.routes
+        for method in getattr(route, "methods", ())
+        if route.path not in DOCS_PATHS
+    }
+    expected = {(op.method, op.path) for op in OPERATIONS} | set(PAGE_ROUTES)
+    assert listed == expected
+
+
+def test_page_routes_need_no_token(client):
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get(f"/approve/{PLAN_ID}").status_code == 200
 
@@ -84,23 +105,10 @@ def test_approval_page_is_self_contained_and_not_framable(client):
     assert "localStorage" not in response.text
 
 
-def test_openapi_lists_every_route(client):
+def test_openapi_lists_every_operation(client):
     spec = client.get("/openapi.json").json()
-    expected = {
-        ("/search_tasks", "post"),
-        ("/propose_run", "post"),
-        ("/plans", "get"),
-        ("/plans/{plan_id}", "get"),
-        ("/plans/{plan_id}/proposal", "get"),
-        ("/results/{uuid}", "get"),
-        ("/plans/{plan_id}/approve", "post"),
-        ("/plans/{plan_id}/continue", "post"),
-        ("/plans/{plan_id}/stop", "post"),
-        ("/health", "get"),
-        ("/approve/{plan_id}", "get"),
-    }
-    listed = {(path, method) for path, ops in spec["paths"].items() for method in ops}
-    assert expected <= listed
+    listed = {(method, path) for path, ops in spec["paths"].items() for method in ops}
+    assert {(op.method.lower(), op.path) for op in OPERATIONS} <= listed
 
 
 def test_api_endpoints_are_sync(client, core, tmp_path):
@@ -123,7 +131,7 @@ def test_unknown_plan_is_404_with_error_body(client):
     assert response.json()["errors"][0]["code"] == "unknown_plan"
 
 
-def test_core_validation_error_is_422(client):
+def test_api_validation_error_is_422(client):
     response = client.post("/propose_run", headers=AGENT, json={"steps": []})
     assert response.status_code == 422
     assert response.json()["errors"][0]["code"] == "no_steps"
@@ -137,9 +145,21 @@ def test_malformed_request_is_422_error_response(client):
     assert issue["field"] == "steps"
 
 
-def test_happy_path_passes_arguments_to_core(client, core):
+def test_step_missing_its_version_is_rejected(client, core):
+    response = client.post(
+        "/propose_run",
+        headers=AGENT,
+        json={"steps": [{"task_id": "md.mlip.v1", "inputs": {}}]},
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["field"] == "steps.0.version"
+    assert core.calls == []
+
+
+def test_happy_path_passes_arguments_to_the_api(client, core):
     response = client.post("/search_tasks", headers=AGENT, json={"query": "md"})
     assert response.json()[0]["id"] == "md.mlip.v1"
+    assert core.calls[-1] == ("search_tasks", ("md",), {})
 
     response = client.get(
         "/plans",
@@ -164,7 +184,7 @@ def test_happy_path_passes_arguments_to_core(client, core):
 
 
 def test_requests_are_logged_with_principal_and_correlation_id(client, caplog):
-    caplog.set_level(logging.INFO, logger="aiida_tasks.adapters.http")
+    caplog.set_level(logging.INFO, logger="aiida_tasks.transports.http")
     client.get(f"/plans/{PLAN_ID}", headers={**AGENT, "X-Correlation-ID": "corr-42"})
     message = caplog.records[-1].getMessage()
     assert "GET" in message
@@ -174,76 +194,42 @@ def test_requests_are_logged_with_principal_and_correlation_id(client, caplog):
 
 
 def test_anonymous_requests_are_logged_as_none(client, caplog):
-    caplog.set_level(logging.INFO, logger="aiida_tasks.adapters.http")
+    caplog.set_level(logging.INFO, logger="aiida_tasks.transports.http")
     client.get(f"/plans/{PLAN_ID}")
     message = caplog.records[-1].getMessage()
     assert "status=401" in message
     assert "principal=none" in message
 
 
-def test_series_route_passes_query_to_core(client, core):
+def test_view_route_passes_name_and_query_parameters_to_the_api(client, core):
     response = client.get(
-        f"/results/{RESULT_UUID}/series?format=vega-lite&max_frames=4&max_sites=9&view=chi_r",
+        f"/results/{RESULT_UUID}/views/{VIEW_NAME}?max_frames=4&format=vega-lite",
         headers=AGENT,
     )
     assert response.status_code == 200
+    assert response.json()["view"] == VIEW_NAME
     assert core.calls[-1] == (
-        "get_series",
-        (RESULT_UUID,),
-        {
-            "fmt": "vega-lite",
-            "view": "chi_r",
-            "ft_params": None,
-            "max_frames": 4,
-            "max_sites": 9,
-        },
+        "get_view",
+        (RESULT_UUID, VIEW_NAME, {"max_frames": "4", "format": "vega-lite"}),
+        {},
     )
 
 
-def test_series_route_defaults(client, core):
-    client.get(f"/results/{RESULT_UUID}/series", headers=AGENT)
-    assert core.calls[-1][2] == {
-        "fmt": "series",
-        "view": None,
-        "ft_params": None,
-        "max_frames": None,
-        "max_sites": None,
-    }
+def test_view_route_without_parameters_passes_none(client, core):
+    client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}", headers=AGENT)
+    assert core.calls[-1] == ("get_view", (RESULT_UUID, VIEW_NAME, None), {})
 
 
-def test_series_route_passes_only_the_supplied_ft_params(client, core):
-    client.get(
-        f"/results/{RESULT_UUID}/series?kmin=2.5&window=welch&kweight=1&rmax=8", headers=AGENT
-    )
-    assert core.calls[-1][2]["ft_params"] == {
-        "kmin": 2.5,
-        "window": "welch",
-        "kweight": 1,
-        "rmax": 8.0,
-    }
+def test_view_route_errors_are_structured(client):
+    unknown_node = client.get(f"/results/{PLAN_ID}/views/{VIEW_NAME}", headers=AGENT)
+    assert unknown_node.status_code == 404
+    assert unknown_node.json()["errors"][0]["code"] == "unknown_node"
+    unknown_view = client.get(f"/results/{RESULT_UUID}/views/nope", headers=AGENT)
+    assert unknown_view.status_code == 404
+    assert unknown_view.json()["errors"][0]["code"] == "unknown_view"
 
 
-@pytest.mark.parametrize(
-    "query,field",
-    [("kmin=abc", "kmin"), ("kweight=2.5", "kweight"), ("dk=fast", "dk"), ("rmax=far", "rmax")],
-)
-def test_series_route_non_numeric_ft_params_are_422(client, core, query, field):
-    response = client.get(f"/results/{RESULT_UUID}/series?{query}", headers=AGENT)
-    assert response.status_code == 422
-    assert response.json()["errors"][0]["field"] == field
-    assert core.calls == []
-
-
-def test_series_route_errors_are_structured(client):
-    unknown = client.get("/results/00000000-0000-0000-0000-000000000000/series", headers=AGENT)
-    assert unknown.status_code == 404
-    assert unknown.json()["errors"][0]["code"] == "unknown_node"
-    bad = client.get(f"/results/{RESULT_UUID}/series?max_frames=many", headers=AGENT)
-    assert bad.status_code == 422
-    assert bad.json()["errors"][0]["field"] == "max_frames"
-
-
-def test_series_route_does_not_run_without_a_valid_token(client, core):
-    client.get(f"/results/{RESULT_UUID}/series")
-    client.get(f"/results/{RESULT_UUID}/series", headers=BAD)
+def test_view_route_does_not_run_without_a_valid_token(client, core):
+    client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}")
+    client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}", headers=BAD)
     assert core.calls == []

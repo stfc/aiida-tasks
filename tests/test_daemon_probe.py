@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import time
 
-from aiida_tasks import core
+from aiida_tasks import execution
 from aiida_tasks.config import DAEMON_HEARTBEAT_ENV, Settings, load_settings
-from aiida_tasks.core import DAEMON_HEARTBEAT_MAX_AGE_S, daemon_probe_for, heartbeat_fresh
+from aiida_tasks.execution import DAEMON_HEARTBEAT_MAX_AGE_S, daemon_probe_for, heartbeat_fresh
 
 
 def _settings(tmp_path, heartbeat=None) -> Settings:
@@ -54,7 +54,7 @@ def test_probe_follows_the_heartbeat_file(tmp_path):
 
 
 def test_probe_without_heartbeat_asks_the_local_daemon_client(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "_local_daemon_probe", lambda: True)
+    monkeypatch.setattr(execution, "_local_daemon_probe", lambda: True)
     assert daemon_probe_for(_settings(tmp_path))() is True
 
 

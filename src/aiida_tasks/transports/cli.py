@@ -20,7 +20,10 @@ from pydantic import BaseModel, ValidationError
 
 from aiida_tasks.auth import Tokens, generate_token, load_tokens
 from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
-from aiida_tasks.models import PlanSpec, TaskError
+from aiida_tasks.models import Issue, PlanSpec, TaskError
+from aiida_tasks.policy import Policy
+from aiida_tasks.registry import Registry
+from aiida_tasks.targets import role_issues
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 CONTAINER_BIND_ENV = "AIIDA_TASKS_ALLOW_CONTAINER_BIND"
@@ -60,7 +63,6 @@ def main(ctx: click.Context, config_path: str | None, pretty: bool) -> None:
 @click.option("--port", default=8765, type=click.IntRange(1, 65535), show_default=True)
 @click.option("--tls-certfile", type=click.Path(exists=True, dir_okay=False), default=None)
 @click.option("--tls-keyfile", type=click.Path(exists=True, dir_okay=False), default=None)
-@click.option("--skip-janus-check", is_flag=True, help="Do not run janus --version in the image.")
 @click.pass_context
 def serve(
     ctx: click.Context,
@@ -68,7 +70,6 @@ def serve(
     port: int,
     tls_certfile: str | None,
     tls_keyfile: str | None,
-    skip_janus_check: bool,
 ) -> None:
     """Run the HTTP API, the approval page, /mcp and the reconciler."""
     if bool(tls_certfile) != bool(tls_keyfile):
@@ -91,7 +92,7 @@ def serve(
 
     from aiida_tasks.service import build_service
 
-    _core, app, reconciler = build_service(settings, skip_janus_check=skip_janus_check)
+    _api, app, reconciler = build_service(settings)
     reconciler.start()
     try:
         uvicorn.run(app, host=host, port=port, ssl_certfile=tls_certfile, ssl_keyfile=tls_keyfile)
@@ -144,6 +145,19 @@ def result(ctx: click.Context, uuid: str) -> None:
 
 
 @main.command()
+@click.argument("uuid")
+@click.argument("name")
+@click.option(
+    "--param", "params", multiple=True, metavar="KEY=VALUE", help="View parameter (repeatable)."
+)
+@click.pass_context
+def view(ctx: click.Context, uuid: str, name: str, params: tuple[str, ...]) -> None:
+    """Render one view of a result, named as listed in its views."""
+    values = dict(_parse_param(item) for item in params) or None
+    _run(ctx, "agent", lambda client: client.get_view(uuid, name, values))
+
+
+@main.command()
 @click.argument("plan_id")
 @click.pass_context
 def approve(ctx: click.Context, plan_id: str) -> None:
@@ -173,7 +187,7 @@ def stop(ctx: click.Context, plan_id: str) -> None:
 @click.pass_context
 def mcp(ctx: click.Context) -> None:
     """Serve the agent tools over stdio, proxying to the HTTP API with the agent token."""
-    from aiida_tasks.adapters.mcp import mcp_stdio_main
+    from aiida_tasks.transports.mcp import mcp_stdio_main
 
     settings = _settings(ctx)
     client = make_client(settings, _tokens(settings).agent)
@@ -300,7 +314,7 @@ def configure_scarf(ctx: click.Context, username: str, ssh_alias: str) -> None:
 @main.command()
 @click.pass_context
 def doctor(ctx: click.Context) -> None:
-    """Check the config, profile, daemon, broker, codes, janus version and policy."""
+    """Check the config, tokens, tasks, policy, profile, daemon, broker, target codes and tasks."""
     checks = _doctor_checks(ctx.obj["config"])
     if ctx.obj["pretty"]:
         click.echo(_table(checks))
@@ -338,6 +352,13 @@ def _run(ctx: click.Context, principal: str, call: Callable[[Any], Any]) -> None
     except httpx.HTTPError as exc:
         raise click.ClickException(f"cannot reach {settings.base_url}: {exc}") from exc
     _emit(ctx, result_value)
+
+
+def _parse_param(item: str) -> tuple[str, str]:
+    key, sep, value = item.partition("=")
+    if not sep or not key:
+        raise click.BadParameter(f"expected KEY=VALUE, got {item!r}", param_hint="--param")
+    return key, value
 
 
 def _emit(ctx: click.Context, payload: Any) -> None:
@@ -414,13 +435,11 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
         add("tokens", True, "agent and approver token files are 0600 and non-empty")
     except (OSError, ValueError) as exc:
         add("tokens", False, str(exc))
-    try:
-        from aiida_tasks.policy import Policy
-
-        policy = Policy.load(settings.policy_path)
-        add("policy", True, f"{len(policy.tasks)} task(s), {len(policy.models)} model(s)")
-    except Exception as exc:
-        add("policy", False, f"{type(exc).__name__}: {exc}")
+    registry = Registry()
+    for key, reason in sorted(registry.delisted.items()):
+        add(f"task {key}", False, f"delisted: {reason}")
+    add("tasks", True, f"{len(registry.list())} loaded")
+    policy = _doctor_policy(settings, registry, add)
     try:
         from aiida import load_profile
 
@@ -429,15 +448,33 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
     except Exception as exc:
         add("profile", False, f"{type(exc).__name__}: {exc}")
         return checks
-    _aiida_checks(settings, add)
+    _aiida_checks(settings, registry, policy, add)
     return checks
 
 
-def _aiida_checks(settings: Settings, add: Callable[[str, bool, str], None]) -> None:
-    from aiida import orm
+def _doctor_policy(
+    settings: Settings, registry: Registry, add: Callable[[str, bool, str], None]
+) -> Policy | None:
+    try:
+        policy = Policy.load(settings.policy_path)
+    except Exception as exc:
+        add("policy", False, f"{type(exc).__name__}: {exc}")
+        return None
+    add("policy", True, f"{len(policy.tasks)} task version(s)")
+    problems = policy.problems(registry)
+    add("policy consistency", not problems, "; ".join(problems) or "matches the loaded tasks")
+    return policy
+
+
+def _aiida_checks(
+    settings: Settings,
+    registry: Registry,
+    policy: Policy | None,
+    add: Callable[[str, bool, str], None],
+) -> None:
     from aiida.manage import get_manager
 
-    from aiida_tasks.core import daemon_probe_for
+    from aiida_tasks.execution import daemon_probe_for
 
     if settings.daemon_check:
         try:
@@ -456,28 +493,60 @@ def _aiida_checks(settings: Settings, add: Callable[[str, bool, str], None]) -> 
         add("broker", True, "communicator available")
     except Exception as exc:
         add("broker", False, f"{type(exc).__name__}: {exc}")
-    for role, label in sorted(settings.codes.items()):
-        try:
-            code = orm.load_code(label)
-        except Exception as exc:
-            add(f"code {role}", False, f"{label}: {type(exc).__name__}: {exc}")
-            continue
-        computer = code.computer
-        if not computer.is_configured:
-            add(f"code {role}", False, f"{label}: computer {computer.label} is not configured")
-            continue
-        if computer.transport_type == "core.local":
-            add(f"code {role}", True, f"{label}: present, local computer configured")
-            continue
-        from aiida_tasks.compute import probe_computer
+    _code_checks(settings, add)
+    _target_checks(settings, registry, add)
 
-        passed, _report = probe_computer(computer.label)
-        add(f"code {role}", passed, f"{label}: connection test {'passed' if passed else 'failed'}")
-    if "janus" in settings.codes:
-        from aiida_tasks.service import check_janus_version
 
-        ok, message = check_janus_version(settings)
-        add("janus version", ok, message)
+def _code_checks(settings: Settings, add: Callable[[str, bool, str], None]) -> None:
+    probed: dict[str, tuple[bool, str]] = {}
+    for target in settings.targets.values():
+        for role, label in sorted(target.codes.items()):
+            if label not in probed:
+                probed[label] = _probe_code(label)
+            ok, detail = probed[label]
+            add(f"code {target.name}/{role}", ok, detail)
+
+
+def _probe_code(label: str) -> tuple[bool, str]:
+    from aiida import orm
+
+    try:
+        code = orm.load_code(label)
+    except Exception as exc:
+        return False, f"{label}: {type(exc).__name__}: {exc}"
+    computer = code.computer
+    if not computer.is_configured:
+        return False, f"{label}: computer {computer.label} is not configured"
+    if computer.transport_type == "core.local":
+        return True, f"{label}: present, local computer configured"
+    from aiida_tasks.compute import probe_computer
+
+    passed, _report = probe_computer(computer.label)
+    return passed, f"{label}: connection test {'passed' if passed else 'failed'}"
+
+
+def _target_checks(
+    settings: Settings, registry: Registry, add: Callable[[str, bool, str], None]
+) -> None:
+    """Each task on each target it may run on: missing role codes and preflight errors, the
+    same reasons `search_tasks` reports as `unavailable`."""
+    for task in registry.list():
+        for target in settings.targets.values():
+            if target.name not in task.targets:
+                continue
+            issues: list[Issue] = role_issues(task, target)
+            try:
+                issues += task.preflight(target)
+            except Exception as exc:
+                issues.append(
+                    Issue(code="preflight_raised", message=f"{type(exc).__name__}: {exc}")
+                )
+            errors = [issue.message for issue in issues if issue.severity == "error"]
+            add(
+                f"task {task.id}@{task.version} on {target.name}",
+                not errors,
+                "; ".join(errors) or "ready",
+            )
 
 
 def _table(checks: list[dict[str, Any]]) -> str:

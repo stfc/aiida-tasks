@@ -1,32 +1,39 @@
+import hashlib
+import logging
 from typing import ClassVar
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
-from aiida_tasks import registry as registry_module
 from aiida_tasks.models import TaskError
-from aiida_tasks.registry import Registry
-from aiida_tasks.tasks.base import Task
+from aiida_tasks.registry import Registry, ViewRegistry
+from aiida_tasks.task import Task, View
+
+_INPUTS = create_model("Inputs", n=(int, 1))
 
 
 class _StubTask(Task):
     """Implements the abstract contract with no-ops so tests can declare ids and versions."""
 
-    input_model: ClassVar[type[BaseModel]] = BaseModel
-    output_types: ClassVar[dict[str, str]] = {}
+    input_model: ClassVar[type[BaseModel]] = _INPUTS
+    output_types: ClassVar[dict[str, str]] = {"structure": "StructureData"}
+    targets: ClassVar[tuple[str, ...]] = ("local",)
 
     @classmethod
     def process_class(cls):
         raise NotImplementedError
 
-    def validate_inputs(self, inputs, upstream, structure=None):
+    def validate_inputs(self, inputs, ctx):
         return []
 
-    def predict(self, inputs, upstream, structure=None):
+    def predict(self, inputs, ctx):
         raise NotImplementedError
 
     def build_inputs(self, inputs, ctx):
         raise NotImplementedError
+
+    def classify(self, node):
+        return "finished"
 
     def summarise(self, node):
         raise NotImplementedError
@@ -35,157 +42,276 @@ class _StubTask(Task):
         return {}
 
 
-def _task(task_id: str, version: int) -> type[Task]:
-    return type(
-        f"Task_{task_id.replace('.', '_')}_{version}",
-        (_StubTask,),
-        {"id": task_id, "version": version, "description": "stub"},
-    )
+def _task(task_id: str, version: int, **attrs) -> type[Task]:
+    body = {"id": task_id, "version": version, "description": "stub", **attrs}
+    return type(f"Task_{task_id.replace('.', '_')}_{version}", (_StubTask,), body)
+
+
+class _Dist:
+    def __init__(self, name, version):
+        self.name = name
+        self.version = version
 
 
 class _EntryPoint:
-    def __init__(self, name, target=None, error=None):
+    def __init__(self, name, target=None, error=None, dist=None):
         self.name = name
+        self.dist = dist
         self._target = target
         self._error = error
-        self.loads = 0
 
     def load(self):
-        self.loads += 1
         if self._error is not None:
             raise self._error
         return self._target
 
 
-@pytest.fixture
-def install(monkeypatch):
-    def _install(entry_points):
-        monkeypatch.setattr(registry_module, "entry_points", lambda group: list(entry_points))
-        return entry_points
-
-    return _install
+def _fingerprint_of(task_cls, dist=None):
+    reg = Registry(entries=[_EntryPoint("only", task_cls, dist=dist or _Dist("aiida-tasks", "1"))])
+    return reg.fingerprint(reg.get(task_cls.id, task_cls.version))
 
 
-def test_loads_tasks_and_returns_latest_by_default(install):
-    install(
-        [
+def test_loads_tasks_and_requires_explicit_version():
+    reg = Registry(
+        entries=[
             _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
             _EntryPoint("md.mlip.v2", _task("md.mlip.v1", 2)),
             _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
         ]
     )
-    reg = Registry()
-    assert reg.get("md.mlip.v1").version == 2
-    assert reg.get("md.mlip.v1", version=1).version == 1
+    assert reg.get("md.mlip.v1", 2).version == 2
+    assert reg.get("md.mlip.v1", 1).version == 1
     assert [(t.id, t.version) for t in reg.list()] == [
         ("exafs.ensemble.v1", 1),
         ("md.mlip.v1", 1),
         ("md.mlip.v1", 2),
     ]
     assert reg.delisted == {}
+    with pytest.raises(TypeError):
+        reg.get("md.mlip.v1")
 
 
-def test_each_class_is_instantiated_once(install):
-    ep = _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))
-    install([ep])
-    reg = Registry()
-    assert reg.get("md.mlip.v1") is reg.get("md.mlip.v1")
-    assert reg.list()[0] is reg.get("md.mlip.v1")
-    assert ep.loads == 1
-
-
-def test_broken_entry_point_is_delisted_and_does_not_stop_registry(install):
-    install(
-        [
-            _EntryPoint("broken.v1", error=ImportError("no module named torchless")),
-            _EntryPoint("good.v1", _task("good.v1", 1)),
-        ]
-    )
-    reg = Registry()
-    assert "ImportError" in reg.delisted["broken.v1"]
-    assert "no module named torchless" in reg.delisted["broken.v1"]
-    assert reg.get("good.v1").version == 1
-    with pytest.raises(TaskError) as excinfo:
-        reg.get("broken.v1")
-    assert excinfo.value.status == 404
-
-
-def test_non_task_and_incomplete_classes_are_delisted(install):
-    class NotATask:
-        id = "x.v1"
-        version = 1
-
-    class MissingVersion(_StubTask):
-        id = "y.v1"
-
-    install(
-        [
-            _EntryPoint("not-a-task", NotATask),
-            _EntryPoint("missing-version", MissingVersion),
-        ]
-    )
-    reg = Registry()
-    assert set(reg.delisted) == {"not-a-task", "missing-version"}
-    assert reg.list() == []
-
-
-def test_duplicate_id_and_version_keeps_first_and_delists_second(install):
-    install(
-        [
-            _EntryPoint("first", _task("md.mlip.v1", 1)),
-            _EntryPoint("second", _task("md.mlip.v1", 1)),
-        ]
-    )
-    reg = Registry()
-    assert len(reg.list()) == 1
-    assert "duplicate" in reg.delisted["second"]
-
-
-def test_unknown_task_and_version_raise_task_error(install):
-    install([_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
-    reg = Registry()
+def test_unknown_task_and_version_raise_task_error_with_hints():
+    reg = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
     with pytest.raises(TaskError) as unknown:
-        reg.get("nope.v1")
+        reg.get("nope.v1", 1)
+    assert unknown.value.status == 404
     assert unknown.value.issues[0].code == "unknown_task"
     with pytest.raises(TaskError) as bad_version:
-        reg.get("md.mlip.v1", version=9)
+        reg.get("md.mlip.v1", 9)
+    assert bad_version.value.status == 404
     assert bad_version.value.issues[0].code == "unknown_task_version"
     assert bad_version.value.issues[0].hint
 
 
-def test_taskset_hash_is_stable_and_order_independent(install):
-    entries = [
-        _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
-        _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
-    ]
-    install(entries)
-    forward = Registry().taskset_hash
-    install(list(reversed(entries)))
-    backward = Registry().taskset_hash
-    assert forward == backward
-    assert len(forward) == 64
-
-
-def test_taskset_hash_changes_with_version_set(install):
-    install([_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
-    before = Registry().taskset_hash
-    install(
-        [
-            _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
-            _EntryPoint("md.mlip.v2", _task("md.mlip.v1", 2)),
+def test_broken_entry_point_is_delisted_and_does_not_stop_registry():
+    reg = Registry(
+        entries=[
+            _EntryPoint("broken.v1", error=ImportError("no module named torchless")),
+            _EntryPoint("good.v1", _task("good.v1", 1)),
         ]
     )
-    assert Registry().taskset_hash != before
+    assert "ImportError" in reg.delisted["broken.v1"]
+    assert "no module named torchless" in reg.delisted["broken.v1"]
+    assert reg.get("good.v1", 1).version == 1
+    with pytest.raises(TaskError) as excinfo:
+        reg.get("broken.v1", 1)
+    assert excinfo.value.status == 404
 
 
-def test_taskset_hash_is_sha256_of_sorted_id_version_lines(install):
-    import hashlib
+def test_invalid_task_classes_are_delisted():
+    class NotATask:
+        id = "x.v1"
+        version = 1
 
-    install(
-        [
+    missing_version = type("MissingVersion", (_StubTask,), {"id": "y.v1"})
+    abstract = type(
+        "Abstract",
+        (Task,),
+        {"id": "z.v1", "version": 1, "input_model": _INPUTS, "output_types": {}},
+    )
+    entries = [
+        _EntryPoint("not-a-task", NotATask),
+        _EntryPoint("missing-version", missing_version),
+        _EntryPoint("bad-input-model", _task("a.v1", 1, input_model=dict)),
+        _EntryPoint("no-process-class", _task("b.v1", 1, process_class=None)),
+        _EntryPoint("non-json-pins", _task("c.v1", 1, pins={"fn": object()})),
+        _EntryPoint("incomplete", abstract),
+    ]
+    reg = Registry(entries=entries)
+    assert set(reg.delisted) == {entry.name for entry in entries}
+    assert "JSON" in reg.delisted["non-json-pins"]
+    assert reg.list() == []
+
+
+def test_shadowing_delists_both_entry_points_and_loads_neither():
+    reg = Registry(
+        entries=[
+            _EntryPoint("first", _task("md.mlip.v1", 1)),
+            _EntryPoint("second", _task("md.mlip.v1", 1)),
+            _EntryPoint("other", _task("x.v1", 1)),
+        ]
+    )
+    assert set(reg.delisted) == {"first", "second"}
+    assert "duplicate" in reg.delisted["first"]
+    assert [t.id for t in reg.list()] == ["x.v1"]
+    with pytest.raises(TaskError) as excinfo:
+        reg.get("md.mlip.v1", 1)
+    assert excinfo.value.issues[0].code == "unknown_task"
+
+
+def test_fingerprint_is_stable_across_registries():
+    entries = [_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1), dist=_Dist("aiida-tasks", "1"))]
+    first = Registry(entries=entries)
+    second = Registry(entries=entries)
+    task = first.get("md.mlip.v1", 1)
+    assert first.fingerprint(task) == second.fingerprint(second.get("md.mlip.v1", 1))
+    assert len(first.fingerprint(task)) == 64
+
+
+def test_fingerprint_ignores_method_bodies():
+    before = _fingerprint_of(_task("md.mlip.v1", 1, build_inputs=lambda self, i, c: 1))
+    after = _fingerprint_of(_task("md.mlip.v1", 1, build_inputs=lambda self, i, c: 2))
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    ("attr", "value"),
+    [
+        ("quantities", ("natoms", "steps")),
+        ("pins", {"protocol": "fast"}),
+        ("targets", ("local", "scarf")),
+        ("code_roles", ("janus",)),
+        ("optional_code_roles", ("python",)),
+        ("structure_field", "structure"),
+        ("supercell_field", "supercell"),
+        ("ref_fields", {"upstream": "StructureData"}),
+        ("allowlisted_fields", {"model": "model"}),
+        ("output_types", {"trajectory": "TrajectoryData"}),
+        ("input_model", create_model("Inputs", n=(int, 1), extra=(str, "x"))),
+    ],
+)
+def test_fingerprint_changes_with_each_declared_field(attr, value):
+    base = _fingerprint_of(_task("md.mlip.v1", 1, quantities=("natoms",), pins={}))
+    changed = _fingerprint_of(
+        _task("md.mlip.v1", 1, **{"quantities": ("natoms",), "pins": {}, attr: value})
+    )
+    assert changed != base
+
+
+@pytest.mark.parametrize(
+    "dist",
+    [_Dist("aiida-tasks", "2"), _Dist("other-plugin", "1")],
+)
+def test_fingerprint_changes_with_distribution(dist):
+    base = _fingerprint_of(_task("md.mlip.v1", 1), dist=_Dist("aiida-tasks", "1"))
+    assert _fingerprint_of(_task("md.mlip.v1", 1), dist=dist) != base
+
+
+def test_entry_point_without_dist_falls_back_to_unknown_distribution():
+    reg = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
+    assert reg.distribution(reg.get("md.mlip.v1", 1)) == ("unknown", "0")
+
+
+def test_taskset_hash_is_sha256_of_sorted_id_version_fingerprint_lines():
+    reg = Registry(
+        entries=[
             _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
             _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
         ]
     )
-    expected = hashlib.sha256(b"exafs.ensemble.v1:1\nmd.mlip.v1:1").hexdigest()
-    assert Registry().taskset_hash == expected
+    lines = sorted(f"{t.id}:{t.version}:{reg.fingerprint(t)}" for t in reg.list())
+    assert reg.taskset_hash == hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def test_taskset_hash_is_order_independent():
+    entries = [
+        _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
+        _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
+    ]
+    assert (
+        Registry(entries=entries).taskset_hash
+        == Registry(entries=list(reversed(entries))).taskset_hash
+    )
+
+
+def test_taskset_hash_changes_when_only_a_fingerprint_changes():
+    before = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1, quantities=()))])
+    after = Registry(
+        entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1, quantities=("natoms",)))]
+    )
+    assert before.taskset_hash != after.taskset_hash
+
+
+def _view(name, applies=lambda node: True):
+    return type(
+        f"View_{name}",
+        (View,),
+        {
+            "name": name,
+            "description": "stub",
+            "applies": lambda self, node: applies(node),
+            "render": lambda self, node, params: {},
+        },
+    )
+
+
+def test_view_registry_loads_sorted_and_gets_by_name():
+    reg = ViewRegistry(entries=[_EntryPoint("b", _view("b")), _EntryPoint("a", _view("a"))])
+    assert [v.name for v in reg.list()] == ["a", "b"]
+    assert isinstance(reg.get("a"), View)
+    assert reg.delisted == {}
+
+
+def test_unknown_view_raises_task_error():
+    reg = ViewRegistry(entries=[_EntryPoint("a", _view("a"))])
+    with pytest.raises(TaskError) as excinfo:
+        reg.get("nope")
+    assert excinfo.value.status == 404
+    assert excinfo.value.issues[0].code == "unknown_view"
+
+
+def test_for_node_returns_only_views_that_apply():
+    reg = ViewRegistry(
+        entries=[
+            _EntryPoint("only-x", _view("only-x", applies=lambda node: node == "x")),
+            _EntryPoint("everything", _view("everything")),
+        ]
+    )
+    assert [v.name for v in reg.for_node("x")] == ["everything", "only-x"]
+    assert [v.name for v in reg.for_node("y")] == ["everything"]
+
+
+def test_view_whose_applies_raises_is_skipped_and_logged(caplog):
+    def explode(node):
+        raise RuntimeError("bad node")
+
+    reg = ViewRegistry(
+        entries=[_EntryPoint("bad", _view("bad", applies=explode)), _EntryPoint("ok", _view("ok"))]
+    )
+    with caplog.at_level(logging.WARNING):
+        names = [v.name for v in reg.for_node("x")]
+    assert names == ["ok"]
+    assert "bad" in caplog.text
+
+
+def test_view_shadowing_and_invalid_views_are_delisted():
+    reg = ViewRegistry(
+        entries=[
+            _EntryPoint("first", _view("same")),
+            _EntryPoint("second", _view("same")),
+            _EntryPoint("not-a-view", int),
+            _EntryPoint("broken", error=ImportError("gone")),
+            _EntryPoint("fine", _view("fine")),
+        ]
+    )
+    assert set(reg.delisted) == {"first", "second", "not-a-view", "broken"}
+    assert [v.name for v in reg.list()] == ["fine"]
+
+
+def test_installed_group_loads_the_in_repo_tasks():
+    reg = Registry()
+    ids = {task.id for task in reg.list()}
+    assert {"md.mlip.v1", "exafs.ensemble.v1", "dft.scf.v1"} <= ids, reg.delisted
+    for task in reg.list():
+        assert reg.distribution(task)[0] == "aiida-tasks"

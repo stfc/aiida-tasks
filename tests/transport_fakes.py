@@ -1,4 +1,8 @@
-"""In-memory stand-in for `AiidaTasks` so the transports can be tested without an AiiDA profile."""
+"""A duck-typed stand-in for the API, so the transports are tested without the kernel.
+
+Method names are the operation names of `aiida_tasks.ops`. Every call is recorded as
+(name, args, kwargs), and plan states are kept in a dict so tests can assert on both.
+"""
 
 from __future__ import annotations
 
@@ -20,12 +24,20 @@ from aiida_tasks.models import (
     StepStatus,
     TaskError,
     TaskInfo,
+    ViewRef,
 )
 
 PLAN_ID = "plan_0123456789ab"
 DONE_PLAN_ID = "plan_stopped00000"
 RESULT_UUID = "11111111-2222-3333-4444-555555555555"
 DATA_UUID = "66666666-7777-8888-9999-000000000000"
+VIEW_NAME = "chi_k"
+VIEW_REF = ViewRef(
+    name=VIEW_NAME,
+    description="chi(k) of the ensemble",
+    url=f"/results/{RESULT_UUID}/views/{VIEW_NAME}",
+    params_schema={"type": "object", "properties": {"max_frames": {"type": "integer"}}},
+)
 
 
 def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
@@ -40,20 +52,18 @@ def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
                 version=1,
                 target="local",
                 inputs={"steps": 100, "supercell": [1, 1, 1]},
-                predicted={"natoms": 64, "job_count": 1},
+                fingerprint="f" * 16,
+                predicted={"natoms": 64},
             )
         ],
         structure={"formula": "Cu4", "natoms": 4, "cell": [[3.6, 0, 0], [0, 3.6, 0], [0, 0, 3.6]]},
-        policy={"max_natoms": 500},
         taskset_hash="abc123",
         correlation_id="corr-1",
     )
 
 
 @dataclass
-class FakeCore:
-    """Records every call and keeps plan states in a dict, so tests can assert on both."""
-
+class FakeApi:
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = field(default_factory=list)
     states: dict[str, str] = field(
         default_factory=lambda: {PLAN_ID: "awaiting_approval", DONE_PLAN_ID: "stopped"}
@@ -81,6 +91,7 @@ class FakeCore:
                 )
             ],
             pause_reason="flags failed" if state == "paused" else None,
+            pause_code="flags" if state == "paused" else None,
             taskset_hash="abc123",
             correlation_id="corr-1",
         )
@@ -92,7 +103,9 @@ class FakeCore:
                 id="md.mlip.v1",
                 version=1,
                 description="MD with an MLIP",
+                fingerprint="f" * 16,
                 targets=["local"],
+                unavailable={},
                 input_schema={},
                 outputs={"traj_output": "TrajectoryData"},
             )
@@ -135,32 +148,30 @@ class FakeCore:
     def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         self._record("get_result", uuid)
         if uuid == DATA_UUID:
-            return NodeDescriptor(uuid=uuid, pk=8, type="data.core.int.Int", label="")
+            return NodeDescriptor(uuid=uuid, pk=8, type="data.core.int.Int", label="", views=[])
         if uuid != RESULT_UUID:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
-        return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
-
-    def get_series(
-        self,
-        uuid: str,
-        fmt: str = "series",
-        view: str | None = None,
-        ft_params: dict[str, Any] | None = None,
-        max_frames: int | None = None,
-        max_sites: int | None = None,
-    ) -> dict[str, Any]:
-        self._record(
-            "get_series",
-            uuid,
-            fmt=fmt,
-            view=view,
-            ft_params=ft_params,
-            max_frames=max_frames,
-            max_sites=max_sites,
+        return Envelope(
+            task_id="md.mlip.v1",
+            task_version=1,
+            uuid=uuid,
+            pk=7,
+            status="finished",
+            views=[VIEW_REF],
         )
+
+    def get_view(
+        self, uuid: str, name: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self._record("get_view", uuid, name, params)
         if uuid != RESULT_UUID:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
-        return {"schema_version": 1, "overall": {"k": [1.0], "chi": [0.5]}}
+        if name != VIEW_NAME:
+            raise TaskError(
+                [Issue(code="unknown_view", message=f"no view {name!r} on this result")],
+                status=404,
+            )
+        return {"view": name, "params": params or {}, "data": {"k": [1.0], "chi": [0.5]}}
 
     def approve(self, plan_id: str) -> CheckResponse:
         self._record("approve", plan_id)

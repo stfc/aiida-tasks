@@ -25,8 +25,8 @@ from ase.data import chemical_symbols
 from pydantic import Field
 
 from aiida_tasks.models import STEP_STATES, Envelope, Issue, Model, NodeRef, StepRef, TaskError
-from aiida_tasks.structure import ResolvedStructure
-from aiida_tasks.tasks.base import BuildContext, Prediction, Task
+from aiida_tasks.targets import metadata_options
+from aiida_tasks.task import BuildContext, Prediction, StepContext, StepOutcome, Task
 
 _PARTIAL_EXIT = EnsembleExafsWorkChain.exit_codes.ERROR_PARTIAL_FAILURE.status
 _ELEMENTS = frozenset(chemical_symbols[1:])
@@ -90,7 +90,7 @@ class ExafsEnsembleInputs(Model):
     trajectory: StepRef | NodeRef = Field(
         description=(
             "The MD trajectory to average over: a reference to an earlier step's output "
-            "({from_step, output}), or a stored TrajectoryData by {uuid}."
+            "({step, output}), or a stored TrajectoryData by {uuid}."
         ),
     )
     absorber: str | int | list[int] = Field(
@@ -265,16 +265,16 @@ def _resolve_source(
     ref: StepRef | NodeRef, upstream: dict[int, Prediction]
 ) -> tuple[_Source | None, list[Issue]]:
     if isinstance(ref, StepRef):
-        prediction = upstream.get(ref.from_step)
+        prediction = upstream.get(ref.step)
         if prediction is None:
             return _source_error(
-                "upstream_missing", f"Step {ref.from_step} has no prediction to read from."
+                "upstream_missing", f"Step {ref.step} has no prediction to read from."
             )
         shape = prediction.shapes.get(ref.output)
         if not shape or "n_frames" not in shape or "symbols" not in shape:
             return _source_error(
                 "upstream_output_unknown",
-                f"Step {ref.from_step} does not predict '{ref.output}' with n_frames and symbols.",
+                f"Step {ref.step} does not predict '{ref.output}' with n_frames and symbols.",
             )
         return (
             _Source(
@@ -352,13 +352,6 @@ def _outputs(artifacts: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _flags(raw: dict[str, Any]) -> dict[str, bool | None]:
-    exit_code = raw["exit"]["code"]
-    flags: dict[str, bool | None] = dict(raw["flags"])
-    flags["no_partial_failure"] = None if exit_code is None else exit_code != _PARTIAL_EXIT
-    return flags
-
-
 class ExafsEnsembleTask(Task):
     id: ClassVar[str] = TASK_ID
     version: ClassVar[int] = SCHEMA_VERSION
@@ -367,7 +360,10 @@ class ExafsEnsembleTask(Task):
         "selected frame and absorber site. Choose the absorber and edge; the frames can be "
         "thinned with skip_frames and sample_interval, or chosen with step_ids."
     )
+    targets: ClassVar[tuple[str, ...]] = ("local", "scarf")
     code_roles: ClassVar[tuple[str, ...]] = ("feff", "python")
+    optional_code_roles: ClassVar[tuple[str, ...]] = ("python",)
+    structure_field: ClassVar[str | None] = None
     ref_fields: ClassVar[dict[str, str]] = {"trajectory": "TrajectoryData"}
     input_model: ClassVar[type[Model]] = ExafsEnsembleInputs
     output_types: ClassVar[dict[str, str]] = {
@@ -376,19 +372,16 @@ class ExafsEnsembleTask(Task):
         "n_failed": "Int",
         "path_contributions": "PathContributionsData",
     }
+    quantities: ClassVar[tuple[str, ...]] = ("feff_jobs", "stored_bytes")
     units: ClassVar[dict[str, str]] = {"chir_first_peak_r_uncorrected": "Å"}
+    pins: ClassVar[dict[str, Any]] = {"default_protocol": "moderate"}
 
     @classmethod
     def process_class(cls) -> type:
         return WorkflowFactory("feff.ensemble")
 
-    def validate_inputs(
-        self,
-        inputs: ExafsEnsembleInputs,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> list[Issue]:
-        source, issues = _resolve_source(inputs.trajectory, upstream)
+    def validate_inputs(self, inputs: ExafsEnsembleInputs, ctx: StepContext) -> list[Issue]:
+        source, issues = _resolve_source(inputs.trajectory, ctx.upstream)
         if source is None:
             return issues
         if source.node is None:
@@ -407,13 +400,8 @@ class ExafsEnsembleTask(Task):
         data = _plugin_data(source.node, inputs, frames)
         return issues + _feff_issues(data, ignore=_CODE_SUPPLIED_LATER)
 
-    def predict(
-        self,
-        inputs: ExafsEnsembleInputs,
-        upstream: dict[int, Prediction],
-        structure: ResolvedStructure | None = None,
-    ) -> Prediction:
-        source, _ = _resolve_source(inputs.trajectory, upstream)
+    def predict(self, inputs: ExafsEnsembleInputs, ctx: StepContext) -> Prediction:
+        source, _ = _resolve_source(inputs.trajectory, ctx.upstream)
         if source is None:
             return Prediction()
         try:
@@ -425,9 +413,11 @@ class ExafsEnsembleTask(Task):
             return Prediction()
         n_jobs = len(frames) * len(sites)
         return Prediction(
+            quantities={
+                "feff_jobs": n_jobs,
+                "stored_bytes": (n_jobs + len(sites) + 1) * _BYTES_PER_SPECTRUM,
+            },
             shapes={"averaged_xas": {"n_sites": len(sites), "n_frames": len(frames)}},
-            n_feff_jobs=n_jobs,
-            stored_bytes=(n_jobs + len(sites) + 1) * _BYTES_PER_SPECTRUM,
         )
 
     def build_inputs(self, inputs: ExafsEnsembleInputs, ctx: BuildContext) -> Any:
@@ -453,12 +443,17 @@ class ExafsEnsembleTask(Task):
         errors = [i for i in _feff_issues(builder) if i.severity == "error"]
         if errors:
             raise TaskError(errors)
-        # aiida-feff's default ({"num_machines": 1}) is rejected by the direct scheduler:
-        # it needs two of the three keys.
-        builder.options = orm.Dict(
-            dict={"resources": {"num_machines": 1, "num_mpiprocs_per_machine": 1}}
-        )
+        options = metadata_options(ctx.target, "feff")
+        if not options["resources"]:
+            # aiida-feff applies its own default resources only when the key is absent.
+            del options["resources"]
+        builder.options = orm.Dict(dict=options)
         return builder
+
+    def classify(self, node: Any) -> StepOutcome:
+        if node.exit_status == _PARTIAL_EXIT:
+            return "partial"
+        return "finished" if node.exit_status == 0 else "failed"
 
     def summarise(self, node: Any) -> Envelope:
         raw = feff_summary.summarise(node)
@@ -493,8 +488,6 @@ class ExafsEnsembleTask(Task):
                 "remedy": exit_info["remedy"],
             },
         }
-        if "archive" in outputs:
-            extra["series_url"] = f"/results/{node.uuid}/series"
 
         return Envelope(
             task_id=self.id,
@@ -507,11 +500,11 @@ class ExafsEnsembleTask(Task):
                 "message": exit_info["message"] or (hint.cause if hint is not None else None),
             },
             headline=headline,
-            flags=_flags(raw),
+            flags=dict(raw["flags"]),
             outputs=outputs,
             warnings=list(raw["warnings"]),
             extra=extra,
         )
 
     def flags(self, node: Any) -> dict[str, bool | None]:
-        return _flags(feff_summary.summarise(node))
+        return dict(feff_summary.summarise(node)["flags"])

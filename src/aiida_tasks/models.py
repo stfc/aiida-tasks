@@ -55,7 +55,7 @@ class ErrorResponse(Model):
     errors: list[Issue]
 
 
-# ---- structure source (tagged union, handoff section 9) -------------------
+# ---- structure input (tagged union, handoff section 5.1) ------------------
 
 
 class MpIdSource(Model):
@@ -70,17 +70,17 @@ class UuidSource(Model):
     uuid: str
 
 
-StructureSource = MpIdSource | CifSource | UuidSource
+class StepRef(Model):
+    """Symbolic reference to output port `output` of earlier step `step`, resolved by `advance`."""
+
+    step: int
+    output: str
+
+
+StructureInput = MpIdSource | CifSource | UuidSource | StepRef
 
 
 # ---- plans -------------------------------------------------------------------
-
-
-class StepRef(Model):
-    """Symbolic reference to an earlier step's output, resolved by `advance`."""
-
-    from_step: int
-    output: str
 
 
 class NodeRef(Model):
@@ -89,7 +89,7 @@ class NodeRef(Model):
 
 class StepSpec(Model):
     task_id: str
-    version: int | None = None  # None at propose time means "latest"; stored pinned
+    version: int  # explicit; nothing resolves to "latest"
     inputs: dict[str, Any] = Field(default_factory=dict)
     target: str | None = None  # None means the policy default
 
@@ -106,7 +106,8 @@ class ResolvedStep(Model):
     version: int
     target: str
     inputs: dict[str, Any]  # defaults filled in, structure summarised, refs kept symbolic
-    predicted: dict[str, Any] = Field(default_factory=dict)
+    fingerprint: str  # task fingerprint at propose time; approve and advance compare against it
+    predicted: dict[str, Any] = Field(default_factory=dict)  # quantities, shapes, structure
     warnings: list[Issue] = Field(default_factory=list)
 
 
@@ -124,6 +125,15 @@ class ProposeResponse(Model):
 # ---- envelopes and status ---------------------------------------------------
 
 
+class ViewRef(Model):
+    """A read-only view of a result node, served at `/results/{uuid}/views/{name}`."""
+
+    name: str
+    description: str
+    url: str
+    params_schema: dict[str, Any] = Field(default_factory=dict)
+
+
 class Envelope(Model):
     schema_version: int = 1
     task_id: str
@@ -137,12 +147,12 @@ class Envelope(Model):
     outputs: dict[str, str] = Field(default_factory=dict)  # port -> node uuid
     warnings: list[str] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)  # plugin-specific detail
+    views: list[ViewRef] = Field(default_factory=list)
 
 
 class NodeDescriptor(Model):
     """A stored node that is not a task result. `producer` is the task process that made it
-    (uuid, pk, task_id, plan_id, step), if any. `series_url` is set when the node is, or was
-    made alongside, an ensemble archive that `/results/{uuid}/series` can plot."""
+    (uuid, pk, task_id, plan_id, step), if any."""
 
     uuid: str
     pk: int
@@ -150,7 +160,7 @@ class NodeDescriptor(Model):
     label: str
     producer: dict[str, Any] | None = None
     summary: dict[str, Any] = Field(default_factory=dict)
-    series_url: str | None = None
+    views: list[ViewRef] = Field(default_factory=list)
 
 
 class StepStatus(Model):
@@ -169,6 +179,7 @@ class CheckResponse(Model):
     steps: list[StepStatus]
     delayed: bool = False  # daemon is not running while processes are non-terminal
     pause_reason: str | None = None
+    pause_code: str | None = None  # machine-readable, e.g. "fingerprint_changed", "flags"
     queued: bool = False  # the next step waits for a free compute slot on its target
     queued_reason: str | None = None
     taskset_hash: str
@@ -188,6 +199,8 @@ class TaskInfo(Model):
     id: str
     version: int
     description: str
+    fingerprint: str
     targets: list[str]
+    unavailable: dict[str, str] = Field(default_factory=dict)  # target -> failed preflight reason
     input_schema: dict[str, Any]
     outputs: dict[str, str]  # port -> AiiDA valid_type name

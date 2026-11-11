@@ -1,0 +1,669 @@
+"""Submits, advances, pauses, stops and reconciles plan steps (handoff sections 6.3, 7 and 8).
+
+This is the only module that submits processes. Every method runs on the AiiDA worker thread: the
+facade wraps the calls. A step is submitted only when its plan may advance, its task fingerprint is
+the one approved, its target has a free slot (`max_concurrent`), and its inputs still pass the
+policy against the real upstream outputs. The extras are set before the broker sees a process, so
+a crash after submission is repaired by `_find_process` without a second submission.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from aiida import orm
+from aiida.common.links import LinkType
+from aiida.engine.processes.control import kill_processes, revive_processes
+from aiida.engine.utils import instantiate_process
+from aiida.manage import manager
+from pydantic import ValidationError
+
+from aiida_tasks import lifecycle
+from aiida_tasks.config import Settings
+from aiida_tasks.models import (
+    ACTIVE_PLAN_STATES,
+    CheckResponse,
+    Issue,
+    NodeRef,
+    ResolvedStep,
+    StepRef,
+    StepSpec,
+    StepStatus,
+    TaskError,
+)
+from aiida_tasks.planning import evaluate_step, prediction_from_json, validation_issues
+from aiida_tasks.plans import PlanRecord, PlanStore
+from aiida_tasks.policy import Policy
+from aiida_tasks.registry import Registry
+from aiida_tasks.results import Results
+from aiida_tasks.status import LIVE_STATES, TERMINAL_STATES, derive_status
+from aiida_tasks.structure import (
+    resolve_node_structure,
+    structure_from_node,
+    supercell_node,
+)
+from aiida_tasks.targets import load_codes, resolve_target
+from aiida_tasks.task import BuildContext, Prediction, StepContext, Task
+
+log = logging.getLogger(__name__)
+
+Submitter = Callable[[Any, dict[str, Any]], Any]
+Killer = Callable[[list[Any]], None]
+
+SLOT_HOLDING_STATES = ("running", "paused", "stopped")
+REVIVE_AFTER_S = 3600.0
+DAEMON_HEARTBEAT_MAX_AGE_S = 120
+
+PAUSE_FLAGS = "flags"
+PAUSE_NEEDS_ATTENTION = "needs_attention"
+PAUSE_FINGERPRINT = "fingerprint_changed"
+PAUSE_BLOCKED = "step_blocked"
+PAUSE_SUBMIT = "submit_failed"
+
+
+def submit_with_extras(builder: Any, extras: dict[str, Any], runner: Any = None) -> Any:
+    """Submit one process to the daemon with `extras` set before the broker sees it.
+
+    Mirrors `aiida.engine.launch.submit`: instantiate, set extras on the node, save the
+    checkpoint, close, then continue the process. Extras set here survive a crash after
+    submission, so the reconciler can find the process.
+    """
+    runner = runner or manager.get_manager().get_runner()
+    if runner.controller is None:
+        raise RuntimeError("cannot submit: the profile has no process broker (core.rabbitmq)")
+    process = instantiate_process(runner, builder)
+    if not process.metadata.store_provenance:
+        raise RuntimeError("cannot submit a process with store_provenance=False")
+    process.node.base.extras.set_many(extras)
+    runner.persister.save_checkpoint(process)
+    process.close()
+    runner.controller.continue_process(process.pid, nowait=False, no_reply=True)
+    return process.node
+
+
+def daemon_probe_for(settings: Settings) -> Callable[[], bool]:
+    """The daemon probe: the heartbeat file when it is set, else the local daemon client."""
+    if settings.daemon_heartbeat_file is None:
+        return _local_daemon_probe
+    return partial(heartbeat_fresh, settings.daemon_heartbeat_file)
+
+
+def heartbeat_fresh(path: Path, max_age_s: float = DAEMON_HEARTBEAT_MAX_AGE_S) -> bool:
+    """True when the heartbeat file exists and was modified less than `max_age_s` seconds ago."""
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    return age < max_age_s
+
+
+def _local_daemon_probe() -> bool:
+    return bool(manager.get_manager().get_daemon_client().is_daemon_running)
+
+
+@dataclass
+class _Step:
+    """One step as the plan sees it. `state` is the raw process state, except that a partial
+    failure whose flags are all overridden counts as finished."""
+
+    index: int
+    task_id: str
+    raw: str
+    outcome: str | None
+    state: str
+    node: Any = None
+    flags: dict[str, bool | None] = field(default_factory=dict)
+    blocking: list[str] = field(default_factory=list)
+
+
+class _Blocked(Exception):
+    """A step cannot be submitted now. The plan pauses with `reason`."""
+
+    def __init__(self, reason: str, issues: list[Issue] | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.issues = issues or []
+
+
+class Execution:
+    """Run-time operations on plans. Construct once per service; call on the worker thread."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        registry: Registry,
+        policy: Policy,
+        plans: PlanStore,
+        results: Results,
+        *,
+        submitter: Submitter | None = None,
+        killer: Killer | None = None,
+        daemon_probe: Callable[[], bool] | None = None,
+        reviver: Callable[[list[Any]], None] | None = None,
+        revive_after_s: float = REVIVE_AFTER_S,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry
+        self.policy = policy
+        self.plans = plans
+        self.results = results
+        self._submitter: Submitter = submitter or submit_with_extras
+        self._killer: Killer = killer or kill_processes
+        self._daemon_probe = daemon_probe or daemon_probe_for(settings)
+        self._reviver = reviver or revive_processes
+        self._revive_after_s = revive_after_s
+
+    # ---- the Execution protocol (api.py) -----------------------------------------------
+
+    def advance(self, plan_id: str) -> None:
+        """Submit the next step when the latest one has passed. Safe to call repeatedly."""
+        while True:
+            plan = self._plan(plan_id)
+            if not lifecycle.advanceable(plan):
+                return
+            last = lifecycle.last_submitted(plan)
+            if last is not None:
+                snap = self._snap(plan, last)
+                verdict, reason = _verdict(snap)
+                if verdict == "wait":
+                    self._sync(plan_id)
+                    return
+                if verdict == "pause":
+                    self._pause(plan_id, reason, _pause_code(snap.raw))
+                    self._sync(plan_id)
+                    return
+                if verdict == "fail":
+                    self.plans.add_event(plan_id, "step_failed", {"step": last, "reason": reason})
+                    self._sync(plan_id)
+                    return
+            nxt = 0 if last is None else last + 1
+            if nxt == len(plan.spec["steps"]):
+                self._sync(plan_id)
+                return
+            found = self._find_process(plan_id, nxt)
+            if found is not None:
+                self._record_pid(plan_id, nxt, found, "recovered")
+                continue
+            if self._gate(plan, nxt):
+                self._submit(plan, nxt)
+            self._sync(plan_id)
+            return
+
+    def check(self, plan_id: str) -> CheckResponse:
+        """Advance the plan, then report it. Polling a plan moves it on, as it always has."""
+        self.advance(plan_id)
+        return self._respond(plan_id)
+
+    def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse:
+        plan = self._plan(plan_id)
+        steps = self._snapshot(plan)
+        lifecycle.check_continuable(plan, self._derived(plan, steps))
+        last = lifecycle.last_submitted(plan)
+        requested = list(override_flags or [])
+        lifecycle.check_overrides(steps[last].blocking, requested, last)
+        self.plans.update(plan_id, **lifecycle.resumed_updates(plan, last, requested))
+        self.plans.add_event(plan_id, "continued", {"step": last, "overridden": requested})
+        self.advance(plan_id)
+        return self._respond(plan_id)
+
+    def stop(self, plan_id: str) -> CheckResponse:
+        plan = self._plan(plan_id)
+        steps = self._snapshot(plan)
+        state = self._derived(plan, steps)
+        lifecycle.check_stoppable(plan, state)
+        if state == "stopped":
+            return self._respond(plan_id)
+        live = [s.node for s in steps if s.raw in LIVE_STATES]
+        self.plans.update(plan_id, **lifecycle.stop_updates())
+        self.plans.add_event(plan_id, "stop_requested", {"processes": [n.uuid for n in live]})
+        if live:
+            try:
+                self._killer(live)
+            except Exception as exc:
+                log.exception("kill failed for plan %s", plan_id)
+                self.plans.add_event(plan_id, "kill_failed", {"error": str(exc)})
+        self._sync(plan_id)
+        return self._respond(plan_id)
+
+    def is_live(self, plan: PlanRecord) -> bool:
+        """True when a step process of `plan` is recorded and not yet terminal."""
+        for pid in plan.step_pids:
+            if pid is not None and derive_status(orm.load_node(uuid=pid)) in LIVE_STATES:
+                return True
+        return False
+
+    def reconcile(self) -> dict[str, Any]:
+        """One pass over the active plans, oldest approval first. Each plan's failure is recorded
+        and the others still run. While the daemon is down, live processes are reported as delayed.
+        Processes older than `revive_after_s` are revived, only while the daemon runs."""
+        summary: dict[str, Any] = {
+            "advanced": [],
+            "errors": {},
+            "delayed": [],
+            "revived": [],
+            "daemon_running": None,
+        }
+        active = sorted(
+            self.plans.list(states=list(ACTIVE_PLAN_STATES)), key=lambda p: p.approved_at or ""
+        )
+        for plan in active:
+            try:
+                self.advance(plan.plan_id)
+            except Exception as exc:
+                log.exception("advance failed for plan %s", plan.plan_id)
+                summary["errors"][plan.plan_id] = str(exc)
+            else:
+                summary["advanced"].append(plan.plan_id)
+
+        running = self._daemon_running()
+        summary["daemon_running"] = running
+        if running is None:
+            return summary
+        for plan in self.plans.list(states=list(ACTIVE_PLAN_STATES)):
+            try:
+                live = [s.node for s in self._snapshot(plan) if s.raw in LIVE_STATES]
+            except Exception as exc:
+                log.exception("snapshot failed for plan %s", plan.plan_id)
+                summary["errors"][plan.plan_id] = str(exc)
+                continue
+            if not live:
+                continue
+            if not running:
+                summary["delayed"].append(plan.plan_id)
+                continue
+            old = [
+                node
+                for node in live
+                if derive_status(node) in ("waiting", "running")
+                and _age_seconds(node) >= self._revive_after_s
+            ]
+            if old:
+                try:
+                    self._reviver(old)
+                except Exception:
+                    log.exception("revive failed for plan %s", plan.plan_id)
+                else:
+                    summary["revived"].extend(node.uuid for node in old)
+        return summary
+
+    # ---- reporting ---------------------------------------------------------------------
+
+    def _respond(self, plan_id: str) -> CheckResponse:
+        plan = self._plan(plan_id)
+        steps = self._snapshot(plan)
+        state = self._sync(plan_id, steps)
+        delayed = any(s.raw in LIVE_STATES for s in steps) and self._daemon_running() is False
+        queued_reason = self._queued_reason(plan, steps)
+        return CheckResponse(
+            plan_id=plan_id,
+            state=state,
+            steps=[self._status(plan, s) for s in steps],
+            delayed=delayed,
+            pause_reason=plan.pause_reason,
+            pause_code=plan.pause_code,
+            queued=queued_reason is not None,
+            queued_reason=queued_reason,
+            taskset_hash=self.registry.taskset_hash,
+            correlation_id=plan.correlation_id,
+        )
+
+    def _status(self, plan: PlanRecord, step: _Step) -> StepStatus:
+        envelope = self._envelope(plan, step) if step.raw in TERMINAL_STATES else None
+        return StepStatus(
+            index=step.index,
+            task_id=step.task_id,
+            state=step.state,
+            process_uuid=step.node.uuid if step.node is not None else None,
+            pk=step.node.pk if step.node is not None else None,
+            envelope=envelope,
+            failed_flags=_failed_flags(step),
+        )
+
+    def _envelope(self, plan: PlanRecord, step: _Step):
+        try:
+            return self.results.envelope(self._task(plan, step.index), step.node)
+        except Exception:
+            log.exception("summarise failed for step %d of %s", step.index, plan.plan_id)
+            return None
+
+    def _queued_reason(self, plan: PlanRecord, steps: list[_Step]) -> str | None:
+        """Why the next step waits for a compute slot, or None when it is not waiting for one."""
+        if not lifecycle.advanceable(plan):
+            return None
+        last = lifecycle.last_submitted(plan)
+        if last is not None and _verdict(steps[last])[0] != "pass":
+            return None
+        nxt = 0 if last is None else last + 1
+        if nxt >= len(plan.spec["steps"]):
+            return None
+        return self._capacity_block(plan, nxt)
+
+    # ---- gates before a submission -----------------------------------------------------
+
+    def _gate(self, plan: PlanRecord, index: int) -> bool:
+        """True when step `index` may be submitted now. Otherwise the plan has been paused, or
+        the step is recorded as queued for a free slot."""
+        stale = self._stale_issues(plan, index)
+        if stale:
+            issue = stale[0]
+            self._pause(
+                plan.plan_id,
+                f"{issue.message}; {issue.hint}",
+                PAUSE_FINGERPRINT,
+                {"issues": [i.model_dump(mode="json") for i in stale]},
+            )
+            return False
+        reason = self._capacity_block(plan, index)
+        if reason is not None:
+            self._record_queued(plan.plan_id, index, reason)
+            return False
+        return True
+
+    def _stale_issues(self, plan: PlanRecord, index: int) -> list[Issue]:
+        """Fingerprint problems of step `index` since its approval. A task that is no longer
+        loaded counts as changed."""
+        current: dict[int, str | None] = {}
+        for step in plan.resolved:
+            try:
+                task = self.registry.get(step["task_id"], step["version"])
+            except TaskError:
+                current[step["index"]] = None
+            else:
+                current[step["index"]] = self.registry.fingerprint(task)
+        return [
+            issue
+            for issue in lifecycle.fingerprint_issues(plan, current)
+            if issue.field == f"steps[{index}]"
+        ]
+
+    def _capacity_block(self, plan: PlanRecord, index: int) -> str | None:
+        """Why step `index` waits for a compute slot on its target, or None when it may run."""
+        name = plan.spec["steps"][index]["target"]
+        limit = resolve_target(self.settings, name).max_concurrent
+        if limit is None:
+            return None
+        busy = self._busy_steps(name)
+        if busy < limit:
+            return None
+        return f"waiting for a free {name} compute slot ({busy}/{limit} busy)"
+
+    def _busy_steps(self, target: str) -> int:
+        """Submitted, non-terminal steps on `target` across the plans that hold slots. Only the
+        step process uuids recorded in the plan store are read."""
+        busy = 0
+        for plan in self.plans.list(states=list(SLOT_HOLDING_STATES)):
+            for index, pid in enumerate(plan.step_pids):
+                if pid is None or plan.spec["steps"][index]["target"] != target:
+                    continue
+                if derive_status(orm.load_node(uuid=pid)) not in TERMINAL_STATES:
+                    busy += 1
+        return busy
+
+    def _record_queued(self, plan_id: str, index: int, reason: str) -> None:
+        recorded = any(
+            e["kind"] == "queued" and e["detail"].get("step") == index
+            for e in self.plans.events(plan_id)
+        )
+        if not recorded:
+            self.plans.add_event(plan_id, "queued", {"step": index, "reason": reason})
+
+    # ---- submitting --------------------------------------------------------------------
+
+    def _submit(self, plan: PlanRecord, index: int) -> None:
+        try:
+            builder = self._prepare(plan, index)
+        except _Blocked as blocked:
+            detail = {"issues": [i.model_dump(mode="json") for i in blocked.issues]}
+            self._pause(
+                plan.plan_id,
+                f"step {index} cannot be submitted: {blocked.reason}",
+                PAUSE_BLOCKED,
+                detail,
+            )
+            return
+        step = StepSpec.model_validate(plan.spec["steps"][index])
+        extras = {
+            "plan_id": plan.plan_id,
+            "step": index,
+            "correlation_id": plan.correlation_id,
+            "task_id": step.task_id,
+            "task_version": step.version,
+        }
+        try:
+            node = self._submitter(builder, extras)
+        except Exception as exc:
+            log.exception("submission of step %d of %s failed", index, plan.plan_id)
+            self._pause(plan.plan_id, f"step {index} could not be submitted: {exc}", PAUSE_SUBMIT)
+            return
+        self._record_pid(plan.plan_id, index, node, "submitted")
+
+    def _prepare(self, plan: PlanRecord, index: int) -> Any:
+        """Re-check a step against the real upstream outputs and build its builder.
+
+        Raises _Blocked for anything that must pause the plan. Never submits.
+        """
+        step = StepSpec.model_validate(plan.spec["steps"][index])
+        resolved = ResolvedStep.model_validate(plan.resolved[index])
+        try:
+            task = self.registry.get(step.task_id, step.version)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        try:
+            model = task.input_model.model_validate(resolved.inputs)
+        except ValidationError as exc:
+            raise _Blocked("approved inputs no longer validate", validation_issues(exc)) from exc
+        try:
+            target = resolve_target(self.settings, resolved.target)
+            codes = load_codes(task, target)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
+
+        refs: dict[str, Any] = {}
+        for name in task.ref_fields:
+            value = getattr(model, name, None)
+            if isinstance(value, StepRef):
+                refs[name] = self._step_output(plan, value)
+            elif isinstance(value, NodeRef):
+                refs[name] = orm.load_node(uuid=value.uuid)
+
+        structure = None
+        struct_node = None
+        if task.structure_field is not None:
+            struct_node = self._structure_node(plan, index, task, model)
+            try:
+                structure = resolve_node_structure(struct_node)
+            except TaskError as exc:
+                raise _Blocked(exc.issues[0].message, exc.issues) from exc
+
+        ctx = StepContext(target=target, structure=structure, upstream=self._upstream(plan, index))
+        prediction, issues = evaluate_step(self.policy, task, model, ctx, resolved.target)
+        errors = [i for i in issues if i.severity == "error"]
+        if prediction is None or errors:
+            raise _Blocked("the step no longer passes validation", errors)
+        grown = _grown_quantities(resolved, prediction)
+        if grown:
+            raise _Blocked(f"the upstream outputs changed the plan: {grown}; propose again")
+
+        build = BuildContext(target=target, structure=struct_node, codes=codes, refs=refs)
+        try:
+            return task.build_inputs(model, build)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message if exc.issues else str(exc), exc.issues) from exc
+        except (ValueError, KeyError) as exc:
+            raise _Blocked(str(exc)) from exc
+
+    def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
+        """The stored StructureData a step runs on. A StepRef structure is derived now, from the
+        finished producer's output, with the supercell applied and recorded by provenance."""
+        entry = plan.structures[str(index)]
+        if entry["node_uuid"] is not None:
+            return orm.load_node(uuid=entry["node_uuid"])
+        ref = getattr(model, task.structure_field)
+        if not isinstance(ref, StepRef):
+            raise _Blocked(f"step {index} has no stored structure")
+        supercell = (
+            list(getattr(model, task.supercell_field)) if task.supercell_field else [1, 1, 1]
+        )
+        try:
+            node = supercell_node(structure_from_node(self._step_output(plan, ref)), supercell)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        self.plans.update(plan.plan_id, **lifecycle.structure_node_updates(plan, index, node.uuid))
+        return node
+
+    def _upstream(self, plan: PlanRecord, index: int) -> dict[int, Prediction]:
+        """Approved predictions, with the shapes the producing task observed in its real outputs
+        replacing the predicted ones."""
+        out: dict[int, Prediction] = {}
+        for j in range(index):
+            prediction = prediction_from_json(plan.resolved[j]["predicted"])
+            pid = plan.step_pids[j]
+            if pid is not None:
+                observed = self._task(plan, j).observed_shapes(orm.load_node(uuid=pid))
+                prediction.shapes.update(observed)
+            out[j] = prediction
+        return out
+
+    def _step_output(self, plan: PlanRecord, ref: StepRef) -> Any:
+        pid = plan.step_pids[ref.step]
+        if pid is None:
+            raise _Blocked(f"step {ref.step} has not been submitted")
+        outputs = self._outputs(pid)
+        if ref.output not in outputs:
+            raise _Blocked(f"step {ref.step} produced no output {ref.output!r}")
+        return outputs[ref.output]
+
+    def _outputs(self, pid: str) -> dict[str, Any]:
+        node = orm.load_node(uuid=pid)
+        return {
+            link.link_label: link.node
+            for link in node.base.links.get_outgoing().all()
+            if link.link_type in (LinkType.CREATE, LinkType.RETURN)
+        }
+
+    def _find_process(self, plan_id: str, index: int) -> Any:
+        """A process already submitted for this step but not recorded (crash recovery)."""
+        qb = orm.QueryBuilder()
+        qb.append(orm.ProcessNode, filters={"extras.plan_id": plan_id, "extras.step": index})
+        found = qb.all(flat=True)
+        if not found:
+            return None
+        return max(found, key=lambda node: node.pk)
+
+    def _record_pid(self, plan_id: str, index: int, node: Any, kind: str) -> None:
+        plan = self._plan(plan_id)
+        pids = list(plan.step_pids)
+        pids[index] = node.uuid
+        self.plans.update(plan_id, step_pids=pids)
+        self.plans.add_event(
+            plan_id, kind, {"step": index, "process_uuid": node.uuid, "pk": node.pk}
+        )
+
+    def _pause(
+        self, plan_id: str, reason: str, code: str, detail: dict[str, Any] | None = None
+    ) -> None:
+        self.plans.update(plan_id, **lifecycle.paused_updates(reason, code))
+        self.plans.add_event(plan_id, "paused", {"reason": reason, "code": code, **(detail or {})})
+
+    # ---- plan state --------------------------------------------------------------------
+
+    def _plan(self, plan_id: str) -> PlanRecord:
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            raise TaskError(
+                [
+                    Issue(
+                        code="unknown_plan",
+                        message=f"no plan {plan_id!r}",
+                        field="plan_id",
+                        hint="call list_chains to find plan ids",
+                    )
+                ],
+                status=404,
+            )
+        return plan
+
+    def _task(self, plan: PlanRecord, index: int) -> Task:
+        step = StepSpec.model_validate(plan.spec["steps"][index])
+        return self.registry.get(step.task_id, step.version)
+
+    def _snapshot(self, plan: PlanRecord) -> list[_Step]:
+        return [self._snap(plan, index) for index in range(len(plan.step_pids))]
+
+    def _snap(self, plan: PlanRecord, index: int) -> _Step:
+        task_id = plan.spec["steps"][index]["task_id"]
+        pid = plan.step_pids[index]
+        if pid is None:
+            return _Step(index, task_id, "created", None, "created")
+        node = orm.load_node(uuid=pid)
+        raw = derive_status(node)
+        flags: dict[str, bool | None] = {}
+        outcome = None
+        if raw in TERMINAL_STATES:
+            task = self._task(plan, index)
+            flags = task.flags(node)
+            if raw in ("finished", "failed"):
+                outcome = task.classify(node)
+        blocking = lifecycle.blocking_flags(plan, index, flags, outcome)
+        state = lifecycle.effective_state(raw, outcome, blocking)
+        return _Step(index, task_id, raw, outcome, state, node, flags, blocking)
+
+    def _derived(self, plan: PlanRecord, steps: list[_Step]) -> str:
+        return lifecycle.derived_state(plan, [s.state for s in steps])
+
+    def _sync(self, plan_id: str, steps: list[_Step] | None = None) -> str:
+        plan = self._plan(plan_id)
+        if plan.state == "superseded":
+            return plan.state
+        if steps is None:
+            steps = self._snapshot(plan)
+        state = self._derived(plan, steps)
+        if state != plan.state:
+            self.plans.update(plan_id, state=state)
+        return state
+
+    def _daemon_running(self) -> bool | None:
+        """True or False from the daemon probe; None when `settings.daemon_check` is off."""
+        if not self.settings.daemon_check:
+            return None
+        return bool(self._daemon_probe())
+
+
+def _verdict(snap: _Step) -> tuple[str, str | None]:
+    exit_code = snap.node.exit_status if snap.node is not None else None
+    return lifecycle.step_verdict(snap.index, snap.raw, snap.outcome, exit_code, snap.blocking)
+
+
+def _pause_code(raw: str) -> str:
+    return PAUSE_NEEDS_ATTENTION if raw == "needs_attention" else PAUSE_FLAGS
+
+
+def _grown_quantities(approved: ResolvedStep, prediction: Prediction) -> str | None:
+    """A message naming each quantity that now exceeds its approved value, or None."""
+    before = approved.predicted.get("quantities", {})
+    grown = [
+        f"{name} is now {value:g}, but {before[name]:g} was approved"
+        for name, value in prediction.quantities.items()
+        if name in before and value > before[name]
+    ]
+    return "; ".join(grown) or None
+
+
+def _failed_flags(step: _Step) -> list[str]:
+    """Flags that are false for a step, with the partial outcome named first when there is one."""
+    names = [lifecycle.PARTIAL_FLAG] if step.outcome == "partial" else []
+    return names + [name for name, value in step.flags.items() if value is False]
+
+
+def _age_seconds(node: Any) -> float:
+    ctime = node.ctime
+    if ctime.tzinfo is None:
+        ctime = ctime.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - ctime).total_seconds()

@@ -1,44 +1,31 @@
-# Example policy (handoff section 8). Point policy_path in config.yaml at a copy of this file.
-# Limits and licence checks are hard gates: a plan that breaks one is rejected with a hint.
+# Example policy (handoff section 6.1). Point policy_path in config.yaml at a copy of this file.
+# Targets, limits and allowlists are hard gates: a plan that breaks one is rejected with a hint.
 
-# true: models with hosted_use_allowed: false are blocked.
-# false: they are allowed. Set this only if the deployment is licensed for that use.
-hosted: true
-
-# Max steps that may be active (submitted and not yet finished) per target, across all plans. A step
-# over the limit waits as `queued` (the plan stays running); waiting plans start in approval order.
-# null means unlimited. Default when a target is not listed: local 1, others unlimited. MD threads are
-# capped per job by JANUS_CPUS in deploy/.env, so with local 1 that bounds the cores the local host runs.
-concurrency:
-  local: 1
-  scarf: 50
-
+# Keyed by task_id@version. A task version with no entry cannot be proposed, and a new version
+# inherits nothing from an older one, so each version needs its own entry.
+#
+# targets: targets the task may run on (names from the targets: section of config.yaml). Every
+#   code role the task needs must be mapped on each target listed, or proposals fail with
+#   missing_role_code (the example scarf target maps only pw, so only pw tasks may list it).
+# default_target: used when a step does not name a target. Must be one of targets.
+# limits: ceilings on named quantities that the task reports in its prediction. The values
+#   come only from this file. A quantity that the task does not report is not checked.
+# allow: allowed values for the task's allowlisted fields, by allowlist name. A value outside
+#   its list is rejected, and so is a field whose allowlist is missing here (fails closed).
+#   Only some models are allowlisted because their licences differ: the MACE-MP-0 checkpoint
+#   is MIT-licensed, while MACE-MATPES-0 and MACE-MH-1 are under the Academic Software License,
+#   so they stay off the list until the deployment is licensed for them.
 tasks:
-  md.mlip.v1:
-    targets: [local, scarf]
-    default: local
-    max_natoms: 200
-    max_steps: 100000
-  exafs.ensemble.v1:
-    targets: [local, scarf]
-    default: local
-    max_feff_jobs: 2000  # selected frames x absorber sites, counted before approval
-  dft.scf.v1:
+  md.mlip.v1@1:
     targets: [local]
-    default: local
-
-# MACE-MP-0 checkpoints are MIT. MACE-MATPES-0 and MACE-MH-1 are under the Academic Software
-# License and stay blocked for hosted use.
-models:
-  mace-mp-0-medium:
-    family: mace
-    licence: MIT
-    hosted_use_allowed: true
-  mace-matpes-0:
-    family: mace
-    licence: ASL
-    hosted_use_allowed: false
-  mace-mh-1:
-    family: mace
-    licence: ASL
-    hosted_use_allowed: false
+    default_target: local
+    limits: {natoms: 200, steps: 100000}
+    allow: {model: [mace-mp-0-medium]}
+  exafs.ensemble.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {feff_jobs: 2000}  # selected frames x absorber sites, counted before approval
+  dft.scf.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300}

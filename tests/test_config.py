@@ -20,16 +20,75 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def _minimal_yaml() -> str:
+    return (
+        "profile: p\n"
+        "plan_db: a.sqlite\n"
+        "policy_path: policy.yaml\n"
+        "agent_token_file: agent.token\n"
+        "approver_token_file: approver.token\n"
+    )
+
+
 def test_example_preset_loads():
     settings = load_settings(PRESET)
     assert settings.profile == "aiida-tasks"
-    assert settings.codes == {
+    assert set(settings.targets) == {"local", "scarf"}
+    assert settings.targets["local"].codes == {
         "janus": "janus@localhost",
         "feff": "feff@localhost",
         "python": "python@localhost",
         "pw": "pw@localhost",
     }
+    assert settings.targets["scarf"].codes == {"pw": "pw@scarf"}
     assert settings.daemon_check is True
+
+
+def test_targets_are_named_from_their_keys(tmp_path):
+    path = _write(
+        tmp_path / "c.yaml",
+        _minimal_yaml()
+        + "targets:\n  local:\n    computer: localhost\n  hpc:\n    computer: hpc\n",
+    )
+    settings = load_settings(path)
+    assert settings.targets["local"].name == "local"
+    assert settings.targets["hpc"].name == "hpc"
+    assert settings.targets["hpc"].computer == "hpc"
+    assert settings.targets["hpc"].codes == {}
+    assert settings.targets["hpc"].max_concurrent is None
+
+
+def test_target_defaults_to_no_targets(tmp_path):
+    assert load_settings(_write(tmp_path / "c.yaml", _minimal_yaml())).targets == {}
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_max_concurrent_below_one_is_rejected(tmp_path, value):
+    text = (
+        _minimal_yaml()
+        + f"targets:\n  local:\n    computer: localhost\n    max_concurrent: {value}\n"
+    )
+    with pytest.raises(ValidationError, match="max_concurrent"):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+def test_max_concurrent_null_means_unlimited(tmp_path):
+    text = (
+        _minimal_yaml() + "targets:\n  local:\n    computer: localhost\n    max_concurrent: null\n"
+    )
+    assert load_settings(_write(tmp_path / "c.yaml", text)).targets["local"].max_concurrent is None
+
+
+def test_empty_computer_is_rejected(tmp_path):
+    text = _minimal_yaml() + "targets:\n  local:\n    computer: ''\n"
+    with pytest.raises(ValidationError):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+def test_target_without_computer_is_rejected(tmp_path):
+    text = _minimal_yaml() + "targets:\n  local:\n    codes: {pw: pw@localhost}\n"
+    with pytest.raises(ValidationError):
+        load_settings(_write(tmp_path / "c.yaml", text))
 
 
 def test_explicit_path_and_user_expansion(tmp_path):
@@ -43,7 +102,7 @@ def test_explicit_path_and_user_expansion(tmp_path):
     )
     settings = load_settings(path)
     assert settings.plan_db == Path("~/plans.sqlite").expanduser()
-    assert settings.codes == {}
+    assert settings.targets == {}
     assert settings.mp_api_key_env == "MP_API_KEY"
 
 
@@ -71,8 +130,8 @@ def test_unknown_key_is_rejected(tmp_path):
         load_settings(path)
 
 
-def test_unknown_code_role_is_rejected(tmp_path):
-    text = PRESET.read_text().replace("  python: python@localhost", "  vasp: vasp@localhost")
+def test_unknown_target_key_is_rejected(tmp_path):
+    text = _minimal_yaml() + "targets:\n  local:\n    computer: localhost\n    codex: {}\n"
     with pytest.raises(ValidationError):
         load_settings(_write(tmp_path / "c.yaml", text))
 

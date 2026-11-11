@@ -1,43 +1,87 @@
-"""Task discovery through the `aiida_tasks.tasks` entry-point group (handoff section 7)."""
+"""Plugin discovery through the `aiida_tasks.tasks` and `aiida_tasks.views` entry-point groups.
+
+Tasks are keyed by (id, version) and every version must be named explicitly. Each task gets a
+fingerprint over its declarations and the distribution that provided it (handoff sections 6.2
+and D3). A broken entry point is delisted and logged, never fatal. Entry points that claim the
+same key are all delisted, so shadowing never picks a winner.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass
 from importlib.metadata import entry_points
+from typing import Any
+
+from pydantic import BaseModel
 
 from aiida_tasks.models import Issue, TaskError
-from aiida_tasks.tasks.base import Task
+from aiida_tasks.task import Task, View
 
 log = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "aiida_tasks.tasks"
+VIEW_ENTRY_POINT_GROUP = "aiida_tasks.views"
+UNKNOWN_DISTRIBUTION = ("unknown", "0")
+
+
+@dataclass(frozen=True)
+class _TaskEntry:
+    task: Task
+    distribution: tuple[str, str]
+    fingerprint: str
 
 
 class Registry:
     """Every loadable task, one instance per (id, version).
 
-    Entry points are loaded when the registry is built. One that fails to load, or that
-    duplicates an (id, version) already loaded, is recorded in `delisted` and skipped.
+    `entries` replaces the installed entry points when given (objects with `name`, `load()`
+    and `dist`). Entries that fail to load, or that share an (id, version) with another, are
+    recorded in `delisted` and skipped.
     """
 
-    def __init__(self, group: str = ENTRY_POINT_GROUP) -> None:
+    def __init__(
+        self, group: str = ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
+    ) -> None:
         self.delisted: dict[str, str] = {}
-        self._tasks: dict[str, dict[int, Task]] = {}
-        for ep in entry_points(group=group):
-            try:
-                task = _instantiate(ep.load())
-            except Exception as exc:
-                self._delist(ep.name, exc)
-                continue
-            versions = self._tasks.setdefault(task.id, {})
-            if task.version in versions:
-                self._delist(ep.name, ValueError(f"duplicate {task.id} version {task.version}"))
-                continue
-            versions[task.version] = task
+        found = _discover(
+            entries if entries is not None else entry_points(group=group),
+            _load_task,
+            self.delisted,
+        )
+        self._tasks: dict[str, dict[int, _TaskEntry]] = {}
+        for (task_id, version), entry in found.items():
+            self._tasks.setdefault(task_id, {})[version] = entry
 
-    def get(self, task_id: str, version: int | None = None) -> Task:
-        """The given version, or the highest loaded version when `version` is None."""
+    def get(self, task_id: str, version: int) -> Task:
+        return self._entry(task_id, version).task
+
+    def list(self) -> list[Task]:
+        """Every loaded task, sorted by id then version."""
+        return [
+            self._tasks[task_id][version].task
+            for task_id in sorted(self._tasks)
+            for version in sorted(self._tasks[task_id])
+        ]
+
+    def fingerprint(self, task: Task) -> str:
+        return self._entry(task.id, task.version).fingerprint
+
+    def distribution(self, task: Task) -> tuple[str, str]:
+        return self._entry(task.id, task.version).distribution
+
+    @property
+    def taskset_hash(self) -> str:
+        """sha256 over the sorted `id:version:fingerprint` lines of the loaded tasks."""
+        entries = sorted(
+            f"{task.id}:{task.version}:{self.fingerprint(task)}" for task in self.list()
+        )
+        return hashlib.sha256("\n".join(entries).encode()).hexdigest()
+
+    def _entry(self, task_id: str, version: int) -> _TaskEntry:
         versions = self._tasks.get(task_id)
         if not versions:
             raise TaskError(
@@ -51,8 +95,6 @@ class Registry:
                 ],
                 status=404,
             )
-        if version is None:
-            return versions[max(versions)]
         if version not in versions:
             raise TaskError(
                 [
@@ -67,23 +109,94 @@ class Registry:
             )
         return versions[version]
 
-    def list(self) -> list[Task]:
-        """Every loaded task, sorted by id then version."""
-        return [
-            self._tasks[task_id][version]
-            for task_id in sorted(self._tasks)
-            for version in sorted(self._tasks[task_id])
-        ]
 
-    @property
-    def taskset_hash(self) -> str:
-        """sha256 over the sorted `id:version` lines of the loaded tasks."""
-        entries = sorted(f"{task.id}:{task.version}" for task in self.list())
-        return hashlib.sha256("\n".join(entries).encode()).hexdigest()
+class ViewRegistry:
+    """Every loadable view, one instance per name. Loaded and delisted like `Registry`."""
 
-    def _delist(self, name: str, exc: Exception) -> None:
-        self.delisted[name] = f"{type(exc).__name__}: {exc}"
-        log.warning("delisted task entry point %s: %s", name, self.delisted[name], exc_info=exc)
+    def __init__(
+        self, group: str = VIEW_ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
+    ) -> None:
+        self.delisted: dict[str, str] = {}
+        self._views: dict[str, View] = _discover(
+            entries if entries is not None else entry_points(group=group),
+            _load_view,
+            self.delisted,
+        )
+
+    def get(self, name: str) -> View:
+        if name not in self._views:
+            raise TaskError(
+                [
+                    Issue(
+                        code="unknown_view",
+                        message=f"no view {name!r}",
+                        field="name",
+                        hint=f"use one of the loaded views: {sorted(self._views)}",
+                    )
+                ],
+                status=404,
+            )
+        return self._views[name]
+
+    def list(self) -> list[View]:
+        return [self._views[name] for name in sorted(self._views)]
+
+    def for_node(self, node: Any) -> list[View]:
+        """The views that can render `node`. A view whose `applies` raises is logged and skipped."""
+        found = []
+        for view in self.list():
+            try:
+                if view.applies(node):
+                    found.append(view)
+            except Exception:
+                log.warning("view %s failed on node; skipped", view.name, exc_info=True)
+        return found
+
+
+def _discover[K: Hashable, V](
+    entries: Iterable[Any],
+    build: Callable[[Any], tuple[K, V]],
+    delisted: dict[str, str],
+) -> dict[K, V]:
+    """Build every entry, then keep only keys that exactly one entry claims."""
+    claims: dict[K, list[tuple[str, V]]] = {}
+    for ep in entries:
+        try:
+            key, value = build(ep)
+        except Exception as exc:
+            _delist(delisted, ep.name, exc)
+            continue
+        claims.setdefault(key, []).append((ep.name, value))
+    kept: dict[K, V] = {}
+    for key, found in claims.items():
+        if len(found) > 1:
+            names = ", ".join(name for name, _ in found)
+            for name, _ in found:
+                _delist(delisted, name, ValueError(f"duplicate {key!r} claimed by: {names}"))
+        else:
+            kept[key] = found[0][1]
+    return kept
+
+
+def _delist(delisted: dict[str, str], name: str, exc: Exception) -> None:
+    delisted[name] = f"{type(exc).__name__}: {exc}"
+    log.warning("delisted entry point %s: %s", name, delisted[name], exc_info=exc)
+
+
+def _load_task(ep: Any) -> tuple[tuple[str, int], _TaskEntry]:
+    task = _instantiate(ep.load())
+    distribution = _distribution(ep)
+    entry = _TaskEntry(task, distribution, _fingerprint(task, distribution))
+    return (task.id, task.version), entry
+
+
+def _load_view(ep: Any) -> tuple[str, View]:
+    cls = ep.load()
+    if not (isinstance(cls, type) and issubclass(cls, View)):
+        raise TypeError(f"{cls!r} is not a View subclass")
+    if not isinstance(getattr(cls, "name", None), str) or not cls.name:
+        raise TypeError(f"{cls.__name__} must define a non-empty string name")
+    return cls.name, cls()
 
 
 def _instantiate(cls: object) -> Task:
@@ -93,4 +206,41 @@ def _instantiate(cls: object) -> Task:
         getattr(cls, "version", None), int
     ):
         raise TypeError(f"{cls.__name__} must define string id and integer version")
+    if not (isinstance(cls.input_model, type) and issubclass(cls.input_model, BaseModel)):
+        raise TypeError(f"{cls.__name__}.input_model must be a pydantic BaseModel subclass")
+    if not isinstance(cls.output_types, dict):
+        raise TypeError(f"{cls.__name__}.output_types must be a dict")
+    if not callable(getattr(cls, "process_class", None)):
+        raise TypeError(f"{cls.__name__} must define process_class")
     return cls()
+
+
+def _distribution(ep: Any) -> tuple[str, str]:
+    dist = getattr(ep, "dist", None)
+    if dist is None:
+        return UNKNOWN_DISTRIBUTION
+    return dist.name, dist.version
+
+
+def _fingerprint(task: Task, distribution: tuple[str, str]) -> str:
+    payload = {
+        "id": task.id,
+        "version": task.version,
+        "input_schema": task.input_model.model_json_schema(),
+        "output_types": task.output_types,
+        "quantities": list(task.quantities),
+        "code_roles": list(task.code_roles),
+        "optional_code_roles": list(task.optional_code_roles),
+        "structure_field": task.structure_field,
+        "supercell_field": task.supercell_field,
+        "ref_fields": task.ref_fields,
+        "allowlisted_fields": task.allowlisted_fields,
+        "targets": list(task.targets),
+        "pins": task.pins,
+        "distribution": {"name": distribution[0], "version": distribution[1]},
+    }
+    try:
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"{task.id}: fingerprint declarations are not plain JSON: {exc}") from exc
+    return hashlib.sha256(canonical.encode()).hexdigest()
