@@ -14,10 +14,12 @@ Everything runs in containers: PostgreSQL, RabbitMQ, the AiiDA daemon, the aiida
 - Checkouts next to this repo (paths are set in `deploy/.env`):
   - `aiida-feff` with the `agent-api` modules (`FEFF_SRC`, default `../../stfc_aiida-feff`);
   - `aiida-mlip` main, 0.6 once released (`MLIP_SRC`, default `../../aiida-mlip`);
-  - `md-exafs` 0.3.1 or later, which provides the plot-ready results series (`MDEXAFS_SRC`, default
-    `../../md-exafs`). It is installed after aiida-feff so it replaces the released md-exafs.
+  - `md-exafs` 0.3.1 or later, which provides `archive_series` for the `exafs-series` view. It is installed after
+    aiida-feff so it replaces the released md-exafs. `MDEXAFS_SRC` is a local checkout path, or a git URL pinned to
+    a commit (`https://github.com/stfc/alc-dls-exafs.git#<sha>`). The VM setup uses the pinned GitHub commit, so
+    md-exafs is not synced there.
 
-  All three are copied into the runtime image. Nothing is installed on the host.
+  All are copied into the runtime image. Nothing is installed on the host.
 
 ## One-time host setup
 
@@ -55,7 +57,16 @@ The MD task also needs the janus image. Build it once (it is not started by `up`
 docker compose -f deploy/docker-compose.yml --profile build build janus-image
 ```
 
-The EXAFS task does not need it.
+The DFT task (`dft.scf.v1`) needs the QE image, built from `deploy/qe/Dockerfile` (QE 7.4.1, MPICH, OpenMP,
+ScaLAPACK, ELPA, GIPAW; CPU only). It is also built on demand and not started by `up`. The first build compiles
+QE and takes a while:
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile build build qe-image
+```
+
+The daemon starts it through `deploy/qe-docker.sh`, and the MPI ranks run inside it (see `deploy/mpirun-docker.sh`).
+The NVIDIA NGC QE image is a GPU build and does not run on a CPU host. The EXAFS task needs neither image.
 
 ## Tokens
 
@@ -63,7 +74,7 @@ Two bearer tokens live in the `aiida_config` volume, mode 0600:
 
 | File | Who holds it | Covers |
 |---|---|---|
-| `/config/agent.token` | the agent or MCP client | search, propose, check, list, results |
+| `/config/agent.token` | the agent or MCP client | search, propose, check, list, results, views |
 | `/config/approver.token` | the person at the VM only | approve, continue, stop |
 
 Read them only when you need them:
@@ -74,6 +85,45 @@ docker compose -f deploy/docker-compose.yml exec service cat /config/approver.to
 ```
 
 Never put the approver token in an agent's config, a chat, or a tool argument.
+
+## Targets and policy
+
+The operator owns two files in the `aiida_config` volume: `config.yaml` (targets, paths, token files) and
+`policy.yaml` (what each task version may do). `entrypoint-init.sh` writes them from the presets in
+`src/aiida_tasks/presets/` the first time, and never overwrites them. Edit them in the volume, then restart
+`service` and `daemon`. `doctor` checks both against the loaded tasks.
+
+A target is a compute place. Each entry names its computer, its code for every role a task declares, and its
+scheduler options. A role entry replaces `default` for that role:
+
+```yaml
+targets:
+  scarf:
+    computer: scarf
+    codes: {pw: pw@scarf}
+    resources:
+      default: {num_machines: 1, num_mpiprocs_per_machine: 32, queue_name: short}
+      pw: {num_machines: 2, num_mpiprocs_per_machine: 32}
+    max_concurrent: 4        # active steps on this target across all plans; null for no limit
+```
+
+Resource keys are flat, and the service splits them into AiiDA's shape. Only the operator sets queues, partitions,
+`prepend_text` and environment. A task can override `max_wallclock_seconds` and the machine and MPI counts only.
+
+Policy is keyed `task_id@version`. A task version with no entry cannot be proposed, and a new version inherits
+nothing:
+
+```yaml
+tasks:
+  md.mlip.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 200, steps: 100000}
+    allow: {model: [mace-mp-0-medium]}
+```
+
+`limits` name quantities that the task reports, and `allow` lists values for the task's allowlisted fields. An
+allowlist missing from the entry fails closed.
 
 ## Connect a client
 
@@ -117,9 +167,9 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 
 ## Compute slots and the MD core budget
 
-- `concurrency` in the policy file caps the active steps per target across all plans (`local: 1` by default).
-  A step over the cap waits as `queued` (`check` returns `queued: true` and `queued_reason`); the plan stays
-  `running`. Waiting plans start in approval order, and `stop` works while queued.
+- `targets.<name>.max_concurrent` in `config.yaml` caps the active steps on that target across all plans (2 for
+  `local` in the example). A step over the cap waits as `queued` (`check` returns `queued: true` and
+  `queued_reason`); the plan stays `running`. `stop` works while queued.
 - `JANUS_CPUS` in `deploy/.env` (default 8) caps the cores of each MD job (`--cpus`, and `OMP_NUM_THREADS` and
   `MKL_NUM_THREADS`, unless `JANUS_THREADS` is set). It is read when the daemon starts, so after changing it,
   recreate the daemon once no MD job is running: `docker compose $P up -d --no-deps daemon`.
@@ -127,8 +177,9 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 ## Smoke test
 
 1. `curl -fsS http://127.0.0.1:8765/health` returns OK.
-2. `docker compose -f deploy/docker-compose.yml exec service aiida-tasks doctor` reports the profile, broker,
-   daemon and codes.
+2. `docker compose -f deploy/docker-compose.yml exec service aiida-tasks doctor --pretty` reports the config, tokens,
+   tasks, policy, profile, daemon, broker, every target code, and each task on each target it may run on. Exit 1
+   when any check fails.
 3. `docker compose -f deploy/docker-compose.yml exec service verdi status` shows PostgreSQL and RabbitMQ.
 4. Search for tasks with the agent token:
    `curl -fsS -H "Authorization: Bearer $AGENT" -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8765/search_tasks`
@@ -136,19 +187,25 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 5. Propose a small EXAFS run, approve it, then `check` until it finishes. Use `/openapi.json` for the
    PlanSpec shape.
 
-## Results series (plots)
+## Views (plots of results)
 
-`GET /results/{uuid}/series` (agent or approver token) takes the workchain or its `archive` output UUID:
+A finished `exafs.ensemble.v1` step lists its views in `views` of `GET /results/{uuid}` (agent or approver
+token). The `series` view is the one served now:
 
-- `format=series` (default) or `format=vega-lite` with `view=chi_k|chi_r|sites|frames` (chi_k by default).
-  `max_frames` (1 to 50, default 20) and `max_sites` (1 to 100, default 50) cap the per-frame and
-  per-site spectra. A response over 8 MiB is 413 `series_too_large`; request a smaller breakdown.
-  The overall average is always included.
-- Optional Fourier-transform parameters: `kmin`, `kmax`, `dk`, `rmax` (floats; rmax at most 30 A),
-  `window` (hanning, parzen, welch, gaussian, sine or kaiser) and `kweight` (integer 0 to 4). Supply
-  any subset; omit them all to use the archive's stored values. The response then has
-  `ft_params_source: "request"`.
-- Invalid or non-numeric values are 422 with one issue per problem (`invalid_ft_params`, naming the field).
+```bash
+curl -fsS -H "Authorization: Bearer $AGENT" \
+  "http://127.0.0.1:8765/results/<uuid>/views/series?format=vega-lite&view=chi_k"
+```
+
+- The uuid can be the workchain's or its `archive` output's. `format=series` (default) returns the plot-ready
+  data; `format=vega-lite` with `view=chi_k|chi_r|sites|frames` returns one Vega-Lite spec (chi_k by default).
+- `max_frames` (1 to 50) and `max_sites` (1 to 100) cap the per-frame and per-site spectra. A response over 8 MiB
+  is 413 `series_too_large`; request a smaller breakdown.
+- Fourier-transform parameters: `kmin`, `kmax`, `dk`, `rmax`, `window` and `kweight`. Supply any subset; omit them
+  to use the archive's stored values.
+- Bad parameters are 422 with one issue per field (`invalid_ft_params`, `invalid_view`, `invalid_max_frames`, ...).
+  A view that does not apply to the node is 409.
+- `aiida-tasks view <uuid> series --param view=chi_k` does the same from the CLI.
 
 ## Operations
 
@@ -162,11 +219,16 @@ Continue a paused plan or stop one the same way (`continue`, `stop`).
 | Symptom | Cause and fix |
 |---|---|
 | `POSTGRES_PASSWORD must be set` | `deploy/.env` is missing or incomplete. |
-| Build fails with "build context ... not found" | `FEFF_SRC`, `MLIP_SRC` or `MDEXAFS_SRC` in `deploy/.env` does not point at a checkout. |
+| Build fails with "build context ... not found" | `FEFF_SRC`, `MLIP_SRC` or `MDEXAFS_SRC` in `deploy/.env` does not point at a checkout or a reachable git URL. |
 | `init` exits non-zero | `docker compose ... logs init`. |
 | `permission denied ... docker.sock` in the daemon or service | Set `DOCKER_GID` to the host's docker group (`getent group docker`), then `up -d` again. |
 | Daemon exits with code 137 | Out of memory. Check `free -h` and `docker stats`; the host needs at least 8 GB free. Restart policy brings it back. |
-| MD step fails with "image not found" | The janus image is not built: `--profile build build janus-image`. |
+| `md.mlip.v1` is `unavailable` in `search_tasks` with a janus message | The janus image is not built (`--profile build build janus-image`), or its janus-core is outside aiida-mlip's range. `doctor` shows the same reason. |
+| A `dft.scf.v1` step fails at once with exit 305 (402 on the workchain) and `mpirun: command not found` in the calculation's `_scheduler-stderr.txt` | The daemon image has no MPI. It installs `deploy/mpirun-docker.sh` as `/usr/local/bin/mpirun`, which hands the rank count to `qe-docker`, and the ranks start inside the QE container. An image built before that change lacks it: rebuild (`docker compose $P build`) and `up -d`. Read it with `docker compose $P exec service verdi -p aiida-tasks calcjob outputcat <pk> _scheduler-stderr.txt`. |
+| A `dft.scf.v1` step fails with exit 305 and `Failed to verify GPU driver` (or `error in Message Passing (mp) module`, code 9035) | The code uses a GPU build of QE (the NVIDIA NGC image). Use the CPU image built from `deploy/qe/Dockerfile` (`aiida-tasks-qe:7.4.1`): build it (`--profile build build qe-image`), then re-run `init` so `compute apply` points `pw@localhost` at it (`docker compose $P up -d`). |
+| `dft.scf.v1` is `unavailable` with `pseudo_family_missing` | The SSSP family is not in the profile (`init` could not download it, or the profile is older than this step): `docker compose $P exec service aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency`, or `docker compose $P run --rm init`. `search_tasks` and `doctor` pick it up within a minute (preflight is cached for 60 s). |
+| Propose fails with `missing_role_code` | The target has no code for a role the task needs. Add it under `targets.<name>.codes` in `config.yaml`, then `doctor`. |
+| Approve refused, or `paused` with `fingerprint_changed` | A task's code or declarations changed (a service or plugin upgrade) after the proposal. Propose the plan again. |
 | MD or EXAFS step cannot write its folder | The work folder is not writable by the aiida uid (`AIIDA_UID`:`AIIDA_GID`, default 1000:1000): `sudo chown -R $AIIDA_UID:$AIIDA_GID "$AIIDA_WORK_DIR"`, or set `AIIDA_UID`/`AIIDA_GID` to the owner and rebuild. |
 | `goldilocks-init` says a token is missing | The aiida-tasks `init` did not finish: `docker compose $P logs init`. |
 | `GOLDILOCKS_SRC ... must be set` | Add the goldilocks-agent checkout path to `deploy/.env`. |
@@ -178,9 +240,12 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
 `container_name`, no `external` networks or volumes. Only two loopback ports are published: `8765` (API) and
 `8080` (goldilocks UI). PostgreSQL and RabbitMQ publish nothing.
 
-1. **Sync** from the laptop (copies five trees to `/home/ubuntu/coding/goldilocks_aiida/`, never touches
-   anything else there, and never deletes the VM's `deploy/.env` or the work folder):
+1. **Sync** from the laptop (copies four trees to `$SYNC_REMOTE_ROOT` on the VM, never touches
+   anything else there, and never deletes the VM's `deploy/.env` or the work folder). The script has no
+   personal defaults: set the variables first (`<vm>` is your ssh host alias for the VM):
    ```bash
+   export SYNC_VM=<vm> SYNC_REMOTE_ROOT=/home/ubuntu/coding/goldilocks_aiida
+   export AIIDA_FEFF_SRC=<path to aiida-feff> AIIDA_MLIP_SRC=<path to aiida-mlip> GOLDILOCKS_SRC=<path to goldilocks-agent>
    scripts/sync-to-vm.sh --dry-run   # first, to see the changes
    scripts/sync-to-vm.sh
    ```
@@ -196,10 +261,10 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
    P="-p goldilocks_aiida -f deploy/docker-compose.yml -f deploy/docker-compose.goldilocks.yml --env-file deploy/.env"
    docker compose $P build
    docker compose $P --profile build build janus-image   # MD task
-   docker pull nvcr.io/hpc/quantum_espresso:qe-7.3.1     # DFT task; add `docker login nvcr.io` if denied
+   docker compose $P --profile build build qe-image      # DFT task (QE 7.4.1, CPU); slow the first time
    ```
    Before the first build, check that nothing else on the VM already uses the image tags
-   `aiida-tasks-runtime`, `aiida-tasks-janus` or `goldilocks-aiida-prototype`: `docker image ls | grep -E 'aiida|goldilocks'`.
+   `aiida-tasks-runtime`, `aiida-tasks-janus`, `aiida-tasks-qe` or `goldilocks-aiida-prototype`: `docker image ls | grep -E 'aiida|goldilocks'`.
    If `AIIDA_UID` or `AIIDA_GID` change, rebuild: they are build arguments.
 4. **Up**:
    ```bash
@@ -209,10 +274,14 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
    ```
    `init` creates the profile and the tokens. `goldilocks-init` then copies the tokens into goldilocks' own
    volume (mode 0600, owned by the goldilocks user) and adds the `[aiida_tasks]` section to its `config.toml`.
-   Re-running `up -d` is safe.
+   Re-running `up -d` is safe. `init` also installs the SSSP 1.3 PBEsol efficiency pseudopotential family that
+   `dft.scf.v1` pins (`aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency`, downloaded from the Materials
+   Cloud Archive, so `init` needs internet). It skips the install when the family exists. A failed download is
+   only a warning in the `init` log: the stack still starts and `dft.scf.v1` stays `unavailable` until you
+   install the family by hand (see Troubleshooting). Check it with `docker compose $P exec service aiida-pseudo list`.
 5. **Open the UI** from the laptop through an SSH tunnel, then browse to <http://127.0.0.1:8080>:
    ```bash
-   ssh -L 8080:127.0.0.1:8080 stfccloud
+   ssh -L 8080:127.0.0.1:8080 <vm>
    ```
 6. **LLM key**: in the goldilocks settings panel, enter the key for the provider you want (Anthropic, Google or
    OpenAI) and choose its model. The key is saved in `config.toml` in the `goldilocks_home` volume, mode 0600.
@@ -237,7 +306,7 @@ For a VM that also runs unrelated containers. Everything is project-scoped (`-p 
    > give me the approval link and wait for my go-ahead.
 
    The Cu input needs `MP_API_KEY` in `deploy/.env`. To approve, open `approve_url` through
-   `ssh -L 8765:127.0.0.1:8765 stfccloud` and paste the approver token, which is printed by
+   `ssh -L 8765:127.0.0.1:8765 <vm>` and paste the approver token, which is printed by
    `docker compose $P exec service cat /config/approver.token`. Approval is a person's decision, not the agent's.
 8. **Tear down only this project**:
    ```bash
