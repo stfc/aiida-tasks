@@ -1,8 +1,8 @@
 # aiida-tasks
 
-Prototype of the service in `docs/handoff.md` (read it; section numbers below refer to it).
-Everything runs in containers. **Never install anything on the host** (no pip/uv/venv/brew).
-Never push to GitHub.
+Prototype of the service in `docs/handoff.md` (read it; the "Refactor outcome" section at its end is
+the current contract). Everything runs in containers. **Never install anything on the host** (no
+pip/uv/venv/brew). Never push to GitHub.
 
 ## Running things
 
@@ -13,9 +13,9 @@ podman run --rm -v $PWD:/app aiida-tasks-dev:latest ruff check src tests   # if 
 ```
 
 The host repo is bind-mounted over `/app`; the install is editable, so new `.py` files are picked
-up without a rebuild. New entry points or dependencies need `make build`. Podman machine has 2GiB
-RAM: unit tests only, use the in-process `aiida_profile` fixture (`aiida.tools.pytest_fixtures`,
-sqlite backend, no broker). Do not start RabbitMQ/Postgres in tests.
+up without a rebuild. New entry points, entry-point groups or dependencies need `make build`. Podman
+machine has 2GiB RAM: unit tests only, use the in-process `aiida_profile` fixture
+(`aiida.tools.pytest_fixtures`, sqlite backend, no broker). Do not start RabbitMQ/Postgres in tests.
 The image is arm64 on the Mac. The bundled FEFF binary is x86_64-only, so real FEFF cannot run
 there; tests use a fake FEFF script as aiida-feff's own tests do (`tests/test_ensemble_run.py` in
 `/opt/aiida-feff`).
@@ -23,28 +23,52 @@ there; tests use a fake FEFF script as aiida-feff's own tests do (`tests/test_en
 ## Style
 
 Python 3.12, ruff `E,F,I`, line length 100, snake_case, domain modules (no `utils.py`), factual
-docstrings, comments only where non-obvious. Pydantic models live in `models.py`. One clear API: no
-compat shims. Tests assert behaviour, not text.
+docstrings, comments only where non-obvious. Pydantic models for wire types live in `models.py`.
+One clear API: no compat shims, no migration code, no deprecated aliases (the package is unreleased).
+Tests assert behaviour, not text.
 
-## Module map and ownership (`src/aiida_tasks/`)
+## Module map (`src/aiida_tasks/`)
+
+The **kernel** is every module here except `tasks/`, `transports/` and `presets/`. The kernel names no
+engine (no MD, MLIP, janus, EXAFS, FEFF, QE, VASP) and no code role. `tests/test_kernel_names.py`
+enforces this by scanning the source. Engine knowledge lives in `tasks/` and `presets/`.
 
 | Module | Role |
 |---|---|
-| `models.py`, `tasks/base.py` | the shared contract. Do not change signatures without telling the coordinator. |
-| `config.py` | `Settings` (pydantic) loaded from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, `agent_token_file`, `approver_token_file`, `base_url`, `codes: {role: code_label}` (roles `janus`, `feff`, `python`, `pw`), `mp_api_key_env`, `daemon_check: bool`. `load_settings(path=None)`. |
-| `auth.py` | `load_tokens(settings)`, `authenticate(authorization_header) -> "agent"|"approver"|None`, constant-time compare, files must be mode 0600 (refuse otherwise). The approver token is also accepted for agent operations. `generate_token()`. |
-| `worker.py` | `AiidaWorker`: ONE thread; `run(fn, *args, **kw)` runs `fn` on it and returns/raises. `load_profile` is called on that thread. All AiiDA access goes through it. |
-| `registry.py` | `Registry`: loads entry-point group `aiida_tasks.tasks`; a broken task is delisted and logged, never fatal. `get(task_id, version=None)`, `list()`, `taskset_hash` (sha256 of sorted `id:version`), `delisted: dict[id, error]`. |
-| `policy.py` | `Policy` from YAML (handoff section 8). `check_step(task_id, target, inputs_model, prediction) -> list[Issue]` (hard gates are `severity="error"`: max_natoms, max_steps, max_feff_jobs, target allowed, model licence/`hosted_use_allowed`), `default_target(task_id)`, `describe()`. `hosted` flag in Policy decides if `hosted_use_allowed: false` models are blocked (default: blocked). |
-| `structure.py` | `ResolvedStructure(atoms: ase.Atoms, source: dict, summary: dict)`; `resolve_structure(source: dict, supercell=(1,1,1), *, mp_fetcher=None, uuid_loader=None)` raises `TaskError`; rejects partial occupancy/disorder, empty, non-3D; `summary` has `formula, natoms, cell, pbc, supercell`; `to_structure_data(resolved) -> aiida StructureData` (unstored; keeps atom order). MP fetch uses httpx to `https://api.materialsproject.org/materials/summary/?material_ids=...&_fields=structure` with header `X-API-KEY`, injectable. |
-| `plans.py` | `PlanStore` over stdlib `sqlite3` (see below). |
-| `status.py` | `derive_status(node) -> str` (handoff section 6, step states) and `derive_plan_state` helpers. |
-| `tasks/md_mlip.py` | `MdMlipTask` (`md.mlip.v1`). |
-| `tasks/exafs_ensemble.py` | `ExafsEnsembleTask` (`exafs.ensemble.v1`). |
-| `tasks/dft_scf.py` | `DftScfTask` (`dft.scf.v1`), Quantum ESPRESSO SCF over aiida-quantumespresso. |
-| `core.py` | `AiidaTasks`: the Python API (`search_tasks, propose_run, approve, check, advance, list_chains, get_result, continue_, stop`) + `reconciler.py`. |
-| `adapters/http.py`, `adapters/mcp.py`, `adapters/cli.py`, `approve_page.html` | thin transports. |
-| `presets/*.yaml` | compute presets, example policy, example config. |
+| `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`), `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo`, `ChainSummary`, `Issue`, `TaskError`, `ErrorResponse`. |
+| `task.py` | The plugin contracts: `Task` ABC, `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)`, `StepContext`, `BuildContext`, `StepOutcome`. |
+| `config.py` | `Settings` from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, token files, `base_url`, `targets: {name: TargetConfig}`, `mp_api_key_env`, `daemon_check`, `work_dir`, `daemon_heartbeat_file`. `TargetConfig(name, computer, codes{role: label}, resources{role|default: flat options}, max_concurrent)`. `load_settings(path=None)`. |
+| `targets.py` | Per-target resolution: `resolve_target` (422 `unknown_target`), `role_issues` (missing role-to-code, names target and role), `load_codes` (AiiDA, worker thread), `resource_options`, `metadata_options` (splits the flat entry into AiiDA's shape and whitelists task overrides). |
+| `registry.py` | `Registry` over `aiida_tasks.tasks`: `get(id, version)` (version required), `list()`, `fingerprint(task)`, `distribution(task)`, `taskset_hash` (built from fingerprints), `delisted`. `ViewRegistry` over `aiida_tasks.views`: `get(name)`, `list()`, `for_node(node)`. Duplicate keys delist every claimant. |
+| `policy.py` | `Policy` from YAML, keyed `task_id@version`: `load`, `entry(id, version)`, `check_step(task, target, inputs, prediction)` (hard gates, severity error), `default_target(task)`, `describe()`, `problems(registry)` (unknown limit names, unknown allowlists, missing allowlists). |
+| `structure.py` | `ResolvedStructure`, `resolve_structure` (non-step sources; rejects partial occupancy and disorder), `resolve_node_structure`, `materialise_structure` and `supercell_node` (the kernel-owned derived `StructureData`, see Conventions), `scaled_prediction`, `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
+| `planning.py` | `Planner`: `check(PlanSpec) -> Checked` (issues, resolved steps, pinned spec, structures; stores nothing), `approval_issues`, `materialise`, `search`. Runs `Task.preflight` through `Availability`, a 60 s cache per (task, target). |
+| `lifecycle.py` | Pure state transitions over `PlanRecord`: `proposed`, `check_approvable`, `fingerprint_issues`, paused, resumed, stopped, superseded, `derived_state`, `blocking_flags`, `check_overrides`, `step_verdict`. No AiiDA imports. |
+| `plans.py` | `PlanStore` (see below) and `PlanRecord`. |
+| `execution.py` | The only module that submits processes: advance, submit with extras, per-target `max_concurrent`, reconcile, `daemon_probe_for(settings)`. |
+| `status.py` | `derive_status(node)` and `derive_plan_state`, from AiiDA process state. |
+| `results.py` | `Results(registry, views)`: `get_result`, `envelope(task, node)` (`Task.summarise` plus `views`), `describe_node`, `get_view`. |
+| `api.py` | `AiidaTasks(settings, registry, policy, plans, worker, ...)`: the single Python API. Every transport calls it. Returns the `models.py` types. |
+| `reconciler.py` | `Reconciler`: periodic `advance` on active plans, and recovery of processes whose broker tasks were lost. |
+| `ops.py` | Data only: `OPERATIONS` (`Operation(name, scope "agent"|"approver", method, path, mcp_name, cli_name)`) and `PAGE_ROUTES`. The only place that says which operations are approver-only. |
+| `auth.py` | `load_tokens`, `authenticate`, `permits` (the approver token also satisfies agent operations), constant-time compare, 0600 check, `generate_token`. |
+| `worker.py` | `AiiDAWorker`: ONE thread. `run(fn, *args, **kw)` runs `fn` on it and returns or raises. `load_profile` runs on that thread. All AiiDA access goes through it. |
+| `service.py` | `build_service(settings) -> (api, app, reconciler)`: assembles the worker, policy, plans, API and transports. |
+| `compute.py` | Applies the compute presets (Computers and Codes) with AiiDA's API; per-user SSH configuration and probe. |
+| `client.py` | `TasksClient(base_url, token)`: the HTTP client, mirroring the API method names, returning the same models. |
+| `transports/` | `http.py` (FastAPI routes generated from `ops.py`), `mcp.py` (agent tools only), `cli.py` (click; the console script `aiida-tasks` is `aiida_tasks.transports.cli:main`), `approve_page.html`. |
+| `tasks/` | Plugin tasks, each one module: `md_mlip.py` (`md.mlip.v1`), `exafs_ensemble.py` (`exafs.ensemble.v1`), `dft_scf.py` (`dft.scf.v1`). `exafs_series.py` is the `series` view of the EXAFS archive. Registered in `pyproject.toml`. |
+| `presets/` | `config.example.yaml`, `policy.example.yaml`, `compute.yaml`. |
+
+### Tests
+
+| File | What |
+|---|---|
+| `tests/conftest.py` | `pytest_plugins = ["aiida.tools.pytest_fixtures"]`. |
+| `tests/stubs.py` | Stub tasks implementing the `Task` contract with trivial physics, a fake execution and `build_harness`, for kernel tests (planning, lifecycle, approval). |
+| `tests/transport_fakes.py` | Duck-typed in-memory stand-in for `AiidaTasks` that records calls, so transports are tested without a profile. |
+| `tests/test_kernel_names.py` | The kernel grep test. |
+| `tests/test_ops.py`, `tests/test_mcp.py`, `tests/test_http.py` | Parity of the MCP tool set and HTTP routes with `ops.py`; approver routes absent from MCP. |
 
 ### PlanStore (stdlib sqlite3, one file, WAL, single writer)
 
@@ -52,56 +76,75 @@ compat shims. Tests assert behaviour, not text.
 `update(plan_id, **fields)`, `list(states=None, task_id=None, since=None) -> list[PlanRecord]`,
 `add_event(plan_id, kind, detail: dict)`, `events(plan_id)`. `PlanRecord` (dataclass): `plan_id,
 state, created, correlation_id, spec (PlanSpec json), resolved (list of ResolvedStep json),
-structure (resolved-structure source+summary json), taskset_hash, step_pids: list[str|None]
-(process_uuid per step), approved_at, approved_flags_overridden: list, stop_requested: bool,
-pause_reason, superseded_by, supersedes`. JSON columns are (de)serialised inside the store.
-Plan IDs: `plan_` + 12 hex.
+structures (kernel-owned structure nodes and summaries per step), taskset_hash, step_pids
+(process_uuid per step), approved_at, approved_flags_overridden, stop_requested, pause_reason,
+pause_code, superseded_by, supersedes`. JSON columns are (de)serialised inside the store. Plan IDs:
+`plan_` + 12 hex. Plan writes happen on the worker thread only.
 
-## Conventions the tasks must follow (handoff section 6)
+## Conventions the tasks must follow
 
-- `id`/`version` from the plugin's exported `TASK_ID` where it exists (`aiida_feff.summary.TASK_ID`).
-- Validate AiiDA-side with `process_class.spec().inputs.validate(...)`; writes nothing.
-- Units come from `Task.units`; every headline value is `{"value","unit","cite"}` with
+- `id` and `version` come from the plugin's exported `TASK_ID` where it exists (`aiida_feff.summary.TASK_ID`).
+  Plans name `(task_id, version)`; nothing resolves to "latest". A version bump is needed for any physics change.
+- The fingerprint (registry) covers the declarations: id, version, input JSON schema, `output_types`,
+  `quantities`, code roles, structure and supercell fields, `ref_fields`, `allowlisted_fields`, `targets`,
+  `pins`, and the distribution name and version. Approval is refused when it changed.
+- `Task.targets`, `code_roles` (role names only) and `optional_code_roles` are declarations. The operator
+  maps roles to codes per target. A task never names a code label, queue, partition or computer.
+- Scheduler options, `prepend_text` and environment are set only from operator config, through
+  `targets.metadata_options`. A task may override `max_wallclock_seconds` and the machine and MPI counts only.
+  The only per-job thread input is `omp_threads` (an int), which `metadata_options` turns into an
+  `OMP_NUM_THREADS` line appended to the operator's `prepend_text`.
+- `Task.preflight(target)` runs on the worker thread with the profile loaded. An error marks the task
+  `unavailable` for that target (visible in `search_tasks`); it is not delisted.
+- `Task.classify(node)` returns `finished`, `partial` or `failed`. `partial` pauses the plan and can be
+  overridden. The kernel reads no exit codes.
+- `Task.units` are authoritative. Every headline value is `{"value","unit","cite"}` with
   `cite = "<task_id> pk=<pk>"`.
-- Tasks never submit and never store nodes (the builder may hold unstored nodes).
-- The daemon env must never import torch/mace/janus calculators. `import janus_core` of the CLI
-  entry is not needed; the MD task only builds aiida-mlip inputs.
+- Validate AiiDA-side with `process_class.spec().inputs.validate(...)`; this writes nothing.
+- Tasks never submit and never store nodes. The builder from `build_inputs` may hold unstored nodes;
+  only `execution.py` submits.
+- `Prediction.quantities` names must appear in `Task.quantities`; operator limits refer to them by name.
+  `Prediction.structure` (`PredictedStructure`) carries `natoms`, `cell` and, for chained structure
+  checks, `symbols`.
+- Process extras written at submit: `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`.
+- Supercells are the kernel's job. `materialise_structure` makes a provenance-linked derived `StructureData`
+  with a hand-built `CalcFunctionNode`, because a calcfunction cannot run off the main thread. Tasks only
+  see the stored structure in `BuildContext.structure`.
+- `Task.ref_fields` names inputs that hold a `StepRef` or `NodeRef` to a non-structure node. `Task.optional_code_roles`
+  may stay unmapped on a target; they are then absent from `BuildContext.codes`.
+- Views (`task.View`) are read-only: `applies(node)`, `describe(node)` and `render(node, params)`. They
+  are registered under `aiida_tasks.views`, and `render` raises `TaskError` (422 or 409) for bad input.
+- The daemon env must never import torch, mace or janus calculators. The MD task only builds aiida-mlip inputs.
+- Engine-specific knowledge stays in the task's own module. Add a task with one module and one entry point; no
+  kernel or transport edits.
+
+## Transport design
+
+One service process holds the AiiDA profile, so plan writes stay serialised on one worker thread.
+
+- `api.py` (`AiidaTasks`) is the facade: `search_tasks, propose_run, get_proposal, approve, check, advance,
+  continue_, stop, list_chains, get_result, get_view, reconcile`. `TaskError` carries `.issues` and `.status`.
+- `ops.py` is the operation table. `transports/http.py` registers each route from its `Operation`:
+  `POST /search_tasks`, `POST /propose_run`, `GET /plans/{id}`, `GET /plans/{id}/proposal`, `GET /plans`,
+  `GET /results/{uuid}`, `GET /results/{uuid}/views/{name}`, approver-only `POST /plans/{id}/approve|continue|stop`,
+  plus `GET /health`, `GET /approve/{plan_id}` (the approval page; no auth to load, the approver token is pasted
+  into it) and `GET /openapi.json`. Bearer auth; errors are `ErrorResponse`.
+- `transports/mcp.py` builds the agent tools from the operations that have an `mcp_name`: search_tasks,
+  propose_run, check, list_chains, get_result, get_view. Never approver operations. `serve` mounts it at `/mcp`
+  (streamable HTTP, agent token). `aiida-tasks mcp` runs it over stdio, proxying to the HTTP API with the agent token.
+- `transports/cli.py` (click) calls the service through `TasksClient` for agent and approver commands
+  (`search, propose, check, list, result, view, approve, continue, stop`). `serve`, `token`, `init-config`,
+  `compute` and `doctor` run in-process. `approve`, `continue` and `stop` read the approver token from config.
+- `client.py`: `TasksClient(base_url, token)` mirrors the API method names and returns the same models.
+- Parity tests check the MCP tool set and the HTTP routes against `ops.py`.
+- The approver token never appears in a tool schema, and approver operations never appear in MCP.
 
 ## Rules for implementation subagents
 
-Read `AGENTS.md`, `models.py`, `tasks/base.py`, and the relevant parts of `docs/handoff.md` first.
-Do not edit files owned by other modules; `models.py` / `tasks/base.py` signatures are fixed (if you
-think one must change, don't change it, describe the needed change in your report). Run at most ONE
-test container at a time (exit 137 = OOM: retry once, then report). Write focused pytest tests for
-your modules, make them pass, run ruff on your files. Don't ask the user questions. On a
-significant problem (contract can't be satisfied, a plugin API differs from the handoff, an arm64
-issue) STOP and report precisely rather than improvising. Final report <= 30 lines: files written,
-public API actually implemented, test results, deviations/assumptions, decisions needed.
-`tests/conftest.py` with `pytest_plugins = ["aiida.tools.pytest_fixtures"]` is created by whichever
-agent gets there first; check right before writing, and leave it if it exists.
-
-## Transport design (deviation from handoff section 4, deliberate for the prototype)
-
-One service process holds the AiiDA profile (so plan writes stay serialised on one worker thread).
-- `adapters/http.py`: `create_app(core, tokens) -> FastAPI`. Bearer auth. Routes: `POST /search_tasks`,
-  `POST /propose_run`, `GET /plans/{id}` (= check), `GET /plans?states=&task_id=&since=&active=`,
-  `GET /results/{uuid}`, approver-only `POST /plans/{id}/approve|continue|stop`, `GET /health`,
-  `GET /approve/{plan_id}` (approval page, no auth to load; the person pastes the approver token
-  into the page, which calls the approver routes with it), `GET /openapi.json`. Errors: `ErrorResponse`.
-- `client.py`: `TasksClient(base_url, token)` mirroring the core method names
-  (`search_tasks, propose_run, check, list_chains, get_result, approve, continue_, stop`), returns the
-  same pydantic models, raises `TaskError` from `ErrorResponse`.
-- `adapters/mcp.py`: `build_mcp(backend) -> FastMCP` exposing ONLY search_tasks, propose_run, check,
-  list_chains, get_result (never approver ops). `backend` is the core or a `TasksClient` (duck-typed).
-  Mounted by `serve` at `/mcp` (streamable HTTP, agent token); `aiida-tasks mcp` runs it over stdio
-  proxying to the HTTP API with the agent token.
-- `adapters/cli.py` (click) talks to the service via `TasksClient`, except admin commands that
-  run in-process (`serve`, `token`, `init-config`, `compute`, `doctor`). `approve|continue|stop` read
-  the approver token from config. `service.py`: `build_service(settings) -> (core, app, reconciler)`.
-- `compute.py`: apply the compute presets (Computers and Codes) with AiiDA's API.
-
-Core API (`core.py`, class `AiidaTasks`), all returning models.py types: `search_tasks(query=None)`,
-`propose_run(plan: PlanSpec)`, `approve(plan_id)`, `check(plan_id)`, `advance(plan_id)`,
-`continue_(plan_id, override_flags=None)`, `stop(plan_id)`, `list_chains(states=None, task_id=None,
-since=None, active=False)`, `get_result(uuid)`, `reconcile()`; `block_task(task_id, reason)`.
-`TaskError` carries `.issues` and `.status`.
+Read `AGENTS.md`, `models.py`, `task.py` and the relevant parts of `docs/handoff.md` first. Do not edit
+files owned by other modules. The contracts in `models.py` and `task.py` are fixed: if one must change,
+do not change it, describe the needed change in your report. Run at most ONE test container at a time
+(exit 137 = OOM: retry once, then report). Write focused pytest tests for your modules, make them pass,
+and run ruff on your files. Don't ask the user questions. On a significant problem (a contract cannot be
+satisfied, a plugin API differs from the handoff, an arm64 issue) STOP and report it precisely rather than
+improvising.

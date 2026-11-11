@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, an MLIP-MD to EXAFS workflow service
 
-Status: the core, both tasks, and the HTTP, MCP and CLI adapters are implemented. `md.mlip.v1` (`src/aiida_tasks/tasks/md_mlip.py`) and `exafs.ensemble.v1` (`src/aiida_tasks/tasks/exafs_ensemble.py`) are registered through the `aiida_tasks.tasks` entry point in `pyproject.toml`. `dft.scf.v1` (`src/aiida_tasks/tasks/dft_scf.py`) is a Quantum ESPRESSO SCF over aiida-quantumespresso's `PwBaseWorkChain`, with the `balanced` protocol and the SSSP 1.3 PBEsol efficiency family, registered the same way. This version replaces the earlier handoff. It records the decisions from a second grilling round, which checked the plan against the source of aiida-mlip, aiida-feff (including its `agent-api` branch) and goldilocks-agent.
+Status: the kernel, the three tasks, the `series` view, and the HTTP, MCP and CLI transports are implemented, after the refactor described in "Refactor outcome" at the end of this document. That section is the current contract. Where the sections above still describe the earlier design, the outcome section wins. The tasks are `md.mlip.v1` (`src/aiida_tasks/tasks/md_mlip.py`), `exafs.ensemble.v1` (`src/aiida_tasks/tasks/exafs_ensemble.py`) and `dft.scf.v1` (`src/aiida_tasks/tasks/dft_scf.py`, a Quantum ESPRESSO SCF over aiida-quantumespresso's `PwBaseWorkChain`, with the `balanced` protocol and the SSSP 1.3 PBEsol efficiency family). They are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. The decisions from the second grilling round are still recorded here. That round checked the plan against the source of aiida-mlip, aiida-feff (including its `agent-api` branch) and goldilocks-agent.
 
 ## 1. Purpose
 
@@ -20,7 +20,7 @@ In the MVP:
 - The MD to `feff.ensemble` chain, sequenced by the service.
 - One approval per plan, with deterministic pauses on flags between steps.
 - Structure input from a Materials Project ID, CIF text, or an existing `StructureData` UUID.
-- Three transports over one core: HTTP, MCP and a CLI.
+- Three transports over one API: HTTP, MCP and a CLI.
 - One trusted principal per service deployment.
 - Local and SCARF compute targets.
 - Listing and fetching past plans and results, with derived status.
@@ -46,13 +46,14 @@ Not in the MVP:
 goldilocks-agent        other MCP clients        skills, scripts
   (HTTP + poller)       (MCP)                    (CLI)
         \                    |                     /
-         +------ aiida-tasks transport adapters --+
+         +------ aiida-tasks transports ------------+
                              |
-                  aiida-tasks core (Python API)
+                  aiida-tasks API (Python, api.py)
+                  - kernel: plans, lifecycle, execution, results
                   - task registry (aiida_tasks.tasks entry points)
-                  - plan table
-                  - policy (YAML)
-                  - advance / reconciler
+                  - view registry (aiida_tasks.views entry points)
+                  - targets and policy (YAML)
+                  - reconciler
                   - status derivation
                              |
                   AiiDA 2.9.x (core.psql_dos, RabbitMQ, daemon)
@@ -74,7 +75,7 @@ The plugins (aiida-mlip, aiida-feff) own the physics: defaults, validation, how 
 
 The daemon environment installs aiida-core, aiida-mlip without its `[mace]` extra, and aiida-feff with its dependencies (md-exafs, xraylarch, h5py, pymatgen). The rule is that nothing in this environment imports MLIP runtime code: no torch, no mace, no janus calculators. aiida-feff's scientific stack is allowed.
 
-MACE runs in its own container, registered as an AiiDA `Code` that runs the janus CLI. The container pins `janus-core[mace]` to the same version range as the aiida-mlip release, because `md_kwargs` become janus CLI flags and a mismatch only shows up at runtime. The service runs `janus --version` in the container at startup and refuses the MD task on a mismatch.
+MACE runs in its own container, registered as an AiiDA `Code` that runs the janus CLI. The container pins `janus-core[mace]` to the same version range as the aiida-mlip release, because `md_kwargs` become janus CLI flags and a mismatch only shows up at runtime. The MD task's `preflight` runs `janus --version` in the container. On a mismatch the task is `unavailable` for that target, and `search_tasks` says why.
 
 ### 3.3 Dependency pins
 
@@ -101,23 +102,25 @@ aiida-core 3.x comes later, once aiida-mlip and aiida-feff support it. Write a d
 
 ## 4. Operations and transports
 
-The core is a Python API. HTTP (FastAPI, generated OpenAPI), MCP and the CLI are thin adapters over it, with identical request and response models defined once in pydantic. Every transport exposes every operation except the approver ones.
+The API is a Python facade (`api.py`). HTTP (FastAPI, generated OpenAPI), MCP and the CLI are thin transports over it, with identical request and response models defined once in pydantic. Every transport exposes every operation except the approver ones. The operation table is `ops.py`.
 
 | Operation | Credential | Purpose |
 |---|---|---|
-| `search_tasks(query)` | agent | Find tasks and their input schemas. |
+| `search_tasks(query)` | agent | Find tasks: id, version, fingerprint, targets, input schema, outputs, and `unavailable` per target. |
 | `propose_run(plan)` | agent | Validate and resolve every step, apply policy, store the plan, return `plan_id` and `approve_url`. Submits nothing and creates no nodes. |
 | `check(plan_id)` | agent | Derived status per step and per plan, envelopes for finished steps. Calls `advance`. |
+| `get_proposal(plan_id)` | agent | The proposal as returned by `propose_run`, for a card that was lost. |
 | `list_chains(filters)` | agent | Past plans by task, date and derived status. |
-| `get_result(uuid)` | agent | One envelope or output node. |
+| `get_result(uuid)` | agent | One envelope or node descriptor, each with its `views`. |
+| `get_view(uuid, name, params)` | agent | One read-only view of a result, for example the EXAFS `series`. |
 | `approve(plan_id)` | approver | Approve a proposed plan. |
 | `continue(plan_id)` | approver | Continue a plan paused on flags. |
 | `stop(plan_id)` | approver | Stop a plan and kill its running step. |
 
 Rules:
 
-- A plan is a list of steps. Each step names a task ID and pinned version and gives its inputs.
-- A step refers to an earlier step's output symbolically, for example `{"from_step": 0, "output": "traj_output"}`. `propose_run` checks the reference against the output port's `valid_type`. `advance` resolves it to the real node when it submits the step.
+- A plan is a list of steps. Each step names a task ID and its version, which is required, and gives its inputs. An optional `target` names the compute target; the policy default applies otherwise.
+- A step refers to an earlier step's output symbolically, `{"step": 0, "output": "traj_output"}`. `propose_run` checks the reference against the output port's `valid_type`, and it checks that the producer predicts a structure when the reference is a structure. `advance` resolves it to the real node when it submits the step.
 - A step may also refer to an existing node by `{"uuid": ...}`.
 - Errors are structured and say what to change, so a model can correct its own input.
 
@@ -160,32 +163,34 @@ Stop sets `stop_requested`, so `advance` submits nothing further, and kills the 
 Flags come from the plugins. The platform only evaluates them. For the MVP:
 
 - MD: aiida-mlip has no flags yet, so the adapter reports `completed` and `n_frames_ok` (actual frames equal predicted frames). Physics flags such as equilibration and ensemble-aware drift checks go into aiida-mlip later.
-- EXAFS: the adapter passes through whatever aiida-feff's `summarise` reports. Exit 301 (partial failure) is `failed` with `partial=True` and pauses the plan.
+- EXAFS: the adapter passes through whatever aiida-feff's `summarise` reports. Exit 301 (partial failure) is classified `partial`, which pauses the plan and can be overridden.
+
+`check` reports the pause as `pause_code`. The codes are `flags` (a false flag, or a `partial` outcome), `needs_attention` (a paused process), `fingerprint_changed` (the task changed after approval: propose again), `step_blocked` (a step cannot be built, for example its code is missing on the target) and `submit_failed`.
 
 ## 6. Task contract
 
-Each task is a thin adapter in aiida-tasks over functions the plugin exports. The plugin owns the physics. The adapter owns the platform glue.
+Each task is a `Task` subclass (`task.py`) in its own module. Task modules live in `tasks/` in this repository, or in a plugin distribution. The plugin owns the physics. The class owns the platform glue. The contract as built is in "Refactor outcome" below.
 
 | Part | Owner | Notes |
 |---|---|---|
-| `id`, `version` | plugin | Read from the plugin's exported `TASK_ID`. The adapter cannot override it. |
+| `id`, `version` | plugin | Read from the plugin's exported `TASK_ID`. The class cannot override it. |
 | input model | adapter | pydantic, flat typed fields, enums, defaults. |
 | defaults, protocols | plugin | e.g. aiida-feff's `get_builder_from_protocol` presets. |
 | `validate_inputs` | plugin | Runs after the AiiDA spec check. |
-| `build_inputs(inputs) -> builder` | adapter, calling plugin | Pure. Sets every value it relies on explicitly. |
-| `predict(inputs) -> shapes` | adapter | e.g. MD `traj_output.n_frames`. Used for chained limits and size estimates. |
+| `build_inputs(inputs, ctx) -> builder` | adapter, calling plugin | Pure. Sets every value it relies on explicitly. |
+| `predict(inputs, ctx) -> Prediction` | adapter | Quantities for limits (e.g. MD `natoms`, `steps`), output shapes (e.g. `traj_output.n_frames`), and the predicted structure for chaining. |
 | `summarise(node) -> envelope` | plugin | Pure over stored nodes. |
 | flags | plugin | Deterministic. Reviewed as physics. |
 | exit hints | plugin | aiida-feff's `describe_exit`. Scheduler detail never reaches the user. |
-| units | adapter | AiiDA `Float` nodes carry no units. |
-| `targets` | adapter | `local`, `scarf`. |
+| units | adapter | AiiDA `Float` nodes carry no units. Declared in `Task.units`, which is authoritative. |
+| `targets` | adapter | The targets the class may run on. The operator config maps its roles to codes and resources per target. |
 
 Task IDs name what is computed, not the engine:
 
 - `md.mlip.v1`. The MLIP family and model are enum inputs, restricted by policy. Each family maps to a container `Code` in service config. If families later need different defaults or flags, the family moves into the ID.
 - `exafs.ensemble.v1`, matching aiida-feff's existing `TASK_ID`.
 
-A version bumps on physics changes, never on refactors. Plans pin the version. If it changes between proposal and approval, approval is refused and the agent proposes again.
+A version bumps on physics changes, never on refactors. Plans pin the version. Approval is refused when any step's fingerprint has changed since proposal, and the agent proposes again. The fingerprint also covers the declarations and the plugin distribution version, so a plugin upgrade refuses the old approvals on purpose.
 
 Shared rules:
 
@@ -213,9 +218,13 @@ Envelope shape:
   },
   "flags": {"completed": true, "n_frames_ok": true},
   "outputs": {"traj_output": "uuid"},
-  "warnings": []
+  "warnings": [],
+  "extra": {},
+  "views": []
 }
 ```
+
+`views` lists the read-only views of the node, each with its `name`, `description`, `url` and `params_schema`. The EXAFS workchain lists `series`.
 
 ### 6.1 Chain-specific inputs
 
@@ -229,6 +238,7 @@ MD (`md.mlip.v1`):
 EXAFS (`exafs.ensemble.v1`):
 
 - `trajectory`: a step reference or UUID.
+- Its results have the `series` view (`GET /results/{uuid}/views/series`), the plot-ready chi(k) and chi(R) data from md-exafs (see "Views" in `deploy/README.md`).
 - absorber and edge, with no defaults, as in aiida-feff.
 - `step_ids`, `sample_interval`, and `skip_frames` for dropping the start of the run. The first frame is the unthermalised input structure, so the agent should skip some frames. A time-based equilibration default belongs in aiida-feff's protocols later.
 
@@ -239,43 +249,46 @@ Known gaps in the hand-over between the two steps:
 
 ## 7. Task registration
 
-The adapters live in the aiida-tasks repository and are registered under the entry-point group `aiida_tasks.tasks`. Third parties can add tasks the same way without forking. Plugins export plain functions and never depend on aiida-tasks.
+Task classes live in the aiida-tasks repository under `tasks/`, or in other plugin distributions. Both are registered under the entry-point group `aiida_tasks.tasks`, and every entry point names its version. Third parties can add tasks the same way without forking. Plugins never depend on aiida-tasks, except for the `Task` and `View` base classes they subclass.
 
-A broken provider or task is delisted and logged. It does not stop the registry. The registry records a hash of the loaded task set, and every response says which task set served it.
+Views are registered under `aiida_tasks.views`. A view is read-only: it renders a stored node for a result route.
+
+A broken provider or task is delisted and logged. It does not stop the registry. Two entry points that claim the same `(id, version)` are both delisted. The registry records a hash of the loaded task set (built from the fingerprints), and every response says which task set served it.
 
 ## 8. Policy
 
-A YAML file, enforced in `propose_run` and again in `advance`:
+A YAML file, enforced in `propose_run` and again in `advance`. Keyed by `task_id@version`, and an entry is required for every version that may run:
 
 ```yaml
 tasks:
-  md.mlip.v1:
+  md.mlip.v1@1:
     targets: [local, scarf]
-    default: local
-    max_natoms: 200
-    max_steps: 100000
-  exafs.ensemble.v1:
+    default_target: local
+    limits: {natoms: 200, steps: 100000}
+    allow: {model: [mace-mp-0-medium]}
+  exafs.ensemble.v1@1:
     targets: [local, scarf]
-    default: local
-    max_feff_jobs: 2000
-models:
-  mace-mp-0-medium:
-    family: mace
-    licence: MIT
-    hosted_use_allowed: true
-  mace-matpes-0:
-    family: mace
-    licence: ASL
-    hosted_use_allowed: false
+    default_target: local
+    limits: {feff_jobs: 2000}
+  dft.scf.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300}
 ```
+
+- `limits` are ceilings on named quantities that the task reports in its prediction. Values come only from this file. A quantity the task does not report is not checked. Limits are named, so the MD task has `natoms` and `steps`, and the EXAFS task has `feff_jobs`.
+- `allow` lists the allowed values of the task's allowlisted fields, by allowlist name. The task names which field each allowlist covers (`allowlisted_fields`, for example `model` to `model`). A field whose allowlist is missing here is rejected, so the check fails closed.
+- `targets` and `default_target` restrict where the version may run. A step on any other target is a hard gate, and `policy.problems` flags a policy entry that names a target the task does not declare.
+- Concurrency is not policy. Each target's `max_concurrent` lives in the operator's `config.yaml` (see section 7).
+- The removed fields are `hosted`, `models:`, `hosted_use_allowed`, the `concurrency` section, and `max_natoms`, `max_steps` and `max_feff_jobs`.
 
 The EXAFS cap counts FEFF jobs, which is selected frames times absorber sites. Capping snapshots alone would let 200 frames with 40 Fe sites start 8000 FEFF runs. Absorber sites are resolved against the input structure at propose time, so `"Fe"` turns into a concrete count before approval.
 
 For a chained step, `propose_run` computes the job count from the earlier step's `predict()` and shows it on the approval card. `advance` recomputes it from the real outputs before submitting. If the real count exceeds the approved count or the cap, the plan pauses.
 
-Limits and licence checks are hard gates, and a rejected plan says why. Scientific warnings from plugin validation are advisory and appear on the approval card.
+Limits and allowlists are hard gates, and a rejected plan says why. Scientific warnings from plugin validation are advisory and appear on the approval card.
 
-MACE-MP-0 checkpoints are MIT. MACE-MATPES-0 and MACE-MH-1 are under the Academic Software License and stay blocked for hosted use.
+Licence text stays with the task's metadata and the policy file. MACE-MP-0 checkpoints are MIT, so the example policy allows `mace-mp-0-medium`. MACE-MATPES-0 and MACE-MH-1 are under the Academic Software License, so they stay off the list until the deployment is licensed for them.
 
 ## 9. Structure input
 
@@ -284,6 +297,7 @@ Every structure input is a tagged union:
 - `{"mp_id": "mp-13"}`. aiida-tasks fetches it with its own MP API key.
 - `{"cif": "<text>"}`. Parsed with ASE or pymatgen.
 - `{"uuid": "..."}`. An existing `StructureData`.
+- `{"step": 0, "output": "structure"}`. The output of an earlier step, which must be a `StructureData` port. The kernel resolves it at advance and builds the later step on the derived node, with provenance linking the two (see "Refactor outcome").
 
 At `propose_run`, the service parses the source, rejects partial occupancy and disorder with a clear error, applies the supercell, checks policy, and shows formula, atom count and cell on the card. Nodes are created at approval, and the raw source stays in the plan so the conversion can be reproduced. Rejected plans leave nothing in the AiiDA database.
 
@@ -333,7 +347,7 @@ Status is derived from AiiDA `process_state` and `exit_status` at query time. It
 
 Plan state lives in one small table owned by aiida-tasks (Postgres or SQLite): the plan spec, pinned versions, resolved inputs, approval, continue and stop events, `superseded_by`, and each step's `process_uuid`. All plan writes run on the single AiiDA worker thread, so approve and `advance` are serialised and a step cannot be submitted twice. Row locks are only needed if the service ever runs as more than one process.
 
-Every submitted process gets the extras `plan_id`, `step` and `correlation_id` before it reaches the broker. If the service crashes between submit and recording the UUID, the reconciler finds the process by its extras instead of submitting again. AiiDA stays self-describing even if the plan table is lost.
+Every submitted process gets the extras `plan_id`, `step`, `correlation_id`, `task_id` and `task_version` before it reaches the broker. If the service crashes between submit and recording the UUID, the reconciler finds the process by its extras instead of submitting again. AiiDA stays self-describing even if the plan table is lost.
 
 The reconciler runs periodically. It calls `advance` on active plans, finds processes whose broker tasks were lost, and revives or reports them.
 
@@ -345,7 +359,7 @@ Threading: AiiDA storage is thread-bound. All AiiDA calls run on one controlled 
 
 Compute targets:
 
-- aiida-tasks ships a YAML of presets for Computers and Codes: localhost, the SCARF Slurm partition, the MACE container code, the FEFF code, and their `prepend_text`. They are applied with AiiDA's own `computer setup` and `code create`.
+- aiida-tasks ships a YAML of presets for Computers and Codes: localhost, the SCARF Slurm partition, the MACE container code, the FEFF code, the QE code, and their `prepend_text`. They are applied with AiiDA's API (`compute apply`). The operator's `config.yaml` then maps each task role to a code per target, and sets each target's scheduler resources.
 - Per-user setup is `aiida-tasks compute configure scarf --username ... --ssh-alias scarf`. It runs `verdi computer configure core.ssh_async` and `verdi computer test`. AiiDA stores only the alias, username and key path. Keys stay in `~/.ssh` or the ssh agent and never pass through goldilocks, HTTP or a model. SCARF needs no MFA.
 - A goldilocks settings panel for this comes later, as a client of an approver-only `POST /compute/configure` that takes a username and alias, never key material.
 - Transport failures pause the process, which shows as `needs_attention`.
@@ -393,7 +407,7 @@ Blocking the first build:
 
 1. aiida-mlip 0.6 release.
 2. aiida-feff 0.1.0a2 release including `agent-api`.
-- md-exafs 0.3.1 release (the results series API used by `GET /results/{uuid}/series`). Until then the image is built from the local `series-api` checkout.
+- md-exafs 0.3.1 release (`archive_series`, used by the `series` view at `GET /results/{uuid}/views/series`). Until then the image is built from the local `series-api` checkout.
 
 Not blocking:
 
@@ -422,19 +436,95 @@ These are not part of this repository. They make the goldilocks docs match this 
 
 ## 18. Relevant code
 
-- aiida-feff: `~/coding/stfc_aiida-feff`. Workchain at `src/aiida_feff/workflows/ensemble.py`. The `agent-api` branch (worktree at `~/.local/share/opencode/worktree/3f3a2b/agent-api`) adds `protocols.py`, `validation.py`, `summary.py` and `remediation.py`, described in its `AGENTS.md` and README section 8. Example: `examples/example_ensemble_synthetic.py`.
+- aiida-feff: a sibling checkout (`stfc_aiida-feff`). Workchain at `src/aiida_feff/workflows/ensemble.py`. The `agent-api` branch adds `protocols.py`, `validation.py`, `summary.py` and `remediation.py`, described in its `AGENTS.md` and README section 8. Example: `examples/example_ensemble_synthetic.py`.
 - aiida-mlip: `github.com/stfc/aiida-mlip`, `aiida_mlip/calculations/md.py`, `parsers/md_parser.py`, `helpers/converters.py`.
-- goldilocks-agent: `~/orca/goldilocks-agent`. `src/goldilocks_agent/graph.py` (interrupts), `server.py`, `config.py`, `tools/structure_search/`. Docs as listed in section 17.
+- goldilocks-agent: the sibling checkout (`junwen94/goldilocks-agent`). `src/goldilocks_agent/graph.py` (interrupts), `server.py`, `config.py`, `tools/structure_search/`. Docs as listed in section 17.
 - aiida-core: `src/aiida/engine/launch.py`, `src/aiida/engine/processes/control.py`, `src/aiida/plugins/factories.py`.
-- aiida-agents (reference only): `/Users/jks/orca/aiida-agents`, ADR-07, 08, 10 and 11.
+- aiida-agents (reference only, a sibling checkout): ADR-07, 08, 10 and 11.
 
 ## 19. Next steps
 
+Items 1 to 5 of the original plan are done in code (the stack has not run on a real VM yet). The current list:
+
 1. Get the aiida-mlip 0.6 and aiida-feff 0.1.0a2 releases out.
-2. Stand up aiida-tasks on aiida-core 2.9.x with `core.psql_dos`, RabbitMQ, the localhost and SCARF presets, and the MACE container.
-3. Build the core: registry, plan table, policy, `propose_run`, approve, `advance`, reconciler, status derivation.
-4. Write the `md.mlip.v1` and `exafs.ensemble.v1` adapters, with `predict()` and one reference run of the chain.
-5. Add the HTTP, MCP and CLI adapters and the approval page.
-6. Connect goldilocks: HTTP tool, approval card, poller and event turns, Results panel.
-7. Build the tool-surface eval.
-8. Make the goldilocks doc edits in section 17 and file the upstream issues in section 16.
+2. First real runs on the VM: a finished MD, EXAFS and `dft.scf.v1` chain, with `doctor` clean on every target.
+3. Adapt goldilocks to the contract changes listed in "Refactor outcome" below.
+4. Decide the read-only config mount for the service (see "Refactor outcome", open items).
+5. Build the tool-surface eval.
+6. Make the goldilocks doc edits in section 17 and file the upstream issues in section 16.
+
+## Refactor outcome
+
+The refactor moved the design of sections 3 to 9 into code. This section is the current contract. It names what changed, what the third task (`dft.scf.v1`) forced, and what is still open.
+
+### Contract as built
+
+- **Operations** (`ops.py`). Agent: `search_tasks`, `propose_run`, `get_proposal`, `check`, `list_chains`, `get_result`, `get_view`. Approver: `approve`, `continue`, `stop`. MCP exposes the agent operations that name an MCP tool, and never an approver one. A parity test checks this against `ops.py`.
+- **Plan.** `PlanSpec{steps, correlation_id, supersedes}`. Each `StepSpec{task_id, version, inputs, target}` requires `version`, and `target` defaults to the policy's `default_target`.
+- **Structure input.** `{mp_id}`, `{cif}`, `{uuid}`, or `{step, output}` (`StepRef`), a reference to an earlier step's `StructureData` port.
+- **Propose.** `ProposeResponse{plan_id, approve_url, state, steps: ResolvedStep[], structure, policy, taskset_hash, correlation_id}`. Each `ResolvedStep` carries its `fingerprint` and `predicted` (`quantities`, `shapes`, `structure`). `structure` at the top level is the summary of the first resolved structure, with the `step` that resolved it.
+- **Check.** `CheckResponse{plan_id, state, steps: StepStatus[], delayed, pause_reason, pause_code, queued, queued_reason, taskset_hash, correlation_id}`.
+- **Results.** `Envelope` (task id and `task_version`, status, exit, headline, flags, outputs, warnings, extra, `views`). A node that no task produced gets a `NodeDescriptor` (uuid, pk, type, label, producer, summary, views). A view is listed as `ViewRef{name, description, url, params_schema}`.
+- **Search.** `TaskInfo{id, version, description, fingerprint, targets, unavailable: {target: reason}, input_schema, outputs}`.
+- **Pause codes** (`check`): `flags`, `needs_attention`, `fingerprint_changed`, `step_blocked`, `submit_failed`.
+- **Task contract** (`task.py`). Declarations: `id`, `version`, `description`, `input_model`, `targets`, `code_roles`, `optional_code_roles`, `structure_field`, `supercell_field`, `ref_fields`, `allowlisted_fields`, `output_types`, `quantities`, `units`, `pins`. Behaviour: `process_class()`, `preflight(target)`, `validate_inputs(inputs, StepContext)`, `predict(inputs, StepContext) -> Prediction`, `build_inputs(inputs, BuildContext)`, `classify(node) -> finished | partial | failed`, `summarise(node)`, `flags(node)`. Only `execution.py` submits.
+- **View contract.** `name`, `description`, `params_model`, `applies(node)`, `describe(node)` (extra facts for a `NodeDescriptor`), `render(node, params)`. A view is read-only.
+- **Registry.** Tasks by `(id, version)` in `aiida_tasks.tasks`, views by name in `aiida_tasks.views`. A version is never resolved to "latest". Duplicate keys delist every claimant. The fingerprint is a sha256 over the declarations and the plugin distribution's name and version (`fingerprint` in `registry.py`). `taskset_hash` is built from the fingerprints.
+- **Config.** `targets` (computer, codes by role, flat scheduler resources with a per-role entry, `max_concurrent`). `policy` keyed `task_id@version` with `targets`, `default_target`, `limits` and `allow`. See `deploy/README.md`.
+- **Process extras** written at submit: `plan_id`, `step`, `correlation_id`, `task_id` and `task_version`. The version was added so that results can resolve the task version of a process.
+- **Approval** is refused when any step's fingerprint changed since proposal. `advance` pauses with `fingerprint_changed` in the same case.
+
+### What the third task forced, and how each was resolved
+
+`dft.scf.v1` (Quantum ESPRESSO SCF) was the stage E test. Six things in the kernel had to change. Each change is in the contract, not a special case for one task.
+
+1. **Scheduler options were mixed with resources.** A flat target entry holds `num_machines` and `queue_name` side by side, and AiiDA wants them under different keys. Resolution: `targets.metadata_options(target, role, omp_threads=..., **overrides)` splits the entry into `resources` (`RESOURCE_KEYS`) and top-level options. Task overrides are whitelisted to `OVERRIDABLE` (`max_wallclock_seconds`, `num_machines`, `num_mpiprocs_per_machine`). Anything else is a `ValueError`.
+2. **A per-job thread count.** A QE run needs `OMP_NUM_THREADS` per job, but `prepend_text` is operator-owned. Resolution: `omp_threads` (a positive int) is the only per-job input that reaches `prepend_text`. It is appended as an `export OMP_NUM_THREADS=n` line after the operator's text, so the operator's text stays operator-owned.
+3. **A chained structure needs species.** A later step's pseudopotential check needs the chemical symbols of an output that has not run yet. Resolution: `PredictedStructure.symbols` (optional). When they are known, `validate_inputs` checks them at propose time. When they are not, the check waits for advance.
+4. **Some code roles are optional.** The old kernel hard-coded `python` as the one optional role, which made the kernel name a role. A role is now optional by declaration, so any task can mark one. `dft.scf.v1` declares none. Resolution: `Task.optional_code_roles`. `role_issues` skips them, and `load_codes` leaves them out of `BuildContext.codes`.
+5. **Preflight needs the profile.** The SSSP family check reads the database, and the janus check runs a container. Both run on the worker thread, with the profile loaded. Resolution: `Task.preflight(target)` is called by the planner, cached for 60 s, and shown in `search_tasks` as `unavailable`. `doctor` runs it too. It replaces the janus gate in `service.py`, and a failing preflight never delists a task.
+6. **Units come from the declaration.** The QE energies are in eV, and AiiDA floats carry no units. Resolution: `Task.units` is authoritative. Each task's `summarise` takes every headline unit from it, and the kernel does not check units against the node.
+
+Two more kernel changes came from the same stage and are part of the contract:
+
+- **Supercells belong to the kernel** (decision D1). `materialise_structure` makes a provenance-linked derived `StructureData`. A calcfunction cannot run off the main thread, so the node and its `CalcFunctionNode` provenance are built by hand. Tasks see the stored structure in `BuildContext.structure`.
+- **Fingerprints cover the declarations and `pins`.** `dft.scf.v1`'s pseudo family and protocol are pins, so a change to them invalidates existing approvals without a version bump.
+
+### QE on the local target: MPI and the image
+
+The first real `dft.scf.v1` runs on the VM failed with exit 305, then 402 on the workchain. Two things were wrong, and neither is visible to the unit tests, which never start a container.
+
+1. **MPI at the wrong layer.** `PwCalculation` runs with MPI, so AiiDA wraps the engine command as `mpirun -np N ...`. The daemon image has no MPI, and a host-side launcher would start N separate containers. Resolution: the daemon and service images install `deploy/mpirun-docker.sh` as `/usr/local/bin/mpirun`. It takes `-np N`, passes N to `deploy/qe-docker.sh` as `QE_MPI_PROCS`, and runs the command once. `qe-docker.sh` starts the ranks with the container's own `mpirun -np $QE_MPI_PROCS`. The task, the kernel and the SCARF target are unchanged (a real cluster `mpirun` still works there).
+2. **A GPU image.** The NVIDIA NGC `quantum_espresso:qe-7.3.1` that `pw@localhost` used is a GPU build (NVHPC, cuFFT). Its entrypoint refuses to start without a GPU, and `pw.x` aborts without one (`mp` module, error 9035). Resolution: `deploy/qe/Dockerfile` builds a CPU image (QE 7.4.1, MPICH, OpenMP, ScaLAPACK, ELPA, GIPAW), tagged `aiida-tasks-qe:7.4.1` by the build-only compose service `qe-image`. The preset points `pw@localhost` at it. `compute apply` supersedes the stored code when the image changes.
+
+Checked on the VM by running the failed calculation's own input through the daemon (shim, `qe-docker`, container `mpirun`): 1 and 2 ranks both converge in 9 iterations to the same energy (-128.63263895 Ry for the 2-atom NaCl cell). A full `dft.scf.v1` plan through the service is still to be run by a person (approval).
+
+### Views and the EXAFS series
+
+The `series` view (`tasks/exafs_series.py`, `SeriesParams`) replaces `GET /results/{uuid}/series`, the `NodeDescriptor.series_url` field, `Envelope.extra["series_url"]` and the EXAFS code in `core.py`. It is served at `GET /results/{uuid}/views/series`, with the parameters as its query string:
+
+- `format`: `series` (default, plot-ready data) or `vega-lite`.
+- `view` (for `vega-lite`): `chi_k` (default), `chi_r`, `sites` or `frames`.
+- `max_frames` (1 to 50) and `max_sites` (1 to 100). A response over 8 MiB is 413 `series_too_large`.
+- `kmin`, `kmax`, `dk`, `rmax`, `window`, `kweight`: Fourier-transform parameters. Omitted, the archive's stored values apply.
+- Errors are structured: 422 for bad parameters (`invalid_ft_params`, `invalid_view`, `invalid_max_frames`, ...), 409 when the view does not apply or the archive cannot be plotted, and 404 for an unknown UUID.
+
+md-exafs owns the rendering (`archive_series`, and the Vega-Lite builders). aiida-tasks only calls it. The design in the earlier `docs/results-series-handoff.md` is folded into this section, and that file is deleted: the plot-ready data is the contract, the Vega-Lite spec is a view of it, and no convergence statistic is derived.
+
+### Open items
+
+1. **Config mount.** The service mounts `aiida_config` read-write, which contradicts the first security rule in section 9 (the service container mounts config read-only). The reason: `init-config` writes `plan_db` as `plans.sqlite` under the config directory, and the service writes that file. Moving it needs a decision, because the VM's existing plan database lives in that volume. Options: a separate state volume with a copy of the existing database, or keeping the database in the config volume and accepting the read-write mount. The daemon also keeps read-write access, to write its heartbeat file.
+2. **Results and the version extra.** `results.py` still reads the `version` extra, and processes now write `task_version`. Until it is changed, results of processes fall back to the single loaded version of the task.
+3. **SCARF target.** The example config maps only `pw` on `scarf`. `md.mlip.v1` and `exafs.ensemble.v1` list `scarf` in the example policy, but they need `janus`, `feff` and `python` there too, or proposals on `scarf` fail with `missing_role_code`.
+
+### Changes for goldilocks
+
+These follow from the contract. Goldilocks adapts later (refactor stage G).
+
+- The series route is gone. Ask `GET /results/{uuid}` for `views`, then call `GET /results/{uuid}/views/{name}`. Do not assume a URL. The EXAFS series view is named `series`.
+- Structure inputs for a later step use `{"step": n, "output": "structure"}`. The old `from_step` key is gone.
+- Every step needs `version`.
+- The approval card shows the target and the structure size from the `ResolvedStep.predicted` of each step and from the top-level `structure`.
+- The poller surfaces `pause_code: fingerprint_changed` and tells the user to propose again. It also shows `step_blocked` pauses.
+- `search_tasks` returns `unavailable` per target. Show it, and show `preflight_failed` events when a task becomes unavailable.
+- The `propose_run` tool description and the system prompt should describe `{step, output}` for structures, and the `dft.scf.v1` input (`structure`, `mpi_procs`, `omp_threads`).
