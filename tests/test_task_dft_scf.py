@@ -3,7 +3,6 @@ builders are checked against the spec."""
 
 from __future__ import annotations
 
-import io
 import json
 from importlib import metadata
 from importlib.metadata import entry_points
@@ -16,10 +15,9 @@ from aiida.engine import ProcessState
 from aiida.engine.launch import instantiate_process
 from aiida.manage import manager
 from aiida.plugins import WorkflowFactory
-from aiida_pseudo.data.pseudo import UpfData
-from aiida_pseudo.groups.family import SsspFamily
 from ase.build import bulk
 from pydantic import ValidationError
+from task_fixtures import CUTOFFS_RY, sssp_family
 
 from aiida_tasks.compute import PRESET_PATH
 from aiida_tasks.config import TargetConfig
@@ -31,30 +29,6 @@ from aiida_tasks.tasks import qe_common
 from aiida_tasks.tasks.dft_scf import PROTOCOL, DftScfInputs, DftScfTask, _overrides
 from aiida_tasks.tasks.qe_common import PSEUDO_FAMILY
 from aiida_tasks.tasks.workchain import check_pinned
-
-UPF = """<UPF version="2.0.1">
-  <PP_HEADER
-    element="{element}"
-    z_valence="{z_valence}"
-    core_correction="F"
-  />
-</UPF>
-"""
-CUTOFFS_RY = {"cutoff_wfc": 45.0, "cutoff_rho": 360.0}
-
-
-def _family(elements: dict[str, float]) -> SsspFamily:
-    """A stored SSSP-labelled family with one pseudo per element and cutoffs in Ry."""
-    family = SsspFamily(label=PSEUDO_FAMILY).store()
-    pseudos = []
-    for element, z_valence in elements.items():
-        content = UPF.format(element=element, z_valence=z_valence).encode()
-        pseudos.append(UpfData(io.BytesIO(content), filename=f"{element}.upf").store())
-    family.add_nodes(pseudos)
-    family.set_cutoffs(
-        {el: dict(CUTOFFS_RY) for el in elements}, stringency="efficiency", unit="Ry"
-    )
-    return family
 
 
 def _resolved(symbol: str = "Fe", structure: str = "bcc", a: float = 2.87) -> ResolvedStructure:
@@ -94,7 +68,7 @@ def clean_db(aiida_profile_clean):
 
 @pytest.fixture
 def fe_family(clean_db):
-    return _family({"Fe": 8.0})
+    return sssp_family({"Fe": 8.0})
 
 
 @pytest.fixture

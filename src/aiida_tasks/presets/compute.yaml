@@ -70,6 +70,17 @@ codes:
     prepend_text: ""
     description: Quantum ESPRESSO pw.x 7.4.1 (CPU, MPICH) in a container, for dft.scf.v1.
 
+  # The script role of script.shell.v1 (aiida-shell). The registered executable is the trust boundary: the task
+  # passes the agent's arguments to it, so it must be safe with arbitrary arguments. /bin/echo is a harmless
+  # placeholder; point this at an operator-vetted wrapper to run a real script.
+  script@localhost:
+    kind: installed
+    computer: localhost
+    filepath_executable: /bin/echo
+    default_calc_job_plugin: core.shell
+    prepend_text: ""
+    description: Placeholder script for script.shell.v1; prints its arguments.
+
   # Inactive SCARF roles. Enable with computers.scarf.enabled once the image and executable paths on SCARF
   # are confirmed.
   # janus@scarf:

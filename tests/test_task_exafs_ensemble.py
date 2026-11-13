@@ -11,6 +11,7 @@ from aiida import orm
 from aiida.engine import ProcessState
 from aiida.plugins import WorkflowFactory
 from pydantic import ValidationError
+from task_fixtures import bcc_trajectory
 
 from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import STEP_STATES, NodeRef, StepRef, TaskError
@@ -23,7 +24,6 @@ from aiida_tasks.tasks.exafs_ensemble import (
     select_frames,
 )
 
-BCC_A = 2.87
 UPSTREAM_OUTPUT = "traj_output"
 TARGET = TargetConfig(
     name="local",
@@ -50,26 +50,6 @@ def _upstream(n_frames: int, symbols: list[str], **extra) -> dict[int, Predictio
 
 def _ctx(upstream: dict[int, Prediction] | None = None) -> StepContext:
     return StepContext(target=TARGET, upstream=upstream or {})
-
-
-def _bcc_trajectory(reps: int = 3, n_frames: int = 3, steps=None, cells=None, store=True):
-    """A BCC-Fe trajectory of ``reps``^3 cells with step numbers 0, 10, 20, ...
-
-    Stored by default; pass ``store=False`` to edit its arrays before storing it yourself.
-    """
-    basis = np.array([[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]])
-    offsets = np.array([[i, j, k] for i in range(reps) for j in range(reps) for k in range(reps)])
-    frac = (offsets[:, None, :] + basis[None]).reshape(-1, 3)
-    eq = frac * BCC_A
-    cell = np.eye(3) * BCC_A * reps
-    rng = np.random.default_rng(0)
-    positions = eq[None] + rng.normal(scale=0.05, size=(n_frames, len(eq), 3))
-    traj = orm.TrajectoryData()
-    traj.set_array("positions", positions)
-    traj.set_array("cells", np.tile(cell, (n_frames, 1, 1)) if cells is None else cells)
-    traj.set_array("steps", np.arange(n_frames) * 10 if steps is None else np.asarray(steps))
-    traj.base.attributes.set("symbols", ["Fe"] * len(eq))
-    return traj.store() if store else traj
 
 
 @pytest.fixture()
@@ -142,7 +122,7 @@ class TestPredictJobCounts:
 
     @pytest.mark.usefixtures("aiida_profile_clean")
     def test_stored_trajectory_is_counted_by_node_ref(self):
-        traj = _bcc_trajectory(reps=2, n_frames=3)
+        traj = bcc_trajectory(reps=2, n_frames=3)
         inputs = _inputs(trajectory={"uuid": traj.uuid}, absorber="Fe")
         prediction = ExafsEnsembleTask().predict(inputs, _ctx())
         assert prediction.quantities["feff_jobs"] == 3 * 16
@@ -261,14 +241,14 @@ class TestInputModel:
 @pytest.mark.usefixtures("aiida_profile_clean")
 class TestNodeRefValidation:
     def test_zero_cells_are_rejected(self):
-        traj = _bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
+        traj = bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
         issues = ExafsEnsembleTask().validate_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), _ctx()
         )
         assert "zero_cells" in [i.code for i in issues]
 
     def test_a_good_trajectory_runs_the_plugin_check_without_errors(self):
-        traj = _bcc_trajectory(reps=3, n_frames=3)
+        traj = bcc_trajectory(reps=3, n_frames=3)
         issues = ExafsEnsembleTask().validate_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), _ctx()
         )
@@ -284,15 +264,15 @@ class TestNodeRefValidation:
 @pytest.mark.usefixtures("aiida_profile_clean")
 class TestCheckTrajectoryCells:
     def test_all_zero_cells_are_rejected(self):
-        traj = _bcc_trajectory(reps=2, cells=np.zeros((3, 3, 3)))
+        traj = bcc_trajectory(reps=2, cells=np.zeros((3, 3, 3)))
         issues = check_trajectory_cells(traj)
         assert [i.code for i in issues] == ["zero_cells"]
 
     def test_real_cells_pass(self):
-        assert check_trajectory_cells(_bcc_trajectory(reps=2)) == []
+        assert check_trajectory_cells(bcc_trajectory(reps=2)) == []
 
     def test_missing_cells_are_left_to_the_plugin(self):
-        traj = _bcc_trajectory(reps=2, store=False)
+        traj = bcc_trajectory(reps=2, store=False)
         traj.delete_array("cells")
         traj.store()
         assert check_trajectory_cells(traj) == []
@@ -301,7 +281,7 @@ class TestCheckTrajectoryCells:
 @pytest.mark.usefixtures("aiida_profile_clean")
 class TestBuildInputs:
     def test_dry_run_builder_selects_frames_by_step_id(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=6)
+        traj = bcc_trajectory(reps=3, n_frames=6)
         inputs = _inputs(
             trajectory={"uuid": traj.uuid},
             absorber=2,
@@ -324,7 +304,7 @@ class TestBuildInputs:
         assert "python_code" not in builder._inputs(prune=True)
 
     def test_scheduler_options_come_from_the_target(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=3)
+        traj = bcc_trajectory(reps=3, n_frames=3)
         target = TARGET.model_copy(
             update={
                 "resources": {
@@ -346,7 +326,7 @@ class TestBuildInputs:
         }
 
     def test_no_target_resources_leave_the_key_absent_for_aiida_feff(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=3)
+        traj = bcc_trajectory(reps=3, n_frames=3)
         target = TARGET.model_copy(update={"resources": {}})
         ctx = BuildContext(target=target, codes={"feff": feff_code}, refs={"trajectory": traj})
         builder = ExafsEnsembleTask().build_inputs(
@@ -355,7 +335,7 @@ class TestBuildInputs:
         assert "resources" not in builder.options.get_dict()
 
     def test_absorber_species_and_python_code_are_passed_through(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=4)
+        traj = bcc_trajectory(reps=3, n_frames=4)
         python = orm.InstalledCode(
             label="dry-run-python", computer=feff_code.computer, filepath_executable="/bin/true"
         ).store()
@@ -371,7 +351,7 @@ class TestBuildInputs:
         assert builder.python_code.uuid == python.uuid
 
     def test_builder_satisfies_the_workchain_spec(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=4)
+        traj = bcc_trajectory(reps=3, n_frames=4)
         ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
@@ -380,7 +360,7 @@ class TestBuildInputs:
         assert spec_inputs.validate(builder._inputs(prune=True)) is None
 
     def test_zero_cells_are_refused_at_build(self, feff_code):
-        traj = _bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
+        traj = bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
         ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(
@@ -389,7 +369,7 @@ class TestBuildInputs:
         assert [i.code for i in excinfo.value.issues] == ["zero_cells"]
 
     def test_out_of_range_step_ids_are_refused_at_build(self, feff_code):
-        traj = _bcc_trajectory(reps=3, n_frames=3)
+        traj = bcc_trajectory(reps=3, n_frames=3)
         ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(

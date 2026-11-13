@@ -37,6 +37,7 @@ aiida-tasks = "aiida_tasks.transports.cli:main"
 "md.mlip.v1" = "aiida_tasks.tasks.md_mlip:MdMlipTask"
 "exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
 "dft.scf.v1" = "aiida_tasks.tasks.dft_scf:DftScfTask"
+"script.shell.v1" = "aiida_tasks.tasks.script_shell:ScriptShellTask"
 
 [project.entry-points."aiida_tasks.views"]
 exafs-series = "aiida_tasks.tasks.exafs_series:ExafsSeriesView"

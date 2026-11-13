@@ -1,4 +1,4 @@
-"""Base class for tasks that run an AiiDA WorkChain through its `ProcessBuilder`.
+"""Base class for tasks that run an AiiDA WorkChain (or one CalcJob) through its `ProcessBuilder`.
 
 A subclass implements `make_builder` (the plugin-specific part) and declares, as data:
 
@@ -41,7 +41,7 @@ _OVERRIDE_WARNING = "override"
 
 
 class WorkChainTask(Task):
-    """A task over one WorkChain class. See the module docstring.
+    """A task over one WorkChain or CalcJob class. See the module docstring.
 
     Subclasses must also set the `Task` declarations and implement `process_class`,
     `validate_inputs`, `predict` and `make_builder`. `classify`, `flags` and `summarise` have

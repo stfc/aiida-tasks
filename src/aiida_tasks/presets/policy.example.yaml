@@ -29,3 +29,7 @@ tasks:
     targets: [local]
     default_target: local
     limits: {natoms: 300, calcjobs: 1}
+  script.shell.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {calcjobs: 1}  # runs whatever the operator registered for the script role

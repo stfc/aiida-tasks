@@ -331,21 +331,6 @@ def test_janus_version_verdict_rejects_a_failed_or_silent_run():
     assert silent is False
 
 
-@pytest.fixture
-def dummy_model(tmp_path, monkeypatch):
-    """Replace the MACE download with a local placeholder file."""
-    from aiida_mlip.data.model import ModelData
-
-    path = tmp_path / "dummy.model"
-    path.write_bytes(b"not a real model")
-
-    def fake_from_uri(uri, architecture, **kwargs):
-        return ModelData.from_local(path, architecture=architecture)
-
-    monkeypatch.setattr(ModelData, "from_uri", fake_from_uri)
-    return path
-
-
 def test_build_inputs_passes_the_process_spec(aiida_localhost, aiida_code_installed, dummy_model):
     code = aiida_code_installed(default_calc_job_plugin="mlip.md")
     structure = StructureData(ase=bulk("Si", "diamond", a=5.43))

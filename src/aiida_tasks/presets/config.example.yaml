@@ -31,6 +31,7 @@ targets:
       feff: feff@localhost
       python: python@localhost
       pw: pw@localhost
+      script: script@localhost
     resources:
       default: {num_machines: 1, num_mpiprocs_per_machine: 1}
     max_concurrent: 2

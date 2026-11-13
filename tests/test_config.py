@@ -39,6 +39,7 @@ def test_example_preset_loads():
         "feff": "feff@localhost",
         "python": "python@localhost",
         "pw": "pw@localhost",
+        "script": "script@localhost",
     }
     assert settings.targets["scarf"].codes == {"pw": "pw@scarf"}
     assert settings.daemon_check is True

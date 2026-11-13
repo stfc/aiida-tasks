@@ -13,6 +13,7 @@ PRESET = Path(__file__).parent.parent / "src" / "aiida_tasks" / "presets" / "pol
 MD = "md.mlip.v1"
 EXAFS = "exafs.ensemble.v1"
 DFT = "dft.scf.v1"
+SCRIPT = "script.shell.v1"
 
 
 class _Model(str, Enum):
@@ -100,7 +101,7 @@ def test_example_policy_loads(policy):
     assert policy.tasks[f"{DFT}@1"].targets == ["local"]
 
 
-def test_example_policy_matches_the_three_tasks(policy):
+def test_example_policy_matches_the_four_tasks(policy):
     registry = _Registry(
         [
             make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
@@ -116,6 +117,13 @@ def test_example_policy_matches_the_three_tasks(policy):
                 1,
                 targets=("local",),
                 quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                SCRIPT,
+                1,
+                targets=("local",),
+                quantities=("calcjobs",),
                 allowlisted_fields={},
             ),
         ]
@@ -321,6 +329,7 @@ def test_problems_empty_when_consistent(policy):
                 quantities=("natoms", "calcjobs"),
                 allowlisted_fields={},
             ),
+            make_task(SCRIPT, 1, quantities=("calcjobs",), allowlisted_fields={}),
         ]
     )
     assert policy.problems(registry) == []

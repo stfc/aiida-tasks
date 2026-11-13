@@ -60,8 +60,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `compute.py` | Applies the compute presets (Computers and Codes) with AiiDA's API; per-user SSH configuration and probe. |
 | `client.py` | `TasksClient(base_url, token)`: the HTTP client, mirroring the API method names, returning the same models. |
 | `transports/` | `http.py` (FastAPI routes generated from `ops.py`; `openapi_document()` builds the schema with no service), `mcp.py` (agent tools and the `aiida_tasks_guide` prompt; no approver operations), `cli.py` (click; the console script `aiida-tasks` is `aiida_tasks.transports.cli:main`; `openapi --output` writes the schema), `approve_page.html`. |
-| `tasks/` | Plugin tasks, each one module: `md_mlip.py` (`md.mlip.v1`), `exafs_ensemble.py` (`exafs.ensemble.v1`), `dft_scf.py` (`dft.scf.v1`). `exafs_series.py` is the `series` view of the EXAFS archive. Registered in `pyproject.toml`. |
-| `tasks/workchain.py` | `WorkChainTask`: the shared base for tasks over an AiiDA WorkChain. A subclass implements `make_builder` and declares `options_paths`, `pinned` and `headlines`; the base applies scheduler options, checks pins, guards `protocol_builder` against unknown overrides and mutable defaults, and builds the envelope. Also `strict_overrides`, `check_pinned`, `HeadlineSpec`. |
+| `tasks/` | Plugin tasks, each one module: `md_mlip.py` (`md.mlip.v1`), `exafs_ensemble.py` (`exafs.ensemble.v1`), `dft_scf.py` (`dft.scf.v1`), `script_shell.py` (`script.shell.v1`, an operator-registered script over aiida-shell's `ShellJob`). `exafs_series.py` is the `series` view of the EXAFS archive. Registered in `pyproject.toml`. |
+| `tasks/workchain.py` | `WorkChainTask`: the shared base for tasks over an AiiDA WorkChain (or a single CalcJob, with `options_paths` path `""`, as `script_shell.py` does). A subclass implements `make_builder` and declares `options_paths`, `pinned` and `headlines`; the base applies scheduler options, checks pins, guards `protocol_builder` against unknown overrides and mutable defaults, and builds the envelope. Also `strict_overrides`, `check_pinned`, `HeadlineSpec`. |
 | `tasks/qe_common.py` | Quantum ESPRESSO helpers for aiida-quantumespresso workchains: the SSSP family (`PSEUDO_FAMILY`), `pseudo_inputs` (pseudos and cutoffs), `structure_issues` / `symbol_issues`, `preflight_issues`. |
 | `presets/` | `config.example.yaml`, `policy.example.yaml`, `compute.yaml`. |
 
@@ -76,6 +76,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `tests/test_ops.py`, `tests/test_mcp.py`, `tests/test_http.py` | Parity of the MCP tool set and HTTP routes with `ops.py`; approver routes absent from MCP. |
 | `tests/test_openapi.py` | The committed `docs/openapi.json` matches the app (regenerate with `make openapi`); its enums; the `openapi` command. |
 | `tests/test_workchain_task.py` | `WorkChainTask` over a fake two-code WorkChain: options per role and path, `options_path_missing`, `unknown_override`, mutable defaults, pins, headlines. Builds only. |
+| `tests/test_conformance.py` | The conformance suite, parametrised over every task `Registry()` loads: declarations (ports exist and their types fit, units, fields, fingerprint), `predict` and `build_inputs` on each of the task's `examples`, `preflight`, and the example config and policy. `CASES` holds the only per-task data (structure, upstream shapes, stored nodes, fixtures). `tests/task_fixtures.py` and `tests/conftest.py` hold the shared database fixtures. |
+| `tests/test_task_script_shell.py` | `script.shell.v1`: argument and output validation, builder, a `dry_run` of the job, envelopes. |
 | `tests/test_guidance.py`, `tests/test_task_declarations.py` | Next actions per state and pause code, and the prompt; every loaded task's usage and examples (examples validate against `input_model`); usage and examples stay out of the fingerprint. |
 
 ### PlanStore (stdlib sqlite3, one file, WAL, single writer)
@@ -142,6 +144,8 @@ The schema has no migrations: a database from before `observed` and `events.at` 
 - Views (`task.View`) are read-only: `applies(node)`, `describe(node)` and `render(node, params)`. They
   are registered under `aiida_tasks.views`, and `render` raises `TaskError` (422 or 409) for bad input.
 - The daemon env must never import torch, mace or janus calculators. The MD task only builds aiida-mlip inputs.
+- Every task must pass `tests/test_conformance.py`, which runs against whatever the `aiida_tasks.tasks` entry
+  points load. A task that needs stored nodes or database state for its examples adds one entry to `CASES`.
 - Engine-specific knowledge stays in the task's own module. Add a task with one module and one entry point; no
   kernel or transport edits.
 
@@ -175,6 +179,11 @@ Subclass `tasks.workchain.WorkChainTask` (one module, one entry point; see `dft_
 and the mutable defaults of the arguments you leave out, so a plugin that mutates them cannot leak state
 between builds. A plugin `ValueError` propagates for the task to translate (for example
 `structure_unsupported`).
+
+A CalcJob works the same way: `script_shell.py` sets `options_paths = {"script": ("",)}` (the builder's own
+`metadata.options`) and builds a `ShellJob` builder in `make_builder`. `ShellJob` only takes `Data` nodes with a
+`value` or a file, so a structure goes in as an unstored `SinglefileData` (extended XYZ), not a `StructureData`.
+The `script` role is whatever executable the operator registered; the registered code is the trust boundary.
 
 ## Transport design
 
