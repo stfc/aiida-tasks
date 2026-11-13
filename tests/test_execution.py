@@ -77,7 +77,7 @@ def propose_and_approve(harness, spec: PlanSpec):
 
 
 def pid(harness, plan_id: str, index: int = 0) -> str:
-    return harness.plans.get(plan_id).step_pids[index]
+    return harness.plans.get(plan_id).step_refs[index]
 
 
 def finish_step(harness, uuid: str, *, outputs=None, **kwargs) -> None:
@@ -462,7 +462,7 @@ def test_crash_between_submit_and_record_is_recovered_without_a_second_submit(
     lost = {"armed": True}
 
     def losing_update(plan_id, /, **changes):
-        if lost["armed"] and "step_pids" in changes:
+        if lost["armed"] and "step_refs" in changes:
             lost["armed"] = False
             raise RuntimeError("plan store lost the write")
         return original_update(plan_id, **changes)
@@ -471,12 +471,12 @@ def test_crash_between_submit_and_record_is_recovered_without_a_second_submit(
     with pytest.raises(RuntimeError, match="lost the write"):
         harness.api.approve(proposed.plan_id)
     assert len(harness.submitter.calls) == 1
-    assert harness.plans.get(proposed.plan_id).step_pids == [None]
+    assert harness.plans.get(proposed.plan_id).step_refs == [None]
 
     summary = harness.api.reconcile()
     assert summary["errors"] == {}
     assert len(harness.submitter.calls) == 1
-    assert harness.plans.get(proposed.plan_id).step_pids == [harness.submitter.calls[0].uuid]
+    assert harness.plans.get(proposed.plan_id).step_refs == [harness.submitter.calls[0].uuid]
     assert "recovered" in kinds(harness, proposed.plan_id)
 
 
@@ -594,7 +594,8 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
         ),
     )
     assert harness.plans.get(proposed.plan_id).resolved[1]["predicted"]["quantities"] == {
-        "jobs": 2.0
+        "jobs": 2.0,
+        "calcjobs": 2.0,
     }
     finish_step(
         harness,

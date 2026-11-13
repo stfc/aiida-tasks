@@ -11,8 +11,8 @@ from ase import Atoms
 from pymatgen.core import Lattice, Structure
 
 from aiida_tasks.models import MpIdSource, StepRef, TaskError
+from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import (
-    ResolvedStructure,
     fetch_mp_structure,
     materialise_structure,
     resolve_node_structure,

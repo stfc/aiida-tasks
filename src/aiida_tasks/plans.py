@@ -15,7 +15,7 @@ from typing import Any
 from aiida_tasks.models import PLAN_STATES
 
 JSON_COLUMNS = frozenset(
-    {"spec", "resolved", "structures", "step_pids", "approved_flags_overridden"}
+    {"spec", "resolved", "structures", "step_refs", "approved_flags_overridden"}
 )
 
 SCHEMA = """
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS plans (
     resolved TEXT NOT NULL,
     structures TEXT NOT NULL,
     taskset_hash TEXT NOT NULL,
-    step_pids TEXT NOT NULL,
+    step_refs TEXT NOT NULL,
     approved_at TEXT,
     approved_flags_overridden TEXT NOT NULL,
     stop_requested INTEGER NOT NULL,
@@ -65,7 +65,8 @@ class PlanRecord:
     string) to a structure-bearing step's `{source, supercell, summary, node_uuid}`: `source` is
     the structure input (or the StepRef), `summary` is None for a StepRef, and `node_uuid` is the
     stored structure the step runs on, set at approval or, for a StepRef, at advance.
-    `step_pids` holds the process uuid of each submitted step. `supersedes` and `superseded_by`
+    `step_refs` holds the backend reference of each submitted step (an AiiDA process uuid today),
+    None until the step is submitted. `supersedes` and `superseded_by`
     link plans; `pause_code` is the machine-readable reason behind `pause_reason`.
     """
 
@@ -77,7 +78,7 @@ class PlanRecord:
     resolved: list[dict[str, Any]] = field(default_factory=list)
     structures: dict[str, dict[str, Any]] = field(default_factory=dict)
     taskset_hash: str = ""
-    step_pids: list[str | None] = field(default_factory=list)
+    step_refs: list[str | None] = field(default_factory=list)
     approved_at: str | None = None
     approved_flags_overridden: list[dict[str, Any]] = field(default_factory=list)  # [{step, flag}]
     stop_requested: bool = False

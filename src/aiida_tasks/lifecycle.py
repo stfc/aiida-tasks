@@ -33,7 +33,7 @@ def proposed(
     taskset_hash: str,
     supersedes: str | None,
 ) -> PlanRecord:
-    """A new plan awaiting approval, with one `step_pids` slot per step and no node uuids yet."""
+    """A new plan awaiting approval, with one empty `step_refs` slot per step."""
     return PlanRecord(
         plan_id=plan_id,
         state="awaiting_approval",
@@ -42,7 +42,7 @@ def proposed(
         resolved=[r.model_dump(mode="json") for r in resolved],
         structures=structures,
         taskset_hash=taskset_hash,
-        step_pids=[None] * len(spec.steps),
+        step_refs=[None] * len(spec.steps),
         supersedes=supersedes,
     )
 
@@ -208,7 +208,7 @@ def blocking_flags(
 
 
 def last_submitted(plan: PlanRecord) -> int | None:
-    return max((i for i, pid in enumerate(plan.step_pids) if pid), default=None)
+    return max((i for i, pid in enumerate(plan.step_refs) if pid), default=None)
 
 
 def advanceable(plan: PlanRecord) -> bool:

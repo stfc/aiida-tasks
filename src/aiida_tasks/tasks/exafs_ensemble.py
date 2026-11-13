@@ -372,7 +372,7 @@ class ExafsEnsembleTask(Task):
         "n_failed": "Int",
         "path_contributions": "PathContributionsData",
     }
-    quantities: ClassVar[tuple[str, ...]] = ("feff_jobs", "stored_bytes")
+    quantities: ClassVar[tuple[str, ...]] = ("feff_jobs", "stored_bytes", "calcjobs")
     units: ClassVar[dict[str, str]] = {"chir_first_peak_r_uncorrected": "Å"}
     pins: ClassVar[dict[str, Any]] = {"default_protocol": "moderate"}
 
@@ -412,9 +412,12 @@ class ExafsEnsembleTask(Task):
         except ValueError:
             return Prediction()
         n_jobs = len(frames) * len(sites)
+        # One FeffCalculation per (frame, site): the adapter sets neither batch_size nor
+        # precompute_potentials, so feff.ensemble launches no other CalcJob.
         return Prediction(
             quantities={
                 "feff_jobs": n_jobs,
+                "calcjobs": n_jobs,
                 "stored_bytes": (n_jobs + len(sites) + 1) * _BYTES_PER_SPECTRUM,
             },
             shapes={"averaged_xas": {"n_sites": len(sites), "n_frames": len(frames)}},

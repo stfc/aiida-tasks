@@ -24,7 +24,8 @@ from pydantic import ValidationError
 from aiida_tasks.compute import PRESET_PATH
 from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import TaskError
-from aiida_tasks.structure import ResolvedStructure, to_structure_data
+from aiida_tasks.resolved import ResolvedStructure
+from aiida_tasks.structure import to_structure_data
 from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
 from aiida_tasks.tasks import dft_scf
 from aiida_tasks.tasks.dft_scf import (
@@ -121,7 +122,7 @@ def test_contract_and_entry_point(clean_db):
     assert DftScfTask.input_model is DftScfInputs
     assert DftScfTask.structure_field == "structure"
     assert DftScfTask.supercell_field is None
-    assert DftScfTask.quantities == ("natoms",)
+    assert DftScfTask.quantities == ("natoms", "calcjobs")
     spec = DftScfTask.process_class().spec()
     assert DftScfTask.output_types == {
         name: port.valid_type.__name__ for name, port in spec.outputs.items()
@@ -192,14 +193,14 @@ def test_preflight_passes_with_the_family_installed(fe_family):
 
 def test_predict_counts_the_atoms():
     prediction = DftScfTask().predict(_inputs(), _step(_resolved()))
-    assert prediction.quantities == {"natoms": 1.0}
+    assert prediction.quantities == {"natoms": 1.0, "calcjobs": 1.0}
 
 
 def test_predict_takes_the_atoms_of_an_upstream_structure():
     inputs = DftScfInputs(structure={"step": 0, "output": "output_structure"})
     upstream = {0: Prediction(structure=PredictedStructure(natoms=4, cell=None))}
     prediction = DftScfTask().predict(inputs, _step(upstream=upstream))
-    assert prediction.quantities == {"natoms": 4.0}
+    assert prediction.quantities == {"natoms": 4.0, "calcjobs": 1.0}
 
 
 def test_build_uses_the_family_pseudos_and_cutoffs(fe_family, pw_code):

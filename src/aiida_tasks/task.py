@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import Envelope, Issue
-from aiida_tasks.structure import ResolvedStructure
+from aiida_tasks.resolved import ResolvedStructure
 
 StepOutcome = Literal["finished", "partial", "failed"]
 
@@ -34,8 +34,9 @@ class PredictedStructure:
 class Prediction:
     """What a step will produce, computed from inputs (and upstream predictions).
 
-    `quantities` names are the ones in `Task.quantities` (e.g. natoms, steps, jobs,
-    stored_bytes); operator policy limits refer to them by name.
+    `quantities` names are the ones in `Task.quantities` (e.g. natoms, steps, stored_bytes);
+    operator policy limits refer to them by name. Every task reports `calcjobs`, the number of
+    CalcJobs the step launches.
     """
 
     quantities: dict[str, float] = field(default_factory=dict)

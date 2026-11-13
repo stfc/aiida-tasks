@@ -165,7 +165,7 @@ class DftScfTask(Task):
         "output_kpoints": "KpointsData",
         "output_atomic_occupations": "Dict",
     }
-    quantities: ClassVar[tuple[str, ...]] = ("natoms",)
+    quantities: ClassVar[tuple[str, ...]] = ("natoms", "calcjobs")
     units: ClassVar[dict[str, str]] = {"total_energy": "eV", "fermi_energy": "eV"}
     pins: ClassVar[dict[str, Any]] = {
         "protocol": PROTOCOL,
@@ -220,7 +220,9 @@ class DftScfTask(Task):
 
     def predict(self, inputs: DftScfInputs, ctx: StepContext) -> Prediction:
         structure = _structure_prediction(inputs, ctx)
-        quantities = {} if structure is None else {"natoms": float(structure.natoms)}
+        quantities = {"calcjobs": 1.0}
+        if structure is not None:
+            quantities["natoms"] = float(structure.natoms)
         return Prediction(quantities=quantities)
 
     def build_inputs(self, inputs: DftScfInputs, ctx: BuildContext) -> Any:

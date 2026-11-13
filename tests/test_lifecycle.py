@@ -49,7 +49,7 @@ def _ids(error: TaskError) -> set[str]:
 def test_proposed_plan_awaits_approval_with_a_slot_per_step():
     plan = _proposal(steps=3)
     assert plan.state == "awaiting_approval"
-    assert plan.step_pids == [None, None, None]
+    assert plan.step_refs == [None, None, None]
     assert plan.approved_at is None
     assert plan.spec["steps"][0] == {
         "task_id": "stub.t0.v1",
@@ -176,7 +176,7 @@ def test_continue_needs_a_pause_and_a_submitted_step():
         lifecycle.check_continuable(plan, "paused")
     assert "no submitted step" in nothing_submitted.value.issues[0].message
 
-    plan.step_pids = ["uuid-0", None]
+    plan.step_refs = ["uuid-0", None]
     lifecycle.check_continuable(plan, "paused")
     assert lifecycle.last_submitted(plan) == 0
 

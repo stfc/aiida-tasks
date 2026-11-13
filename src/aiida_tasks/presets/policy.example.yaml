@@ -19,13 +19,13 @@ tasks:
   md.mlip.v1@1:
     targets: [local]
     default_target: local
-    limits: {natoms: 200, steps: 100000}
+    limits: {natoms: 200, steps: 100000, calcjobs: 1}
     allow: {model: [mace-mp-0-medium]}
   exafs.ensemble.v1@1:
     targets: [local]
     default_target: local
-    limits: {feff_jobs: 2000}  # selected frames x absorber sites, counted before approval
+    limits: {feff_jobs: 2000, calcjobs: 2000}  # selected frames x absorber sites, before approval
   dft.scf.v1@1:
     targets: [local]
     default_target: local
-    limits: {natoms: 300}
+    limits: {natoms: 300, calcjobs: 1}

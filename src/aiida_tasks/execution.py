@@ -234,7 +234,7 @@ class Execution:
 
     def is_live(self, plan: PlanRecord) -> bool:
         """True when a step process of `plan` is recorded and not yet terminal."""
-        for pid in plan.step_pids:
+        for pid in plan.step_refs:
             if pid is not None and derive_status(orm.load_node(uuid=pid)) in LIVE_STATES:
                 return True
         return False
@@ -399,7 +399,7 @@ class Execution:
         step process uuids recorded in the plan store are read."""
         busy = 0
         for plan in self.plans.list(states=list(SLOT_HOLDING_STATES)):
-            for index, pid in enumerate(plan.step_pids):
+            for index, pid in enumerate(plan.step_refs):
                 if pid is None or plan.spec["steps"][index]["target"] != target:
                     continue
                 if derive_status(orm.load_node(uuid=pid)) not in TERMINAL_STATES:
@@ -524,7 +524,7 @@ class Execution:
         out: dict[int, Prediction] = {}
         for j in range(index):
             prediction = prediction_from_json(plan.resolved[j]["predicted"])
-            pid = plan.step_pids[j]
+            pid = plan.step_refs[j]
             if pid is not None:
                 observed = self._task(plan, j).observed_shapes(orm.load_node(uuid=pid))
                 prediction.shapes.update(observed)
@@ -532,7 +532,7 @@ class Execution:
         return out
 
     def _step_output(self, plan: PlanRecord, ref: StepRef) -> Any:
-        pid = plan.step_pids[ref.step]
+        pid = plan.step_refs[ref.step]
         if pid is None:
             raise _Blocked(f"step {ref.step} has not been submitted")
         outputs = self._outputs(pid)
@@ -559,9 +559,9 @@ class Execution:
 
     def _record_pid(self, plan_id: str, index: int, node: Any, kind: str) -> None:
         plan = self._plan(plan_id)
-        pids = list(plan.step_pids)
-        pids[index] = node.uuid
-        self.plans.update(plan_id, step_pids=pids)
+        refs = list(plan.step_refs)
+        refs[index] = node.uuid
+        self.plans.update(plan_id, step_refs=refs)
         self.plans.add_event(
             plan_id, kind, {"step": index, "process_uuid": node.uuid, "pk": node.pk}
         )
@@ -595,11 +595,11 @@ class Execution:
         return self.registry.get(step.task_id, step.version)
 
     def _snapshot(self, plan: PlanRecord) -> list[_Step]:
-        return [self._snap(plan, index) for index in range(len(plan.step_pids))]
+        return [self._snap(plan, index) for index in range(len(plan.step_refs))]
 
     def _snap(self, plan: PlanRecord, index: int) -> _Step:
         task_id = plan.spec["steps"][index]["task_id"]
-        pid = plan.step_pids[index]
+        pid = plan.step_refs[index]
         if pid is None:
             return _Step(index, task_id, "created", None, "created")
         node = orm.load_node(uuid=pid)

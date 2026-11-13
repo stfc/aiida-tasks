@@ -11,6 +11,7 @@ from aiida import orm
 from pydantic import ValidationError
 from pymatgen.core import Lattice, Structure
 from stubs import (
+    POLICY,
     FakeResults,
     FlagsTask,
     GatedTask,
@@ -122,7 +123,7 @@ def test_propose_resolves_the_step_and_stores_the_plan(harness_factory):
     assert stored.spec["steps"][0]["target"] == "local"
     assert stored.structures["0"]["source"] == {"mp_id": "mp-1"}
     assert stored.structures["0"]["node_uuid"] is None
-    assert stored.step_pids == [None]
+    assert stored.step_refs == [None]
     assert harness.mp_threads == [WORKER]
 
 
@@ -410,6 +411,108 @@ def test_structure_chain_must_name_an_earlier_step_and_a_real_port(harness_facto
     with pytest.raises(TaskError) as port:
         harness.api.propose_run(PlanSpec(steps=[PRODUCE, _chained(output="nope")]))
     assert _codes(port.value) == {"unknown_output_port"}
+
+
+class LabelledStructure(orm.StructureData):
+    """A StructureData subclass, as a plugin may store."""
+
+
+class LabelledProducer(StructureProducer):
+    id = "stub.labelled.v1"
+    output_types = {"structure": "LabelledStructure"}
+
+
+class NeedsLabel(NoopTask):
+    id = "stub.needs-label.v1"
+    ref_fields = {"reference": "LabelledStructure"}
+
+
+class UnknownTypeProducer(NoopTask):
+    id = "stub.unknown-type.v1"
+    output_types = {"result": "NoSuchData"}
+
+
+class XasProducer(NoopTask):
+    """Outputs aiida-feff's XasData, which lives in an aiida.data plugin, not in aiida.orm."""
+
+    id = "stub.xas.v1"
+    output_types = {"result": "XasData"}
+
+
+SUBTYPE_TASKS = {
+    **POLICY["tasks"],
+    "stub.labelled.v1@1": {"targets": ["local"], "default_target": "local"},
+    "stub.needs-label.v1@1": {"targets": ["local"], "default_target": "local"},
+    "stub.unknown-type.v1@1": {"targets": ["local"], "default_target": "local"},
+    "stub.xas.v1@1": {"targets": ["local"], "default_target": "local"},
+}
+
+
+@pytest.fixture
+def labelled_structure(monkeypatch):
+    monkeypatch.setattr(orm, "LabelledStructure", LabelledStructure, raising=False)
+    return LabelledStructure
+
+
+def _subtype_harness(harness_factory, classes):
+    return harness_factory(classes, mp=MP_OK, policy=make_policy(SUBTYPE_TASKS))
+
+
+def _noop_reading(task_id: str, output: str, producer: int = 0) -> StepSpec:
+    reference = {"step": producer, "output": output}
+    return StepSpec(task_id=task_id, version=1, inputs={"reference": reference})
+
+
+def test_structure_chained_from_a_structure_subclass_output_is_accepted(
+    harness_factory, labelled_structure
+):
+    harness = _subtype_harness(harness_factory, [LabelledProducer, StructureConsumer])
+    labelled = StepSpec(
+        task_id="stub.labelled.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
+    )
+    response = harness.api.propose_run(PlanSpec(steps=[labelled, _chained()]))
+
+    assert response.steps[1].predicted["quantities"]["natoms"] == 16.0
+
+
+def test_a_structure_output_does_not_satisfy_a_subclass_reference(
+    harness_factory, labelled_structure
+):
+    harness = _subtype_harness(harness_factory, [StructureProducer, NeedsLabel])
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.propose_run(
+            PlanSpec(steps=[PRODUCE, _noop_reading("stub.needs-label.v1", "structure")])
+        )
+    assert _codes(excinfo.value) == {"wrong_output_type"}
+
+
+def test_an_unrelated_output_type_is_still_refused(harness_factory):
+    harness = _subtype_harness(harness_factory, [XasProducer, NoopTask])
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.propose_run(
+            PlanSpec(
+                steps=[
+                    StepSpec(task_id="stub.xas.v1", version=1),
+                    _noop_reading("stub.noop.v1", "result"),
+                ]
+            )
+        )
+    assert _codes(excinfo.value) == {"wrong_output_type"}
+    assert "XasData" in excinfo.value.issues[0].message
+
+
+def test_an_output_type_name_that_is_not_a_data_class_is_reported_not_raised(harness_factory):
+    harness = _subtype_harness(harness_factory, [UnknownTypeProducer, NoopTask])
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.propose_run(
+            PlanSpec(
+                steps=[
+                    StepSpec(task_id="stub.unknown-type.v1", version=1),
+                    _noop_reading("stub.noop.v1", "result"),
+                ]
+            )
+        )
+    assert _codes(excinfo.value) == {"unresolved_type"}
 
 
 # ---- approve --------------------------------------------------------------------------

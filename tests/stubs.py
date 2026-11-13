@@ -120,7 +120,7 @@ class StructureInputs(Model):
 def structure_prediction(structure) -> Prediction:
     atoms = structure.atoms
     return Prediction(
-        quantities={"natoms": float(len(atoms))},
+        quantities={"natoms": float(len(atoms)), "calcjobs": 1.0},
         structure=PredictedStructure(
             natoms=len(atoms),
             cell=[[float(x) for x in row] for row in atoms.cell[:]],
@@ -140,10 +140,12 @@ class StructureProducer(StubTask):
     structure_field: ClassVar[str | None] = "structure"
     supercell_field: ClassVar[str | None] = "supercell"
     output_types: ClassVar[dict[str, str]] = {"structure": "StructureData", "result": "Int"}
-    quantities: ClassVar[tuple[str, ...]] = ("natoms",)
+    quantities: ClassVar[tuple[str, ...]] = ("natoms", "calcjobs")
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
-        return structure_prediction(ctx.structure) if ctx.structure is not None else Prediction()
+        if ctx.structure is None:
+            return Prediction(quantities={"calcjobs": 1.0})
+        return structure_prediction(ctx.structure)
 
     def build_inputs(self, inputs, ctx: BuildContext) -> Any:
         return {"structure": ctx.structure}
@@ -160,16 +162,18 @@ class StructureConsumer(StubTask):
     structure_field: ClassVar[str | None] = "structure"
     supercell_field: ClassVar[str | None] = "supercell"
     output_types: ClassVar[dict[str, str]] = {"result": "Int"}
-    quantities: ClassVar[tuple[str, ...]] = ("natoms",)
+    quantities: ClassVar[tuple[str, ...]] = ("natoms", "calcjobs")
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
         if ctx.structure is not None:
-            return Prediction(quantities={"natoms": float(len(ctx.structure.atoms))})
+            return Prediction(
+                quantities={"natoms": float(len(ctx.structure.atoms)), "calcjobs": 1.0}
+            )
         upstream = ctx.upstream.get(inputs.structure.step)
         if upstream is None or upstream.structure is None:
-            return Prediction()
+            return Prediction(quantities={"calcjobs": 1.0})
         scaled = scaled_prediction(upstream.structure, inputs.supercell)
-        return Prediction(quantities={"natoms": float(scaled.natoms)})
+        return Prediction(quantities={"natoms": float(scaled.natoms), "calcjobs": 1.0})
 
     def build_inputs(self, inputs, ctx: BuildContext) -> Any:
         return {"structure": ctx.structure}
@@ -190,9 +194,10 @@ class NoopTask(StubTask):
     input_model: ClassVar[type[Model]] = NoopInputs
     ref_fields: ClassVar[dict[str, str]] = {"reference": "Int"}
     output_types: ClassVar[dict[str, str]] = {"result": "Int"}
+    quantities: ClassVar[tuple[str, ...]] = ("calcjobs",)
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
-        return Prediction()
+        return Prediction(quantities={"calcjobs": 1.0})
 
     def build_inputs(self, inputs, ctx: BuildContext) -> Any:
         builder = NoopWorkChain.get_builder()
@@ -215,7 +220,7 @@ class FlagsTask(StubTask):
     input_model: ClassVar[type[Model]] = FlagsInputs
     allowlisted_fields: ClassVar[dict[str, str]] = {"model": "model"}
     output_types: ClassVar[dict[str, str]] = {"result": "Int"}
-    quantities: ClassVar[tuple[str, ...]] = ("steps",)
+    quantities: ClassVar[tuple[str, ...]] = ("steps", "calcjobs")
 
     def validate_inputs(self, inputs, ctx: StepContext) -> list[Issue]:
         if inputs.value > 10:
@@ -230,7 +235,7 @@ class FlagsTask(StubTask):
         return []
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
-        return Prediction(quantities={"steps": float(inputs.value)})
+        return Prediction(quantities={"steps": float(inputs.value), "calcjobs": 1.0})
 
     def classify(self, node) -> str:
         return "partial" if node.exit_status == PARTIAL_EXIT else super().classify(node)
@@ -251,6 +256,7 @@ class GatedTask(StubTask):
     input_model: ClassVar[type[Model]] = GatedInputs
     output_types: ClassVar[dict[str, str]] = {"result": "Int"}
     preflight_calls: ClassVar[list[str]] = []
+    quantities: ClassVar[tuple[str, ...]] = ("calcjobs",)
 
     def preflight(self, target) -> list[Issue]:
         GatedTask.preflight_calls.append(target.name)
@@ -264,7 +270,7 @@ class GatedTask(StubTask):
         ]
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
-        return Prediction()
+        return Prediction(quantities={"calcjobs": 1.0})
 
 
 class FramesInputs(Model):
@@ -280,11 +286,11 @@ class TrajectoryProducer(StubTask):
     targets: ClassVar[tuple[str, ...]] = ("local",)
     input_model: ClassVar[type[Model]] = FramesInputs
     output_types: ClassVar[dict[str, str]] = {"traj_output": "TrajectoryData"}
-    quantities: ClassVar[tuple[str, ...]] = ("steps",)
+    quantities: ClassVar[tuple[str, ...]] = ("steps", "calcjobs")
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
         return Prediction(
-            quantities={"steps": float(inputs.frames)},
+            quantities={"steps": float(inputs.frames), "calcjobs": 1.0},
             shapes={"traj_output": {"n_frames": inputs.frames}},
         )
 
@@ -313,7 +319,7 @@ class TrajectoryConsumer(StubTask):
     input_model: ClassVar[type[Model]] = TrajectoryInputs
     ref_fields: ClassVar[dict[str, str]] = {"trajectory": "TrajectoryData"}
     output_types: ClassVar[dict[str, str]] = {"result": "Int"}
-    quantities: ClassVar[tuple[str, ...]] = ("jobs",)
+    quantities: ClassVar[tuple[str, ...]] = ("jobs", "calcjobs")
 
     def predict(self, inputs, ctx: StepContext) -> Prediction:
         ref = inputs.trajectory
@@ -321,7 +327,8 @@ class TrajectoryConsumer(StubTask):
         shape = upstream.shapes.get(ref.output) if upstream is not None else None
         if shape is None:
             return Prediction()
-        return Prediction(quantities={"jobs": float(shape["n_frames"])})
+        n_frames = float(shape["n_frames"])
+        return Prediction(quantities={"jobs": n_frames, "calcjobs": n_frames})
 
     def build_inputs(self, inputs, ctx: BuildContext) -> Any:
         return {}

@@ -125,6 +125,7 @@ class TestPredictJobCounts:
         task = ExafsEnsembleTask()
         prediction = task.predict(_inputs(**overrides), _ctx(_upstream(200, ["Fe"] * 40)))
         assert prediction.quantities["feff_jobs"] == n_jobs
+        assert prediction.quantities["calcjobs"] == n_jobs
         assert prediction.quantities["stored_bytes"] > 0
 
     def test_absorber_sites_are_counted_from_upstream_symbols(self):

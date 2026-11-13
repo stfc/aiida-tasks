@@ -256,7 +256,7 @@ class MdMlipTask(Task):
         "traj_output": "TrajectoryData",
         "final_structure": "StructureData",
     }
-    quantities: ClassVar[tuple[str, ...]] = ("natoms", "steps", "stored_bytes")
+    quantities: ClassVar[tuple[str, ...]] = ("natoms", "steps", "stored_bytes", "calcjobs")
     units: ClassVar[dict[str, str]] = {"n_atoms": "atoms", "n_frames": "frames", "wall_time": "s"}
     pins: ClassVar[dict[str, Any]] = {
         "models": MODEL_REGISTRY,
@@ -375,7 +375,7 @@ class MdMlipTask(Task):
         n_frames = _n_frames(inputs.steps, _traj_every(inputs))
         traj_shape: dict[str, Any] = {"n_frames": n_frames, "periodic": None}
         natoms = _natoms(inputs, ctx)
-        quantities: dict[str, float] = {"steps": inputs.steps}
+        quantities: dict[str, float] = {"steps": inputs.steps, "calcjobs": 1.0}
         if natoms is not None:
             quantities["natoms"] = natoms
             # float64 xyz, stored twice: traj_file and traj_output.

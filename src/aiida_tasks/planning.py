@@ -13,6 +13,8 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
+from functools import lru_cache
+from importlib.metadata import entry_points
 from typing import Any
 
 from aiida import orm
@@ -34,9 +36,9 @@ from aiida_tasks.models import (
 from aiida_tasks.plans import PlanRecord
 from aiida_tasks.policy import Policy
 from aiida_tasks.registry import Registry
+from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import (
     MP_API_KEY_ENV,
-    ResolvedStructure,
     fetch_mp_structure,
     load_structure_node,
     materialise_structure,
@@ -50,6 +52,7 @@ log = logging.getLogger(__name__)
 
 AVAILABILITY_TTL_S = 60.0
 STRUCTURE_TYPE = "StructureData"
+DATA_ENTRY_POINT_GROUP = "aiida.data"
 
 
 class Availability:
@@ -491,14 +494,18 @@ def _step_ref_issues(
                 hint=f"use one of: {sorted(ports)}",
             )
         ]
-    if ports[ref.output] != expected:
-        matching = sorted(p for p, t in ports.items() if t == expected)
+    produced = ports[ref.output]
+    subtype = _is_data_type(produced, expected)
+    if subtype is None:
+        return [_unresolved_type_issue(field_name, produced, expected)]
+    if not subtype:
+        matching = sorted(p for p, t in ports.items() if _is_data_type(t, expected))
         return [
             Issue(
                 code="wrong_output_type",
                 message=(
                     f"{name} needs {expected}, but step {ref.step}'s output {ref.output!r} "
-                    f"is {ports[ref.output]}"
+                    f"is {produced}"
                 ),
                 field=field_name,
                 hint=f"use an output of type {expected}: {matching or 'none'}",
@@ -520,9 +527,10 @@ def _node_ref_issues(name: str, ref: NodeRef, expected: str) -> list[Issue]:
                 hint="give the UUID of a stored node",
             )
         ]
-    cls = getattr(orm, expected, None)
-    ok = isinstance(node, cls) if cls is not None else type(node).__name__ == expected
-    if ok:
+    cls = _data_class(expected)
+    if cls is None:
+        return [_unresolved_type_issue(field_name, type(node).__name__, expected)]
+    if isinstance(node, cls):
         return []
     return [
         Issue(
@@ -532,6 +540,51 @@ def _node_ref_issues(name: str, ref: NodeRef, expected: str) -> list[Issue]:
             hint=f"give the UUID of a {expected}",
         )
     ]
+
+
+def _data_class(name: str) -> type | None:
+    """The AiiDA node class called `name`: from aiida.orm, else from an installed aiida.data
+    plugin. None when no installed class has that name."""
+    cls = getattr(orm, name, None)
+    if isinstance(cls, type) and issubclass(cls, orm.Node):
+        return cls
+    return _plugin_data_classes().get(name)
+
+
+@lru_cache(maxsize=1)
+def _plugin_data_classes() -> dict[str, type]:
+    found: dict[str, type] = {}
+    for ep in entry_points(group=DATA_ENTRY_POINT_GROUP):
+        try:
+            cls = ep.load()
+        except Exception:
+            log.warning("aiida.data entry point %s does not load; ignored", ep.name, exc_info=True)
+            continue
+        found.setdefault(cls.__name__, cls)
+    return found
+
+
+def _is_data_type(actual: str, expected: str) -> bool | None:
+    """True when class `actual` is `expected` or a subclass of it. None when either name is not
+    an installed AiiDA data class, so the check cannot be made."""
+    if actual == expected:
+        return True
+    actual_cls, expected_cls = _data_class(actual), _data_class(expected)
+    if actual_cls is None or expected_cls is None:
+        return None
+    return issubclass(actual_cls, expected_cls)
+
+
+def _unresolved_type_issue(field_name: str, actual: str, expected: str) -> Issue:
+    return Issue(
+        code="unresolved_type",
+        message=(
+            f"cannot check {actual} against {expected}: a type name is not an installed "
+            "AiiDA data class"
+        ),
+        field=field_name,
+        hint="the task's output_types and ref_fields must name installed AiiDA data classes",
+    )
 
 
 def _mp_fetcher_from_env(env_name: str) -> Callable[[str], Any]:

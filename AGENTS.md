@@ -41,7 +41,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `targets.py` | Per-target resolution: `resolve_target` (422 `unknown_target`), `role_issues` (missing role-to-code, names target and role), `load_codes` (AiiDA, worker thread), `resource_options`, `metadata_options` (splits the flat entry into AiiDA's shape and whitelists task overrides). |
 | `registry.py` | `Registry` over `aiida_tasks.tasks`: `get(id, version)` (version required), `list()`, `fingerprint(task)`, `distribution(task)`, `taskset_hash` (built from fingerprints), `delisted`. `ViewRegistry` over `aiida_tasks.views`: `get(name)`, `list()`, `for_node(node)`. Duplicate keys delist every claimant. |
 | `policy.py` | `Policy` from YAML, keyed `task_id@version`: `load`, `entry(id, version)`, `check_step(task, target, inputs, prediction)` (hard gates, severity error), `default_target(task)`, `describe()`, `problems(registry)` (unknown limit names, unknown allowlists, missing allowlists). |
-| `structure.py` | `ResolvedStructure`, `resolve_structure` (non-step sources; rejects partial occupancy and disorder), `resolve_node_structure`, `materialise_structure` and `supercell_node` (the kernel-owned derived `StructureData`, see Conventions), `scaled_prediction`, `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
+| `resolved.py` | `ResolvedStructure` (ase.Atoms, source, summary). Pure ASE, no AiiDA: the value tasks and the planner pass around. |
+| `structure.py` | `resolve_structure` (non-step sources; rejects partial occupancy and disorder), `resolve_node_structure`, `materialise_structure` and `supercell_node` (the kernel-owned derived `StructureData`, see Conventions), `scaled_prediction`, `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
 | `planning.py` | `Planner`: `check(PlanSpec) -> Checked` (issues, resolved steps, pinned spec, structures; stores nothing), `approval_issues`, `materialise`, `search`. Runs `Task.preflight` through `Availability`, a 60 s cache per (task, target). |
 | `lifecycle.py` | Pure state transitions over `PlanRecord`: `proposed`, `check_approvable`, `fingerprint_issues`, paused, resumed, stopped, superseded, `derived_state`, `blocking_flags`, `check_overrides`, `step_verdict`. No AiiDA imports. |
 | `plans.py` | `PlanStore` (see below) and `PlanRecord`. |
@@ -76,9 +77,9 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 `update(plan_id, **fields)`, `list(states=None, task_id=None, since=None) -> list[PlanRecord]`,
 `add_event(plan_id, kind, detail: dict)`, `events(plan_id)`. `PlanRecord` (dataclass): `plan_id,
 state, created, correlation_id, spec (PlanSpec json), resolved (list of ResolvedStep json),
-structures (kernel-owned structure nodes and summaries per step), taskset_hash, step_pids
-(process_uuid per step), approved_at, approved_flags_overridden, stop_requested, pause_reason,
-pause_code, superseded_by, supersedes`. JSON columns are (de)serialised inside the store. Plan IDs:
+structures (kernel-owned structure nodes and summaries per step), taskset_hash, step_refs
+(backend reference per submitted step, an AiiDA process uuid today), approved_at,
+approved_flags_overridden, stop_requested, pause_reason, pause_code, superseded_by, supersedes`. JSON columns are (de)serialised inside the store. Plan IDs:
 `plan_` + 12 hex. Plan writes happen on the worker thread only.
 
 ## Conventions the tasks must follow
@@ -106,6 +107,11 @@ pause_code, superseded_by, supersedes`. JSON columns are (de)serialised inside t
 - `Prediction.quantities` names must appear in `Task.quantities`; operator limits refer to them by name.
   `Prediction.structure` (`PredictedStructure`) carries `natoms`, `cell` and, for chained structure
   checks, `symbols`.
+- Every task reports `calcjobs` (the CalcJobs the step launches) in its prediction and lists it in
+  `Task.quantities`. A conformance test will enforce this; the kernel does not special-case it.
+- A chained output type matches by class inheritance: a producer port may hold a subclass of the
+  expected type. `output_types` and `ref_fields` name AiiDA data classes, found in `aiida.orm` or an
+  `aiida.data` entry point. A name that resolves to neither is reported as `unresolved_type`.
 - Process extras written at submit: `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`.
 - Supercells are the kernel's job. `materialise_structure` makes a provenance-linked derived `StructureData`
   with a hand-built `CalcFunctionNode`, because a calcfunction cannot run off the main thread. Tasks only

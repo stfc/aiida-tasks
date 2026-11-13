@@ -16,7 +16,7 @@ from packaging.specifiers import SpecifierSet
 from pydantic import ValidationError
 
 from aiida_tasks.config import TargetConfig
-from aiida_tasks.structure import ResolvedStructure
+from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
 from aiida_tasks.tasks import md_mlip
 from aiida_tasks.tasks.md_mlip import MODEL_REGISTRY, MdMlipInput, MdMlipTask
@@ -157,6 +157,7 @@ def test_predict_defaults_give_about_150_frames_including_step_0():
     assert prediction.shapes["traj_output"]["n_frames"] == 143
     assert prediction.quantities["steps"] == 1000
     assert prediction.quantities["natoms"] == 2
+    assert prediction.quantities["calcjobs"] == 1
 
 
 def test_predict_frame_count_matches_janus_behaviour():

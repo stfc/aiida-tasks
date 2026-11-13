@@ -35,7 +35,7 @@ def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
             }
         },
         taskset_hash="abc123",
-        step_pids=["uuid-1", None],
+        step_refs=["uuid-1", None],
         approved_at="2026-11-05T10:01:00.000000+00:00",
         approved_flags_overridden=[{"step": 0, "flag": "n_frames_ok"}],
         stop_requested=True,
@@ -191,7 +191,7 @@ def test_concurrent_updates_from_two_threads(store):
     def writer_pids():
         try:
             for i in range(rounds):
-                store.update("plan_aaaaaaaaaaaa", step_pids=[f"uuid-{i}", None])
+                store.update("plan_aaaaaaaaaaaa", step_refs=[f"uuid-{i}", None])
         except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
             errors.append(exc)
 
@@ -215,7 +215,7 @@ def test_concurrent_updates_from_two_threads(store):
 
     assert errors == []
     got = store.get("plan_aaaaaaaaaaaa")
-    assert got.step_pids == [f"uuid-{rounds - 1}", None]
+    assert got.step_refs == [f"uuid-{rounds - 1}", None]
     assert got.pause_reason == f"reason-{rounds - 1}"
     assert got.stop_requested is True
     assert len(store.events("plan_aaaaaaaaaaaa")) == rounds

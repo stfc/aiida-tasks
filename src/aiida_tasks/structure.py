@@ -11,7 +11,7 @@ import math
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from aiida import orm
@@ -20,6 +20,7 @@ from ase import Atoms
 from pydantic import BaseModel
 
 from aiida_tasks.models import Issue, StepRef, StructureInput, TaskError
+from aiida_tasks.resolved import ResolvedStructure
 
 if TYPE_CHECKING:
     from aiida_tasks.task import PredictedStructure
@@ -29,15 +30,6 @@ MP_API_KEY_ENV = "MP_API_KEY"
 MP_ID_PATTERN = re.compile(r"^[A-Za-z]+-\d+$")
 DISORDER_TAGS = ("_atom_site_disorder_group", "_atom_site_disorder_assembly")
 SUPERCELL_FUNCTION = "supercell"
-
-
-@dataclass
-class ResolvedStructure:
-    atoms: Atoms  # after the supercell, atom order preserved
-    source: dict[str, Any]  # the original tagged-union source, kept for reproducibility
-    summary: dict[str, Any] = field(default_factory=dict)  # formula, natoms, cell, pbc, supercell
-    base_atoms: Atoms | None = None  # before the supercell; None means `atoms` is the base
-    supercell: tuple[int, int, int] = (1, 1, 1)
 
 
 def resolve_structure(

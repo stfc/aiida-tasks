@@ -94,24 +94,30 @@ def _codes(issues):
 
 
 def test_example_policy_loads(policy):
-    assert policy.tasks[f"{MD}@1"].limits == {"natoms": 200, "steps": 100000}
+    assert policy.tasks[f"{MD}@1"].limits == {"natoms": 200, "steps": 100000, "calcjobs": 1}
     assert policy.tasks[f"{MD}@1"].allow == {"model": ["mace-mp-0-medium"]}
-    assert policy.tasks[f"{EXAFS}@1"].limits == {"feff_jobs": 2000}
+    assert policy.tasks[f"{EXAFS}@1"].limits == {"feff_jobs": 2000, "calcjobs": 2000}
     assert policy.tasks[f"{DFT}@1"].targets == ["local"]
 
 
 def test_example_policy_matches_the_three_tasks(policy):
     registry = _Registry(
         [
-            make_task(MD, 1, quantities=("natoms", "steps")),
+            make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
             make_task(
                 EXAFS,
                 1,
                 targets=("local", "scarf"),
-                quantities=("feff_jobs",),
+                quantities=("feff_jobs", "calcjobs"),
                 allowlisted_fields={},
             ),
-            make_task(DFT, 1, targets=("local",), quantities=("natoms",), allowlisted_fields={}),
+            make_task(
+                DFT,
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
         ]
     )
     assert policy.problems(registry) == []
@@ -293,7 +299,7 @@ def test_default_target_and_describe(policy):
     assert policy.default_target(make_task(DFT, 1)) == "local"
     described = policy.describe()
     assert set(described) == {"tasks"}
-    assert described["tasks"][f"{EXAFS}@1"]["limits"] == {"feff_jobs": 2000}
+    assert described["tasks"][f"{EXAFS}@1"]["limits"] == {"feff_jobs": 2000, "calcjobs": 2000}
     assert described["tasks"][f"{MD}@1"]["allow"] == {"model": ["mace-mp-0-medium"]}
 
 
@@ -306,9 +312,15 @@ def test_default_target_for_unknown_task_raises(policy):
 def test_problems_empty_when_consistent(policy):
     registry = _Registry(
         [
-            make_task(MD, 1),
-            make_task(EXAFS, 1, quantities=("feff_jobs",), allowlisted_fields={}),
-            make_task(DFT, 1, targets=("local",), allowlisted_fields={}),
+            make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
+            make_task(EXAFS, 1, quantities=("feff_jobs", "calcjobs"), allowlisted_fields={}),
+            make_task(
+                DFT,
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
         ]
     )
     assert policy.problems(registry) == []
