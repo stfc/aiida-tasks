@@ -7,7 +7,7 @@ stop are never registered here. Targets the `mcp` 2.x SDK (`MCPServer`, formerly
 from __future__ import annotations
 
 from collections.abc import Callable, MutableMapping, Sequence
-from typing import Annotated, Any, Literal, Protocol, TypeVar
+from typing import Annotated, Any, Protocol, TypeVar
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -17,10 +17,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from aiida_tasks.auth import Tokens, authenticate
+from aiida_tasks.guidance import render_guide
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
-    PLAN_STATES,
     ChainSummary,
     CheckResponse,
     Envelope,
@@ -29,6 +29,7 @@ from aiida_tasks.models import (
     Issue,
     NodeDescriptor,
     PlanSpec,
+    PlanState,
     ProposeResponse,
     StepSpec,
     TaskError,
@@ -37,7 +38,6 @@ from aiida_tasks.models import (
 
 T = TypeVar("T")
 
-PlanState = Literal[PLAN_STATES]
 PlanId = Annotated[str, Field(pattern=r"^plan_[0-9a-f]{12}$", description="e.g. plan_0a1b2c3d4e5f")]
 
 INPUTS_HELP = (
@@ -119,25 +119,23 @@ SEARCH_DESCRIPTION = (
 
 PROPOSE_DESCRIPTION = (
     "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
-    "until a person approves it. Every step names its task_id and exact version. The reply "
-    "contains plan_id, a list of resolved steps with predicted outputs and warnings, and "
-    "approve_url. Show the approve_url to the user and tell them a person must open it and "
-    "approve the plan. Do not treat the plan as running. If the reply is an error, its errors "
-    "list says what to change in the inputs; fix them and propose again. Inputs: see the plan "
-    "schema for the structure forms ({mp_id}, {cif} or {uuid}) and for chaining with "
-    '{"step": i, "output": "port"}.'
+    "until a person approves it. Every step names its task_id and exact version. The usage and "
+    "examples of each task come from search_tasks. The reply contains plan_id, a list of "
+    "resolved steps with predicted outputs and warnings, and approve_url. Show the approve_url "
+    "to the user and tell them a person must open it and approve the plan. Do not treat the plan "
+    "as running. If the reply is an error, its errors list says what to change in the inputs; "
+    "fix them and propose again. Inputs: see the plan schema for the structure forms ({mp_id}, "
+    '{cif} or {uuid}) and for chaining with {"step": i, "output": "port"}.'
 )
 
 CHECK_DESCRIPTION = (
     "Return the status of a plan: its state, each step's state, and the envelope of each "
     "finished step. Check only reads: the service moves plans on by itself, about every 30 "
     "seconds, so a step that just finished may still show as waiting for the next one. Use "
-    "events to see what changed. A plan can pause on flags (state 'paused', with pause_reason). "
-    "When that happens, explain the failed flags and the pause to the user and wait for them. "
-    "Do not carry on, retry, or change inputs on your own. A pause with pause_code "
-    "'fingerprint_changed' means the task changed after the plan was proposed: propose the run "
-    "again. Quote every value from an envelope with its PK, using its cite string (for example "
-    "'md.mlip.v1 pk=1234')."
+    "events to see what changed. next_actions says what to do now for this state and pause, "
+    "and it is the guidance to follow; the usage and examples of each task come from "
+    "search_tasks. Quote every value from an envelope with its PK, using its cite string (for "
+    "example 'md.mlip.v1 pk=1234')."
 )
 
 GET_PROPOSAL_DESCRIPTION = (
@@ -185,9 +183,20 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
             "Plan and run AiiDA computational chains. Workflow: search_tasks, then "
             "propose_run, then show the approve_url to the user. A person approves; you never "
             "can. Use events or check to follow progress, get_result and get_view to read "
-            "results, and quote results with their PK."
+            "results, and quote results with their PK. The aiida_tasks_guide prompt has the full "
+            "guidance, including the task catalogue and what to do when a plan pauses."
         ),
     )
+
+    @server.prompt(
+        name="aiida_tasks_guide",
+        description=(
+            "The aiida-tasks lifecycle, what to do next for each plan state and pause, and the "
+            "current task catalogue with each task's usage and examples."
+        ),
+    )
+    def aiida_tasks_guide() -> str:
+        return render_guide(_guard(lambda: backend.search_tasks(None)))
 
     @server.tool(name="search_tasks", description=SEARCH_DESCRIPTION)
     def search_tasks(

@@ -172,6 +172,29 @@ class DftScfTask(Task):
         "pseudo_family": PSEUDO_FAMILY,
         "pinned_inputs": PINNED,
     }
+    usage: ClassVar[str] = (
+        "Self-consistent field DFT energy of a structure with Quantum ESPRESSO pw.x, with the "
+        "balanced protocol and the SSSP 1.3 PBEsol efficiency pseudopotentials. Runs on the local "
+        "target only. structure is {mp_id}, {cif}, {uuid}, or {step, output} of an earlier step "
+        "that outputs a StructureData, for example md.mlip.v1's final_structure. mpi_procs sets "
+        "the MPI ranks (default: the target's resources for pw). omp_threads sets OpenMP threads "
+        "per rank (default: not set). The SSSP pseudopotential family must be installed in the "
+        "profile, or the task is unavailable. Headline: total_energy (eV) and fermi_energy (eV). "
+        "Outputs: output_parameters, output_structure, output_trajectory, output_band and "
+        "output_kpoints. Flag: completed."
+    )
+    examples: ClassVar[tuple[dict[str, Any], ...]] = (
+        {
+            "task_id": "dft.scf.v1",
+            "version": 1,
+            "inputs": {"structure": {"mp_id": "mp-13"}, "mpi_procs": 2},
+        },
+        {
+            "task_id": "dft.scf.v1",
+            "version": 1,
+            "inputs": {"structure": {"step": 0, "output": "final_structure"}},
+        },
+    )
 
     @classmethod
     def process_class(cls) -> type:

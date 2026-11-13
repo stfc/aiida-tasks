@@ -57,7 +57,12 @@ def finish_step(harness, plan_id: str, index: int, *, exit_status=0, flag_ok=Tru
 
 
 def state_changes(harness, plan_id: str) -> list[dict]:
-    return [e["detail"] for e in harness.plans.events(plan_id) if e["kind"] == "state_changed"]
+    """The transitions without their next_actions, which have a test of their own."""
+    return [
+        {k: v for k, v in e["detail"].items() if k != "next_actions"}
+        for e in harness.plans.events(plan_id)
+        if e["kind"] == "state_changed"
+    ]
 
 
 def test_proposal_records_no_change_and_approval_records_the_running_transition(harness_factory):
@@ -182,6 +187,27 @@ def test_a_pause_and_its_continuation_are_recorded(harness_factory):
         "delayed": False,
         "pause_code": None,
     }
+
+
+def test_each_transition_carries_the_next_actions_of_its_new_state(harness_factory):
+    harness = harness_factory()
+    plan_id = two_step_plan(harness)
+    harness.api.approve(plan_id)
+    finish_step(harness, plan_id, 0, flag_ok=False, result=True)
+    harness.api.reconcile()
+    harness.api.reconcile()
+
+    changes = [e["detail"] for e in harness.plans.events(plan_id) if e["kind"] == "state_changed"]
+    assert [a["action"] for a in changes[-1]["next_actions"]] == [
+        "check",
+        "continue_",
+        "propose_run",
+        "stop",
+    ]
+    check = harness.api.check(plan_id)
+    assert [a.action for a in check.next_actions] == [
+        a["action"] for a in changes[-1]["next_actions"]
+    ]
 
 
 def test_stop_is_recorded_at_once(harness_factory):

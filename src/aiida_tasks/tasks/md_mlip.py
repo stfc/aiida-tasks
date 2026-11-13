@@ -265,6 +265,33 @@ class MdMlipTask(Task):
         "traj_file": TRAJ_FILE,
         "stats_file": STATS_FILE,
     }
+    usage: ClassVar[str] = (
+        "Molecular dynamics of a structure with the MACE MLIP (mace-mp-0-medium, the only "
+        "registered model) at a fixed temperature, run in the janus container. Returns the "
+        "trajectory (traj_output, TrajectoryData) and the final structure (final_structure). "
+        "structure is {mp_id}, {cif}, {uuid}, or {step, output} of an earlier StructureData. "
+        "Materials Project primitive cells are often too small for MD: set supercell, for "
+        "example [2, 2, 2], and check natoms in the predicted quantities. ensemble defaults to "
+        "nvt (Langevin thermostat); nve has no thermostat. temperature is in kelvin (default "
+        "300), steps defaults to 1000, and timestep is in fs (default 1.0). traj_every and "
+        "stats_every default to about 150 frames or rows. The stored frames number steps // "
+        "traj_every + 1 and include step 0, the unthermalised input. Flags: completed and "
+        "n_frames_ok. To analyse the trajectory, chain a later step whose trajectory input is "
+        "{step: <index of this step>, output: traj_output}."
+    )
+    examples: ClassVar[tuple[dict[str, Any], ...]] = (
+        {
+            "task_id": "md.mlip.v1",
+            "version": 1,
+            "inputs": {
+                "structure": {"mp_id": "mp-13"},
+                "supercell": [2, 2, 2],
+                "ensemble": "nvt",
+                "temperature": 300,
+                "steps": 1000,
+            },
+        },
+    )
 
     @classmethod
     def process_class(cls) -> type:

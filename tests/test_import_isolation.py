@@ -15,6 +15,7 @@ PURE_MODULES = (
     "aiida_tasks.registry",
     "aiida_tasks.lifecycle",
     "aiida_tasks.plans",
+    "aiida_tasks.guidance",
 )
 
 CHECK = textwrap.dedent(

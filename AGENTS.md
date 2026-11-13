@@ -10,6 +10,7 @@ pip/uv/venv/brew). Never push to GitHub.
 make build                      # builds aiida-tasks-dev:latest (needs the two local plugin checkouts)
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest pytest -q tests/test_x.py
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest ruff check src tests   # if ruff is missing: uv pip install --system ruff inside a throwaway container run
+make openapi                    # regenerates docs/openapi.json; commit it with every API change
 ```
 
 The host repo is bind-mounted over `/app`; the install is editable, so new `.py` files are picked
@@ -35,8 +36,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 
 | Module | Role |
 |---|---|
-| `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`), `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo`, `ChainSummary`, `PlanEvent` (`seq, plan_id, kind` from `EVENT_KINDS`, `at, detail`), `EventsResponse` (`events, next_after`), `Issue`, `TaskError`, `ErrorResponse`. |
-| `task.py` | The plugin contracts: `Task` ABC, `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)`, `StepContext`, `BuildContext`, `StepOutcome`. |
+| `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`, `next_actions`), `NextAction{action, description}`, `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo` (with `usage`, `examples`), `ChainSummary`, `PlanEvent` (`seq, plan_id, kind` from `EVENT_KINDS`, `at, detail`), `EventsResponse` (`events, next_after`), `Issue`, `TaskError`, `ErrorResponse`. The enums are `Literal` types (`PlanState`, `StepState`, `PauseCode`, `EventKind`, `StepOutcome`, `Severity`, `NextActionName`); the tuples (`PLAN_STATES`, `STEP_STATES`, `PAUSE_CODES`, `EVENT_KINDS`) are derived with `get_args`, so the OpenAPI document lists them as enums. |
+| `task.py` | The plugin contracts: `Task` ABC (with the documentation declarations `usage` and `examples`), `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)`, `StepContext`, `BuildContext`. `StepOutcome` is defined in `models.py`. |
 | `config.py` | `Settings` from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, token files, `base_url`, `targets: {name: TargetConfig}`, `mp_api_key_env`, `daemon_check`, `work_dir`, `daemon_heartbeat_file`. `TargetConfig(name, computer, codes{role: label}, resources{role|default: flat options}, max_concurrent)`. `load_settings(path=None)`. |
 | `targets.py` | Per-target resolution: `resolve_target` (422 `unknown_target`), `role_issues` (missing role-to-code, names target and role), `load_codes` (AiiDA, worker thread), `resource_options`, `metadata_options` (splits the flat entry into AiiDA's shape and whitelists task overrides). |
 | `registry.py` | `Registry` over `aiida_tasks.tasks`: `get(id, version)` (version required), `list()`, `fingerprint(task)`, `distribution(task)`, `taskset_hash` (built from fingerprints), `delisted`. `ViewRegistry` over `aiida_tasks.views`: `get(name)`, `list()`, `for_node(node)`. Duplicate keys delist every claimant. |
@@ -48,6 +49,7 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `plans.py` | `PlanStore` (see below) and `PlanRecord`. |
 | `execution.py` | The only module that submits processes: `advance` (submits what is due, then `observe`), `check` (read-only), `observe` (stores the derived snapshot and records `state_changed`), submit with extras, per-target `max_concurrent`, reconcile, `daemon_probe_for(settings)`. |
 | `status.py` | `derive_status(node)` and `derive_plan_state`, from AiiDA process state. |
+| `guidance.py` | Engine-neutral guidance, the one place its text lives: `next_actions(state, pause_code, delayed, queued)` (on `CheckResponse` and in `state_changed` events) and `render_guide(tasks)` (the MCP prompt, with the lifecycle, the next actions per state and pause code, and the task catalogue). Imports `models` only. |
 | `results.py` | `Results(registry, views)`: `get_result`, `envelope(task, node)` (`Task.summarise` plus `views`), `describe_node`, `get_view`. |
 | `api.py` | `AiidaTasks(settings, registry, policy, plans, worker, ...)`: the single Python API. Every transport calls it. Returns the `models.py` types. |
 | `reconciler.py` | `Reconciler`: the pass every 30 s: `advance` (which also observes) on active plans, delayed reporting, and recovery of processes whose broker tasks were lost. |
@@ -57,7 +59,7 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `service.py` | `build_service(settings) -> (api, app, reconciler)`: assembles the worker, policy, plans, API and transports. |
 | `compute.py` | Applies the compute presets (Computers and Codes) with AiiDA's API; per-user SSH configuration and probe. |
 | `client.py` | `TasksClient(base_url, token)`: the HTTP client, mirroring the API method names, returning the same models. |
-| `transports/` | `http.py` (FastAPI routes generated from `ops.py`), `mcp.py` (agent tools only), `cli.py` (click; the console script `aiida-tasks` is `aiida_tasks.transports.cli:main`), `approve_page.html`. |
+| `transports/` | `http.py` (FastAPI routes generated from `ops.py`; `openapi_document()` builds the schema with no service), `mcp.py` (agent tools and the `aiida_tasks_guide` prompt; no approver operations), `cli.py` (click; the console script `aiida-tasks` is `aiida_tasks.transports.cli:main`; `openapi --output` writes the schema), `approve_page.html`. |
 | `tasks/` | Plugin tasks, each one module: `md_mlip.py` (`md.mlip.v1`), `exafs_ensemble.py` (`exafs.ensemble.v1`), `dft_scf.py` (`dft.scf.v1`). `exafs_series.py` is the `series` view of the EXAFS archive. Registered in `pyproject.toml`. |
 | `presets/` | `config.example.yaml`, `policy.example.yaml`, `compute.yaml`. |
 
@@ -70,6 +72,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `tests/transport_fakes.py` | Duck-typed in-memory stand-in for `AiidaTasks` that records calls, so transports are tested without a profile. |
 | `tests/test_kernel_names.py` | The kernel grep test. |
 | `tests/test_ops.py`, `tests/test_mcp.py`, `tests/test_http.py` | Parity of the MCP tool set and HTTP routes with `ops.py`; approver routes absent from MCP. |
+| `tests/test_openapi.py` | The committed `docs/openapi.json` matches the app (regenerate with `make openapi`); its enums; the `openapi` command. |
+| `tests/test_guidance.py`, `tests/test_task_declarations.py` | Next actions per state and pause code, and the prompt; every loaded task's usage and examples (examples validate against `input_model`); usage and examples stay out of the fingerprint. |
 
 ### PlanStore (stdlib sqlite3, one file, WAL, single writer)
 
@@ -122,6 +126,12 @@ The schema has no migrations: a database from before `observed` and `events.at` 
   see the stored structure in `BuildContext.structure`.
 - `Task.ref_fields` names inputs that hold a `StepRef` or `NodeRef` to a non-structure node. `Task.optional_code_roles`
   may stay unmapped on a target; they are then absent from `BuildContext.codes`.
+- `Task.usage` (a string) and `Task.examples` (StepSpec-shaped dicts, which may hold StepRefs) are
+  documentation for clients: `search_tasks` returns them and the MCP prompt renders them. They are NOT in
+  the fingerprint, so editing them needs no version bump. Every loaded task must set a usage, and each
+  example must validate against its `input_model` (`tests/test_task_declarations.py`).
+- `docs/openapi.json` is a committed snapshot of the HTTP API, checked by `tests/test_openapi.py`. A route or
+  model change needs `make openapi`. Clients generate their types from it.
 - Views (`task.View`) are read-only: `applies(node)`, `describe(node)` and `render(node, params)`. They
   are registered under `aiida_tasks.views`, and `render` raises `TaskError` (422 or 409) for bad input.
 - The daemon env must never import torch, mace or janus calculators. The MD task only builds aiida-mlip inputs.
@@ -148,6 +158,8 @@ One service process holds the AiiDA profile, so plan writes stay serialised on o
   propose_run, get_proposal, check, plan_events, events, list_chains, get_result, get_view. Never approver
   operations, and never `advance`. `serve` mounts it at `/mcp`
   (streamable HTTP, agent token). `aiida-tasks mcp` runs it over stdio, proxying to the HTTP API with the agent token.
+- `transports/mcp.py` also registers the `aiida_tasks_guide` prompt: `guidance.render_guide` over `search_tasks`,
+  so the catalogue and the pause guidance come from the service, not from the client.
 - `transports/cli.py` (click) calls the service through `TasksClient` for agent and approver commands
   (`search, propose, check, list, result, view, advance, events, approve, continue, stop`; `events --plan ID`
   reads one plan). `serve`, `token`, `init-config`,

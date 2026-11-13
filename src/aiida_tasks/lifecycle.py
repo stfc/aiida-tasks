@@ -9,12 +9,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from aiida_tasks.models import Issue, PlanSpec, ResolvedStep, TaskError
+from aiida_tasks.models import Issue, PlanSpec, PlanState, ResolvedStep, TaskError
 from aiida_tasks.plans import PlanRecord
 from aiida_tasks.status import derive_plan_state
 
 Verdict = Literal["wait", "pause", "fail", "pass"]
-SKIP_ADVANCE_STATES = ("awaiting_approval", "finished", "failed", "stopped", "superseded")
+SKIP_ADVANCE_STATES: tuple[PlanState, ...] = (
+    "awaiting_approval",
+    "finished",
+    "failed",
+    "stopped",
+    "superseded",
+)
 # Kernel-owned pseudo flag: a step whose task classified its exit as `partial`.
 PARTIAL_FLAG = "partial_outcome"
 

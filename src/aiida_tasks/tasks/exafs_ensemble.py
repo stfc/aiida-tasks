@@ -375,6 +375,47 @@ class ExafsEnsembleTask(Task):
     quantities: ClassVar[tuple[str, ...]] = ("feff_jobs", "stored_bytes", "calcjobs")
     units: ClassVar[dict[str, str]] = {"chir_first_peak_r_uncorrected": "Å"}
     pins: ClassVar[dict[str, Any]] = {"default_protocol": "moderate"}
+    usage: ClassVar[str] = (
+        "Ensemble-averaged EXAFS chi(k) and chi(R) from an MD trajectory: one FEFF calculation "
+        "per selected frame and absorber site, averaged over frames. Usually chained after "
+        "md.mlip.v1, with trajectory {step: <index of that step>, output: traj_output}, or a "
+        "stored TrajectoryData given by {uuid}. absorber and edge have no defaults: set them. "
+        "absorber is an element symbol (every atom of that element, e.g. Fe), 'Fe:0,1' (the 1st "
+        "and 2nd Fe atoms), or 0-based atom indices (an int or a list of ints, counted after the "
+        "supercell). edge is K, L1, L2, L3 or M1 to M5. protocol: fast (4.0 Å cluster, for "
+        "screening only), moderate (5.5 Å, the default), or precise (8.0 Å, the most expensive). "
+        "Frames: skip_frames drops leading frames (the first is the unthermalised input, so "
+        "skipping some is usually right); sample_interval keeps every N-th frame; step_ids gives "
+        "explicit 0-based frame positions and overrides both. The cost is one job per frame and "
+        "site: see feff_jobs in the predicted quantities. Outputs: averaged_xas (XasData), "
+        "archive (ExafsArchiveData), path_contributions and n_failed. Headline: "
+        "chir_first_peak_r_uncorrected (Å) and chir_first_peak_amplitude. The archive's series "
+        "view gives the plot-ready spectra. A partial exit (some frames failed) pauses the plan "
+        "on partial_outcome."
+    )
+    examples: ClassVar[tuple[dict[str, Any], ...]] = (
+        {
+            "task_id": "exafs.ensemble.v1",
+            "version": 1,
+            "inputs": {
+                "trajectory": {"step": 0, "output": "traj_output"},
+                "absorber": "Fe",
+                "edge": "K",
+                "skip_frames": 1,
+            },
+        },
+        {
+            "task_id": "exafs.ensemble.v1",
+            "version": 1,
+            "inputs": {
+                "trajectory": {"uuid": "<uuid of a stored TrajectoryData>"},
+                "absorber": "Fe:0,1",
+                "edge": "K",
+                "protocol": "fast",
+                "step_ids": [0, 50, 100],
+            },
+        },
+    )
 
     @classmethod
     def process_class(cls) -> type:

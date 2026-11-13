@@ -25,13 +25,15 @@ from aiida.engine.utils import instantiate_process
 from aiida.manage import manager
 from pydantic import ValidationError
 
-from aiida_tasks import lifecycle
+from aiida_tasks import guidance, lifecycle
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
     CheckResponse,
     Issue,
     NodeRef,
+    PauseCode,
+    PlanState,
     ResolvedStep,
     StepRef,
     StepSpec,
@@ -57,15 +59,15 @@ log = logging.getLogger(__name__)
 Submitter = Callable[[Any, dict[str, Any]], Any]
 Killer = Callable[[list[Any]], None]
 
-SLOT_HOLDING_STATES = ("running", "paused", "stopped")
+SLOT_HOLDING_STATES: tuple[PlanState, ...] = ("running", "paused", "stopped")
 REVIVE_AFTER_S = 3600.0
 DAEMON_HEARTBEAT_MAX_AGE_S = 120
 
-PAUSE_FLAGS = "flags"
-PAUSE_NEEDS_ATTENTION = "needs_attention"
-PAUSE_FINGERPRINT = "fingerprint_changed"
-PAUSE_BLOCKED = "step_blocked"
-PAUSE_SUBMIT = "submit_failed"
+PAUSE_FLAGS: PauseCode = "flags"
+PAUSE_NEEDS_ATTENTION: PauseCode = "needs_attention"
+PAUSE_FINGERPRINT: PauseCode = "fingerprint_changed"
+PAUSE_BLOCKED: PauseCode = "step_blocked"
+PAUSE_SUBMIT: PauseCode = "submit_failed"
 
 
 def submit_with_extras(builder: Any, extras: dict[str, Any], runner: Any = None) -> Any:
@@ -186,6 +188,11 @@ class Execution:
             return
         if plan.observed is not None:
             detail = lifecycle.change_detail(plan.observed, current)
+            queued = self._queued_reason(self._plan(plan_id), steps) is not None
+            actions = guidance.next_actions(
+                state, pause_code=plan.pause_code, delayed=current["delayed"], queued=queued
+            )
+            detail["next_actions"] = [action.model_dump(mode="json") for action in actions]
             self.plans.add_event(plan_id, "state_changed", detail)
         self.plans.update(plan_id, observed=current)
 
@@ -320,15 +327,23 @@ class Execution:
         plan = self._plan(plan_id)
         steps = self._snapshot(plan)
         queued_reason = self._queued_reason(plan, steps)
+        state = self._state_of(plan, steps)
+        delayed = self._delayed(steps)
         return CheckResponse(
             plan_id=plan_id,
-            state=self._state_of(plan, steps),
+            state=state,
             steps=[self._status(plan, s) for s in steps],
-            delayed=self._delayed(steps),
+            delayed=delayed,
             pause_reason=plan.pause_reason,
             pause_code=plan.pause_code,
             queued=queued_reason is not None,
             queued_reason=queued_reason,
+            next_actions=guidance.next_actions(
+                state,
+                pause_code=plan.pause_code,
+                delayed=delayed,
+                queued=queued_reason is not None,
+            ),
             taskset_hash=self.registry.taskset_hash,
             correlation_id=plan.correlation_id,
         )

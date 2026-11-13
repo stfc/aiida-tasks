@@ -1,8 +1,8 @@
 """`aiida-tasks` command line. Agent and approver commands call the HTTP API through `TasksClient`.
 
-`serve`, `token`, `init-config`, `compute`, `doctor` and `mcp` run in this process. Output is JSON
-on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table). Errors are JSON
-on stderr with exit code 1.
+`serve`, `token`, `init-config`, `compute`, `doctor`, `openapi` and `mcp` run in this process.
+Output is JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table).
+Errors are JSON on stderr with exit code 1.
 """
 
 from __future__ import annotations
@@ -360,6 +360,25 @@ def doctor(ctx: click.Context) -> None:
         click.echo(json.dumps(checks, indent=None))
     if not all(item["ok"] for item in checks):
         ctx.exit(1)
+
+
+@main.command()
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(dir_okay=False),
+    default=None,
+    help="Write the document to this file instead of stdout.",
+)
+def openapi(output_path: str | None) -> None:
+    """Print the HTTP API's OpenAPI document (JSON, keys sorted). Needs no config or profile."""
+    from aiida_tasks.transports.http import openapi_document
+
+    text = json.dumps(openapi_document(), indent=2, sort_keys=True) + "\n"
+    if output_path is None:
+        click.echo(text, nl=False)
+    else:
+        Path(output_path).write_text(text, encoding="utf-8")
 
 
 def _settings(ctx: click.Context) -> Settings:

@@ -131,6 +131,8 @@ class Planner:
                     id=task.id,
                     version=task.version,
                     description=task.description,
+                    usage=task.usage,
+                    examples=[dict(example) for example in task.examples],
                     fingerprint=self.registry.fingerprint(task),
                     targets=list(task.targets),
                     unavailable=self._unavailable_targets(task),

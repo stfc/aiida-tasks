@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Body, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,6 +26,7 @@ from aiida_tasks.models import (
     Issue,
     NodeDescriptor,
     PlanSpec,
+    PlanState,
     ProposeResponse,
     TaskError,
     TaskInfo,
@@ -44,6 +45,12 @@ APPROVE_PAGE_CSP = (
 )
 # FastAPI's own documentation routes; they are not operations.
 DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
+
+
+def openapi_document() -> dict[str, Any]:
+    """The API's OpenAPI document, built with no service, profile or tokens. The core and the
+    tokens are only used by the handlers, per request, so the schema does not depend on them."""
+    return create_app(cast("AiidaTasks", None), cast(Tokens, None)).openapi()
 
 
 def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
@@ -139,7 +146,7 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
 
     @route("list_chains", response_model=list[ChainSummary])
     def list_chains(
-        states: list[str] | None = Query(default=None),
+        states: list[PlanState] | None = Query(default=None),
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,

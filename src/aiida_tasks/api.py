@@ -25,6 +25,7 @@ from aiida_tasks.models import (
     NodeDescriptor,
     PlanEvent,
     PlanSpec,
+    PlanState,
     ProposeResponse,
     ResolvedStep,
     TaskError,
@@ -134,7 +135,7 @@ class AiidaTasks:
 
     def list_chains(
         self,
-        states: list[str] | None = None,
+        states: list[PlanState] | None = None,
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
@@ -252,7 +253,7 @@ class AiidaTasks:
 
     def _list_chains(
         self,
-        states: list[str] | None,
+        states: list[PlanState] | None,
         task_id: str | None,
         since: str | None,
         active: bool,

@@ -10,15 +10,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
 from aiida_tasks.config import TargetConfig
-from aiida_tasks.models import Envelope, Issue
+from aiida_tasks.models import Envelope, Issue, StepOutcome
 from aiida_tasks.resolved import ResolvedStructure
-
-StepOutcome = Literal["finished", "partial", "failed"]
 
 
 @dataclass
@@ -95,6 +93,9 @@ class Task(ABC):
     quantities: ClassVar[tuple[str, ...]] = ()  # names predict() reports, usable in limits
     units: ClassVar[dict[str, str]] = {}  # headline key -> unit
     pins: ClassVar[dict[str, Any]] = {}  # physics-relevant constants; part of the fingerprint
+    # documentation for clients, read by search_tasks; NOT part of the fingerprint
+    usage: ClassVar[str] = ""  # what it computes, key inputs and values, typical chaining
+    examples: ClassVar[tuple[dict[str, Any], ...]] = ()  # StepSpec-shaped; may hold StepRefs
 
     @classmethod
     @abstractmethod

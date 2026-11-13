@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-TERMINAL_FAILURES = ("failed", "excepted", "killed")
-TERMINAL_STATES = ("finished", "failed", "excepted", "killed")
-LIVE_STATES = ("waiting", "running", "needs_attention")
+from aiida_tasks.models import StepState
+
+TERMINAL_FAILURES: tuple[StepState, ...] = ("failed", "excepted", "killed")
+TERMINAL_STATES: tuple[StepState, ...] = ("finished", "failed", "excepted", "killed")
+LIVE_STATES: tuple[StepState, ...] = ("waiting", "running", "needs_attention")
 
 
 def derive_status(node: Any) -> str:

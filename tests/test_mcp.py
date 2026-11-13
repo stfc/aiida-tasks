@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from aiida_tasks.auth import Tokens
 from aiida_tasks.models import (
+    PAUSE_CODES,
     ChainSummary,
     CheckResponse,
     Envelope,
@@ -41,11 +42,22 @@ class FakeBackend:
                 id="md.mlip.v1",
                 version=1,
                 description="MLIP molecular dynamics",
+                usage="Runs MD with the MLIP; chain it into the EXAFS task.",
+                examples=[{"task_id": "md.mlip.v1", "version": 1, "inputs": {"steps": 100}}],
                 fingerprint="f" * 16,
                 targets=["gpu"],
                 input_schema={"type": "object"},
                 outputs={"traj_output": "TrajectoryData"},
-            )
+            ),
+            TaskInfo(
+                id="exafs.ensemble.v1",
+                version=1,
+                description="Ensemble-averaged EXAFS",
+                fingerprint="e" * 16,
+                targets=["gpu"],
+                input_schema={"type": "object"},
+                outputs={"archive": "ExafsArchiveData"},
+            ),
         ]
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse:
@@ -186,6 +198,24 @@ def test_tools_are_exactly_the_agent_operations_that_name_a_tool():
         "get_result",
         "get_view",
     }
+
+
+def test_the_guide_prompt_lists_every_task_with_its_usage_and_the_pause_guidance():
+    async def body(client):
+        listed = await client.list_prompts()
+        return [prompt.name for prompt in listed.prompts], await client.get_prompt(
+            "aiida_tasks_guide"
+        )
+
+    names, prompt = _run(FakeBackend(), body)
+    assert names == ["aiida_tasks_guide"]
+    text = prompt.messages[0].content.text
+    assert "md.mlip.v1" in text
+    assert "exafs.ensemble.v1" in text
+    assert "Runs MD with the MLIP; chain it into the EXAFS task." in text
+    assert '"steps": 100' in text
+    for code in PAUSE_CODES:
+        assert f"pause_code {code}" in text
 
 
 def test_advance_is_not_a_tool():

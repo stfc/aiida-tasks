@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
-STEP_STATES = (
+Severity = Literal["error", "warning"]
+StepOutcome = Literal["finished", "partial", "failed"]
+StepState = Literal[
     "created",
     "waiting",
     "running",
@@ -15,8 +17,8 @@ STEP_STATES = (
     "excepted",
     "killed",
     "needs_attention",
-)
-PLAN_STATES = (
+]
+PlanState = Literal[
     "awaiting_approval",
     "running",
     "paused",
@@ -24,9 +26,15 @@ PLAN_STATES = (
     "failed",
     "stopped",
     "superseded",
-)
-ACTIVE_PLAN_STATES = ("awaiting_approval", "running", "paused")
-EVENT_KINDS = (
+]
+PauseCode = Literal[
+    "flags",
+    "needs_attention",
+    "fingerprint_changed",
+    "step_blocked",
+    "submit_failed",
+]
+EventKind = Literal[
     "proposed",
     "approved",
     "superseded",
@@ -39,7 +47,24 @@ EVENT_KINDS = (
     "stop_requested",
     "kill_failed",
     "state_changed",
-)
+]
+# Actions a client may be told to take next. Most are operation names (ops.py). `wait` is for
+# the service moving the plan on by itself; `share_approve_url` is for the person to open the link.
+NextActionName = Literal[
+    "check",
+    "propose_run",
+    "continue_",
+    "stop",
+    "get_result",
+    "wait",
+    "share_approve_url",
+]
+
+STEP_STATES: tuple[str, ...] = get_args(StepState)
+PLAN_STATES: tuple[str, ...] = get_args(PlanState)
+PAUSE_CODES: tuple[str, ...] = get_args(PauseCode)
+EVENT_KINDS: tuple[str, ...] = get_args(EventKind)
+ACTIVE_PLAN_STATES: tuple[PlanState, ...] = ("awaiting_approval", "running", "paused")
 EVENTS_DEFAULT_LIMIT = 100
 EVENTS_MAX_LIMIT = 500
 
@@ -55,7 +80,7 @@ class Issue(Model):
     message: str
     field: str | None = None
     hint: str | None = None
-    severity: Literal["error", "warning"] = "error"
+    severity: Severity = "error"
 
 
 class TaskError(Exception):
@@ -130,7 +155,7 @@ class ResolvedStep(Model):
 class ProposeResponse(Model):
     plan_id: str
     approve_url: str
-    state: str
+    state: PlanState
     steps: list[ResolvedStep]
     structure: dict[str, Any] | None = None  # formula, natoms, cell
     policy: dict[str, Any] = Field(default_factory=dict)
@@ -156,7 +181,7 @@ class Envelope(Model):
     task_version: int
     uuid: str
     pk: int
-    status: str
+    status: StepState
     exit: dict[str, Any] = Field(default_factory=lambda: {"code": None, "message": None})
     headline: dict[str, dict[str, Any]] = Field(default_factory=dict)
     flags: dict[str, bool | None] = Field(default_factory=dict)
@@ -182,33 +207,39 @@ class NodeDescriptor(Model):
 class StepStatus(Model):
     index: int
     task_id: str
-    state: str
+    state: StepState
     process_uuid: str | None = None
     pk: int | None = None
     envelope: Envelope | None = None
     failed_flags: list[str] = Field(default_factory=list)
 
 
+class NextAction(Model):
+    """One thing to do next, in words a client can show. `action` is an operation name, or one
+    of the non-operation actions in `NextActionName`. Who may take it is in `description`."""
+
+    action: NextActionName
+    description: str
+
+
 class CheckResponse(Model):
     plan_id: str
-    state: str
+    state: PlanState
     steps: list[StepStatus]
     delayed: bool = False  # daemon is not running while processes are non-terminal
     pause_reason: str | None = None
-    pause_code: str | None = None  # machine-readable, e.g. "fingerprint_changed", "flags"
+    pause_code: PauseCode | None = None  # machine-readable reason behind pause_reason
     queued: bool = False  # the next step waits for a free compute slot on its target
     queued_reason: str | None = None
+    next_actions: list[NextAction] = Field(default_factory=list)  # what to do now, in order
     taskset_hash: str
     correlation_id: str
-
-
-EventKind = Literal[EVENT_KINDS]
 
 
 class PlanEvent(Model):
     """One entry of the event log. `seq` is global and increases across plans, so a client keeps
     the last one it saw and passes it as `after`. `state_changed` carries
-    `{from, to, steps: [{index, from, to}], delayed, pause_code}`."""
+    `{from, to, steps: [{index, from, to}], delayed, pause_code, next_actions}`."""
 
     seq: int
     plan_id: str
@@ -224,7 +255,7 @@ class EventsResponse(Model):
 
 class ChainSummary(Model):
     plan_id: str
-    state: str
+    state: PlanState
     created: str
     task_ids: list[str]
     correlation_id: str
@@ -235,6 +266,8 @@ class TaskInfo(Model):
     id: str
     version: int
     description: str
+    usage: str = ""  # how to use the task; documentation, not part of the fingerprint
+    examples: list[dict[str, Any]] = Field(default_factory=list)  # StepSpec-shaped; same caveat
     fingerprint: str
     targets: list[str]
     unavailable: dict[str, str] = Field(default_factory=dict)  # target -> failed preflight reason

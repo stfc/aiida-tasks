@@ -212,6 +212,10 @@ def _instantiate(cls: object) -> Task:
         raise TypeError(f"{cls.__name__}.output_types must be a dict")
     if not callable(getattr(cls, "process_class", None)):
         raise TypeError(f"{cls.__name__} must define process_class")
+    if not isinstance(cls.usage, str):
+        raise TypeError(f"{cls.__name__}.usage must be a string")
+    if not all(isinstance(example, dict) for example in cls.examples):
+        raise TypeError(f"{cls.__name__}.examples must be a tuple of dicts")
     return cls()
 
 
@@ -223,6 +227,8 @@ def _distribution(ep: Any) -> tuple[str, str]:
 
 
 def _fingerprint(task: Task, distribution: tuple[str, str]) -> str:
+    """Over the declarations that decide what runs. `usage` and `examples` are documentation and
+    are left out, so editing them never invalidates an approval."""
     payload = {
         "id": task.id,
         "version": task.version,
