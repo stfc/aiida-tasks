@@ -386,7 +386,6 @@ def test_structure_chained_from_a_structure_output_is_accepted(harness_factory):
     stored = harness.plans.get(response.plan_id)
     assert stored.structures["1"] == {
         "source": {"step": 0, "output": "structure"},
-        "supercell": [2, 1, 1],
         "summary": None,
         "node_uuid": None,
     }

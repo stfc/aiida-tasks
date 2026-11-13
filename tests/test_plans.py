@@ -29,8 +29,7 @@ def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
         structures={
             "0": {
                 "source": {"mp_id": "mp-13"},
-                "supercell": [1, 1, 1],
-                "summary": {"natoms": 8, "cell": None},
+                "summary": {"natoms": 8, "cell": None, "derivation": None},
                 "node_uuid": "node-1",
             }
         },

@@ -8,15 +8,18 @@ running any task code. Nothing in the kernel may name an engine or a code role.
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
+from ase import Atoms
 from pydantic import BaseModel
 
 from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import Envelope, Issue, StepOutcome
-from aiida_tasks.resolved import ResolvedStructure
+from aiida_tasks.resolved import Derivation, ResolvedStructure, supercell, validate_repeats
 
 
 @dataclass
@@ -26,6 +29,19 @@ class PredictedStructure:
     natoms: int
     cell: list[list[float]] | None = None
     symbols: list[str] | None = None  # chemical symbols in atom order, when known
+
+
+def scaled_prediction(predicted: PredictedStructure, repeats: Sequence[int]) -> PredictedStructure:
+    """The natoms, cell and symbols a predicted structure has after a supercell of `repeats`."""
+    values = validate_repeats(repeats)
+    images = math.prod(values)
+    cell = (
+        None
+        if predicted.cell is None
+        else [[float(x) * n for x in row] for row, n in zip(predicted.cell, values)]
+    )
+    symbols = None if predicted.symbols is None else list(predicted.symbols) * images
+    return replace(predicted, natoms=predicted.natoms * images, cell=cell, symbols=symbols)
 
 
 @dataclass
@@ -46,8 +62,9 @@ class Prediction:
 class StepContext:
     """Read-only services the kernel hands to `validate_inputs` and `predict`.
 
-    structure: this step's resolved, supercelled structure (None if the task has no structure
-    input, or it is a StepRef whose producer has not run: then use upstream[...].structure).
+    structure: this step's resolved structure after `derive_structure` (None if the task has no
+    structure input, or it is a StepRef whose producer has not run: then use upstream[...].structure
+    and `derive_prediction`).
     upstream: step index -> that step's Prediction. target: the resolved target.
     """
 
@@ -60,7 +77,8 @@ class StepContext:
 class BuildContext:
     """Services the kernel hands to `build_inputs` so the task stays pure.
 
-    structure: the stored (post-supercell) StructureData for the step's structure field, else None.
+    structure: the stored StructureData the step runs on (after `derive_structure`) for the step's
+    structure field, else None.
     codes: role -> loaded AbstractCode, for the roles in `Task.code_roles` on this target.
     refs: input field name -> real upstream node, for fields given as a StepRef or NodeRef.
     target: the resolved target; resources come from `target.resources`.
@@ -85,7 +103,8 @@ class Task(ABC):
     # roles in code_roles that a target may leave unmapped; absent from BuildContext.codes then
     optional_code_roles: ClassVar[tuple[str, ...]] = ()
     structure_field: ClassVar[str | None] = None  # input holding a StructureInput
-    supercell_field: ClassVar[str | None] = None  # input holding the supercell, if any
+    supercell_field: ClassVar[str | None] = None  # input holding the supercell, if any (default
+    # derive_structure reads it)
     # input fields that hold a StepRef | NodeRef to a non-structure node -> expected type name
     ref_fields: ClassVar[dict[str, str]] = {}
     allowlisted_fields: ClassVar[dict[str, str]] = {}  # input field -> allowlist name
@@ -106,6 +125,28 @@ class Task(ABC):
         """Check this task's runtime on `target`. Any error issue marks the task unavailable
         for that target (visible in search_tasks, not delisted). Default: nothing to check."""
         return []
+
+    def derive_structure(self, atoms: Atoms, inputs: BaseModel) -> Derivation | None:
+        """Pure and deterministic. The structure this step runs on, derived from its parent's atoms:
+        the resolved source at propose, the stored output of an earlier step at advance. None keeps
+        the parent. The kernel stores the result with provenance (its label and parameters).
+        Default: the supercell named by `supercell_field`, when set."""
+        if self.supercell_field is None:
+            return None
+        return supercell(atoms, getattr(inputs, self.supercell_field))
+
+    def derive_prediction(
+        self, predicted: PredictedStructure, inputs: BaseModel
+    ) -> PredictedStructure | None:
+        """The natoms, cell and symbols `derive_structure` gives for a parent that has not run yet,
+        or None when they cannot be known before it runs (the chained check then waits for advance).
+        A task whose `derive_structure` is overridden gets None unless it overrides this too.
+        Default: the supercell's prediction, or the parent's when there is no derivation."""
+        if type(self).derive_structure is not Task.derive_structure:
+            return None
+        if self.supercell_field is None:
+            return predicted
+        return scaled_prediction(predicted, getattr(inputs, self.supercell_field))
 
     @abstractmethod
     def validate_inputs(self, inputs: BaseModel, ctx: StepContext) -> list[Issue]:

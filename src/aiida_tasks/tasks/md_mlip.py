@@ -132,16 +132,6 @@ def _wall_time(results: dict[str, Any]) -> float | None:
     return (end - start).total_seconds()
 
 
-def _natoms(inputs: MdMlipInput, ctx: StepContext) -> int | None:
-    if ctx.structure is not None:
-        return len(ctx.structure.atoms)
-    if isinstance(inputs.structure, StepRef):
-        upstream = ctx.upstream.get(inputs.structure.step)
-        if upstream is not None and upstream.structure is not None:
-            return upstream.structure.natoms * math.prod(inputs.supercell)
-    return None
-
-
 def _trajectory_shape(node: Any) -> dict[str, Any]:
     """Frame count, symbols and periodicity of a stored TrajectoryData, as predict reports them."""
     symbols = list(node.base.attributes.get("symbols", []))
@@ -398,10 +388,20 @@ class MdMlipTask(Task):
             )
         return issues
 
+    def _natoms(self, inputs: MdMlipInput, ctx: StepContext) -> int | None:
+        if ctx.structure is not None:
+            return len(ctx.structure.atoms)
+        if isinstance(inputs.structure, StepRef):
+            upstream = ctx.upstream.get(inputs.structure.step)
+            if upstream is not None and upstream.structure is not None:
+                derived = self.derive_prediction(upstream.structure, inputs)
+                return None if derived is None else derived.natoms
+        return None
+
     def predict(self, inputs: MdMlipInput, ctx: StepContext) -> Prediction:
         n_frames = _n_frames(inputs.steps, _traj_every(inputs))
         traj_shape: dict[str, Any] = {"n_frames": n_frames, "periodic": None}
-        natoms = _natoms(inputs, ctx)
+        natoms = self._natoms(inputs, ctx)
         quantities: dict[str, float] = {"steps": inputs.steps, "calcjobs": 1.0}
         if natoms is not None:
             quantities["natoms"] = natoms

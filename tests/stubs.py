@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -34,9 +34,9 @@ from aiida_tasks.models import (
 from aiida_tasks.plans import PlanRecord, PlanStore
 from aiida_tasks.policy import Policy
 from aiida_tasks.registry import Registry, ViewRegistry
+from aiida_tasks.resolved import Derivation
 from aiida_tasks.results import Results
 from aiida_tasks.status import derive_status
-from aiida_tasks.structure import scaled_prediction
 from aiida_tasks.task import (
     BuildContext,
     PredictedStructure,
@@ -172,11 +172,39 @@ class StructureConsumer(StubTask):
         upstream = ctx.upstream.get(inputs.structure.step)
         if upstream is None or upstream.structure is None:
             return Prediction(quantities={"calcjobs": 1.0})
-        scaled = scaled_prediction(upstream.structure, inputs.supercell)
-        return Prediction(quantities={"natoms": float(scaled.natoms), "calcjobs": 1.0})
+        derived = self.derive_prediction(upstream.structure, inputs)
+        if derived is None:
+            return Prediction(quantities={"calcjobs": 1.0})
+        return Prediction(quantities={"natoms": float(derived.natoms), "calcjobs": 1.0})
 
     def build_inputs(self, inputs, ctx: BuildContext) -> Any:
         return {"structure": ctx.structure}
+
+
+class ScaleInputs(Model):
+    structure: StructureInput
+    volume_factor: float = 1.0
+
+
+class VolumeScaler(StructureProducer):
+    """Derives a structure by scaling its cell volume, with ASE alone and no supercell. It
+    overrides `derive_structure` and `derive_prediction` to show a non-supercell derivation."""
+
+    id: ClassVar[str] = "stub.scale.v1"
+    description: ClassVar[str] = "Scale the cell volume of a structure (stub)."
+    input_model: ClassVar[type[Model]] = ScaleInputs
+    supercell_field: ClassVar[str | None] = None
+
+    def derive_structure(self, atoms, inputs):
+        factor = inputs.volume_factor ** (1 / 3)
+        scaled = atoms.copy()
+        scaled.set_cell(atoms.cell[:] * factor, scale_atoms=True)
+        return Derivation(scaled, "scale_volume", {"volume_factor": inputs.volume_factor})
+
+    def derive_prediction(self, predicted, inputs):
+        factor = inputs.volume_factor ** (1 / 3)
+        cell = None if predicted.cell is None else [[x * factor for x in r] for r in predicted.cell]
+        return replace(predicted, cell=cell)
 
 
 class NoopInputs(Model):

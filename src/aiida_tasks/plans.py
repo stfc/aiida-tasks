@@ -63,8 +63,9 @@ class PlanRecord:
 
     `spec` is the PlanSpec as proposed, with versions and targets pinned. `resolved` holds one
     ResolvedStep per step, including its fingerprint. `structures` maps a step index (as a
-    string) to a structure-bearing step's `{source, supercell, summary, node_uuid}`: `source` is
-    the structure input (or the StepRef), `summary` is None for a StepRef, and `node_uuid` is the
+    string) to a structure-bearing step's `{source, summary, node_uuid}`: `source` is the structure
+    input (or the StepRef), `summary` (which names the derivation, if any) is None for a StepRef,
+    and `node_uuid` is the
     stored structure the step runs on, set at approval or, for a StepRef, at advance.
     `step_refs` holds the backend reference of each submitted step (an AiiDA process uuid today),
     None until the step is submitted. `supersedes` and `superseded_by`

@@ -39,11 +39,12 @@ from aiida_tasks.registry import Registry
 from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import (
     MP_API_KEY_ENV,
+    Deriver,
+    derive_for,
     fetch_mp_structure,
     load_structure_node,
     materialise_structure,
     resolve_structure,
-    scaled_prediction,
 )
 from aiida_tasks.targets import resolve_target, role_issues
 from aiida_tasks.task import PredictedStructure, Prediction, StepContext, Task
@@ -181,9 +182,12 @@ class Planner:
         for key, entry in plan.structures.items():
             if is_step_ref(entry["source"]):
                 continue
+            step = plan.resolved[int(key)]
+            task = self.registry.get(step["task_id"], step["version"])
+            model = task.input_model.model_validate(step["inputs"])
             resolved = resolve_structure(
                 entry["source"],
-                entry["supercell"],
+                _deriver(task, model),
                 mp_fetcher=self._mp_fetcher,
                 uuid_loader=self._uuid_loader,
             )
@@ -191,7 +195,7 @@ class Planner:
             if (
                 resolved.summary["formula"] != proposed["formula"]
                 or resolved.summary["natoms"] != proposed["natoms"]
-                or resolved.summary["supercell"] != proposed["supercell"]
+                or resolved.summary["derivation"] != proposed["derivation"]
             ):
                 raise TaskError(
                     [
@@ -306,23 +310,19 @@ class Planner:
         if task.structure_field is None:
             return None, None
         value = getattr(model, task.structure_field)
-        supercell = _supercell_of(model, task)
         source = value.model_dump(mode="json")
         if isinstance(value, StepRef):
-            natoms = _chained_natoms(out, value, supercell)
-            out.structures[str(index)] = {
-                "source": source,
-                "supercell": supercell,
-                "summary": None,
-                "node_uuid": None,
-            }
+            natoms = _chained_natoms(out, task, model, value)
+            out.structures[str(index)] = {"source": source, "summary": None, "node_uuid": None}
             return None, natoms
         resolved = resolve_structure(
-            source, supercell, mp_fetcher=self._mp_fetcher, uuid_loader=self._uuid_loader
+            source,
+            _deriver(task, model),
+            mp_fetcher=self._mp_fetcher,
+            uuid_loader=self._uuid_loader,
         )
         out.structures[str(index)] = {
             "source": source,
-            "supercell": supercell,
             "summary": resolved.summary,
             "node_uuid": None,
         }
@@ -450,17 +450,17 @@ def _unavailable_issue(task: Task, target_name: str, reason: str) -> Issue:
     )
 
 
-def _supercell_of(model: Any, task: Task) -> list[int]:
-    if task.supercell_field is None:
-        return [1, 1, 1]
-    return list(getattr(model, task.supercell_field))
+def _deriver(task: Task, model: Any) -> Deriver:
+    """The task's structure derivation for these inputs, as the resolver calls it."""
+    return lambda atoms: derive_for(task, model, atoms)
 
 
-def _chained_natoms(out: Checked, ref: StepRef, supercell: list[int]) -> int | None:
+def _chained_natoms(out: Checked, task: Task, model: Any, ref: StepRef) -> int | None:
     upstream = out.predictions[ref.step].structure
     if upstream is None:
         return None
-    return scaled_prediction(upstream, supercell).natoms
+    derived = task.derive_prediction(upstream, model)
+    return None if derived is None else derived.natoms
 
 
 def _step_ref_issues(

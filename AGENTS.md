@@ -37,13 +37,13 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | Module | Role |
 |---|---|
 | `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`, `next_actions`), `NextAction{action, description}`, `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo` (with `usage`, `examples`), `ChainSummary`, `PlanEvent` (`seq, plan_id, kind` from `EVENT_KINDS`, `at, detail`), `EventsResponse` (`events, next_after`), `Issue`, `TaskError`, `ErrorResponse`. The enums are `Literal` types (`PlanState`, `StepState`, `PauseCode`, `EventKind`, `StepOutcome`, `Severity`, `NextActionName`); the tuples (`PLAN_STATES`, `STEP_STATES`, `PAUSE_CODES`, `EVENT_KINDS`) are derived with `get_args`, so the OpenAPI document lists them as enums. |
-| `task.py` | The plugin contracts: `Task` ABC (with the documentation declarations `usage` and `examples`), `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)`, `StepContext`, `BuildContext`. `StepOutcome` is defined in `models.py`. |
+| `task.py` | The plugin contracts: `Task` ABC (with the documentation declarations `usage` and `examples`, and the structure hooks `derive_structure` and `derive_prediction`), `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)` with `scaled_prediction` (the supercell's prediction), `StepContext`, `BuildContext`. `StepOutcome` is defined in `models.py`. |
 | `config.py` | `Settings` from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, token files, `base_url`, `targets: {name: TargetConfig}`, `mp_api_key_env`, `daemon_check`, `work_dir`, `daemon_heartbeat_file`. `TargetConfig(name, computer, codes{role: label}, resources{role|default: flat options}, max_concurrent)`. `load_settings(path=None)`. |
 | `targets.py` | Per-target resolution: `resolve_target` (422 `unknown_target`), `role_issues` (missing role-to-code, names target and role), `load_codes` (AiiDA, worker thread), `resource_options`, `metadata_options` (splits the flat entry into AiiDA's shape and whitelists task overrides). |
 | `registry.py` | `Registry` over `aiida_tasks.tasks`: `get(id, version)` (version required), `list()`, `fingerprint(task)`, `distribution(task)`, `taskset_hash` (built from fingerprints), `delisted`. `ViewRegistry` over `aiida_tasks.views`: `get(name)`, `list()`, `for_node(node)`. Duplicate keys delist every claimant. |
 | `policy.py` | `Policy` from YAML, keyed `task_id@version`: `load`, `entry(id, version)`, `check_step(task, target, inputs, prediction)` (hard gates, severity error), `default_target(task)`, `describe()`, `problems(registry)` (unknown limit names, unknown allowlists, missing allowlists). |
-| `resolved.py` | `ResolvedStructure` (ase.Atoms, source, summary). Pure ASE, no AiiDA: the value tasks and the planner pass around. |
-| `structure.py` | `resolve_structure` (non-step sources; rejects partial occupancy and disorder), `resolve_node_structure`, `materialise_structure` and `supercell_node` (the kernel-owned derived `StructureData`, see Conventions), `scaled_prediction`, `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
+| `resolved.py` | `ResolvedStructure` (ase.Atoms, source, summary, derivation), `Derivation(atoms, label, parameters)`, `supercell(atoms, repeats)` (None for 1x1x1) and `validate_repeats`. Pure ASE, no AiiDA: the value tasks and the planner pass around. |
+| `structure.py` | `resolve_structure(source, derive)` (non-step sources; rejects partial occupancy and disorder; applies the derivation), `resolve_node_structure`, `derive_for` (a task's `derive_structure`, its errors as `derive_failed`), `materialise_structure` and `derived_node` (the kernel-owned derived `StructureData` with provenance, see Conventions), `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
 | `planning.py` | `Planner`: `check(PlanSpec) -> Checked` (issues, resolved steps, pinned spec, structures; stores nothing), `approval_issues`, `materialise`, `search`. Runs `Task.preflight` through `Availability`, a 60 s cache per (task, target). |
 | `lifecycle.py` | Pure state transitions over `PlanRecord`: `proposed` (which sets the first `observed`), `check_approvable`, `fingerprint_issues`, paused, resumed, stopped, superseded, `derived_state`, `observation`, `change_detail`, `blocking_flags`, `check_overrides`, `step_verdict`. No AiiDA imports. |
 | `plans.py` | `PlanStore` (see below) and `PlanRecord`. |
@@ -121,9 +121,13 @@ The schema has no migrations: a database from before `observed` and `events.at` 
   expected type. `output_types` and `ref_fields` name AiiDA data classes, found in `aiida.orm` or an
   `aiida.data` entry point. A name that resolves to neither is reported as `unresolved_type`.
 - Process extras written at submit: `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`.
-- Supercells are the kernel's job. `materialise_structure` makes a provenance-linked derived `StructureData`
-  with a hand-built `CalcFunctionNode`, because a calcfunction cannot run off the main thread. Tasks only
-  see the stored structure in `BuildContext.structure`.
+- Derived structures are the kernel's job. A task declares a pure, deterministic `derive_structure(atoms, inputs)`
+  returning a `Derivation` (atoms, `label`, JSON `parameters`) or None. The default derives the supercell named by
+  `supercell_field`. The kernel applies it at propose (to the resolved source) and at advance (to the stored output of
+  an earlier step), and `materialise_structure` / `derived_node` store the result with a hand-built `CalcFunctionNode`
+  (process label = `label`, input `parameters` as a Dict), because a calcfunction cannot run off the main thread.
+  Tasks only see the stored structure in `BuildContext.structure`. To predict a chained derivation before its parent
+  exists, override `derive_prediction(predicted, inputs)`; a derivation without it is unknown until advance.
 - `Task.ref_fields` names inputs that hold a `StepRef` or `NodeRef` to a non-structure node. `Task.optional_code_roles`
   may stay unmapped on a target; they are then absent from `BuildContext.codes`.
 - `Task.usage` (a string) and `Task.examples` (StepSpec-shaped dicts, which may hold StepRefs) are

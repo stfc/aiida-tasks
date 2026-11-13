@@ -1,17 +1,16 @@
-"""Structure sources (mp_id | cif | uuid) resolved to ase.Atoms, and the kernel's supercells.
+"""Structure sources (mp_id | cif | uuid) resolved to ase.Atoms, and the kernel's derived nodes.
 
 Resolution stores nothing. `materialise_structure` is the only path that stores a structure for
-a step. A supercell is recorded as a finished calcfunction node built by hand, because AiiDA's
-own calcfunction runner needs the main thread and the service runs on a worker thread (handoff D1).
+a step. A derived structure (a supercell, or any `Task.derive_structure` result) is recorded as a
+finished calcfunction node built by hand, because AiiDA's own calcfunction runner needs the main
+thread and the service runs on a worker thread (handoff D1).
 """
 
 from __future__ import annotations
 
-import math
 import os
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import replace
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiida import orm
@@ -20,36 +19,38 @@ from ase import Atoms
 from pydantic import BaseModel
 
 from aiida_tasks.models import Issue, StepRef, StructureInput, TaskError
-from aiida_tasks.resolved import ResolvedStructure
+from aiida_tasks.resolved import Derivation, ResolvedStructure
 
 if TYPE_CHECKING:
-    from aiida_tasks.task import PredictedStructure
+    from aiida_tasks.task import Task
 
 MP_SUMMARY_URL = "https://api.materialsproject.org/materials/summary/"
 MP_API_KEY_ENV = "MP_API_KEY"
 MP_ID_PATTERN = re.compile(r"^[A-Za-z]+-\d+$")
 DISORDER_TAGS = ("_atom_site_disorder_group", "_atom_site_disorder_assembly")
-SUPERCELL_FUNCTION = "supercell"
+DERIVE_FUNCTION = "derive_structure"
+
+Deriver = Callable[[Atoms], Derivation | None]
 
 
 def resolve_structure(
     source: StructureInput | dict[str, Any],
-    supercell: Sequence[int] = (1, 1, 1),
+    derive: Deriver | None = None,
     *,
     mp_fetcher: Callable[[str], Any] | None = None,
     uuid_loader: Callable[[str], Any] | None = None,
 ) -> ResolvedStructure:
-    """Resolve one structure source into a supercelled structure.
+    """Resolve one structure source, then apply `derive` to its atoms.
 
+    `derive(atoms)` is the step's `derive_structure` (see `derive_for`); None keeps the source.
     `mp_fetcher(mp_id)` and `uuid_loader(uuid)` return ase.Atoms or pymatgen Structure
     (MP only). Defaults: httpx against the MP API (key from `MP_API_KEY`) and the
     stored StructureData. Raises TaskError for invalid sources, partial occupancy or
-    disorder, empty or non-3D structures, and invalid supercells. A StepRef is rejected:
+    disorder, empty or non-3D structures, and failing derivations. A StepRef is rejected:
     the kernel resolves it at advance time with `resolve_node_structure`.
     """
     source = _source_dict(source)
     kind = _source_kind(source)
-    repeats = _validate_supercell(supercell)
     if kind == "mp_id":
         raw = (mp_fetcher or fetch_mp_structure)(source["mp_id"])
     elif kind == "cif":
@@ -71,34 +72,54 @@ def resolve_structure(
                 )
             ]
         )
-    atoms = base.repeat(repeats)
+    derivation = None if derive is None else derive(base)
+    atoms = base if derivation is None else derivation.atoms
     summary = {
         "formula": atoms.get_chemical_formula(),
         "natoms": len(atoms),
         "cell": [[float(x) for x in row] for row in atoms.cell[:]],
         "pbc": [bool(p) for p in atoms.pbc],
-        "supercell": list(repeats),
+        "derivation": None if derivation is None else derivation.record(),
     }
     return ResolvedStructure(
         atoms=atoms,
         source=dict(source),
         summary=summary,
         base_atoms=base,
-        supercell=repeats,
+        derivation=derivation,
     )
 
 
-def resolve_node_structure(node: Any, supercell: Sequence[int] = (1, 1, 1)) -> ResolvedStructure:
-    """Resolve a stored StructureData (a step output or a uuid) with a supercell.
+def resolve_node_structure(node: Any, derive: Deriver | None = None) -> ResolvedStructure:
+    """Resolve a stored StructureData (a step output or a uuid), then apply `derive`.
 
     Used at advance time to re-check the limits against the real structure.
     """
     structure = structure_from_node(node)
     return resolve_structure(
         {"uuid": structure.uuid},
-        supercell,
+        derive,
         uuid_loader=lambda _: _stored_atoms(structure),
     )
+
+
+def derive_for(task: Task, inputs: BaseModel, atoms: Atoms) -> Derivation | None:
+    """The task's `derive_structure` on `atoms`. A plugin exception becomes a `derive_failed`
+    TaskError, as a failing predict does, so one bad derivation cannot take the worker down."""
+    try:
+        return task.derive_structure(atoms, inputs)
+    except TaskError:
+        raise
+    except Exception as exc:
+        raise TaskError(
+            [
+                Issue(
+                    code="derive_failed",
+                    message=f"The structure derivation raised {type(exc).__name__}: {exc}",
+                    field="structure",
+                )
+            ]
+        ) from exc
 
 
 def structure_from_node(node: Any) -> orm.StructureData:
@@ -117,26 +138,26 @@ def structure_from_node(node: Any) -> orm.StructureData:
     return node
 
 
-def supercell_node(parent: Any, supercell: Sequence[int]) -> orm.StructureData:
-    """The supercell of a stored structure, as a node linked to `parent` by provenance.
+def derived_node(parent: Any, derivation: Derivation | None) -> orm.StructureData:
+    """The derived structure of a stored parent, as a node linked to it by provenance.
 
-    The derived node is created by a `supercell` calcfunction node whose input is `parent`. A
-    (1, 1, 1) supercell returns `parent` itself. The atom order matches `resolve_structure`.
+    The node is created by a finished calcfunction node named by `derivation.label`, whose inputs
+    are `parent` (label `structure`) and the derivation's parameters as a Dict (label
+    `parameters`). A None derivation returns `parent` itself and stores nothing.
     """
-    repeats = _validate_supercell(supercell)
     structure = structure_from_node(parent)
-    if repeats == (1, 1, 1):
+    if derivation is None:
         return structure
-    return _record_supercell(structure, repeats)
+    return _record_derivation(structure, derivation)
 
 
 def materialise_structure(
     resolved: ResolvedStructure, *, extras: dict[str, Any] | None = None
 ) -> orm.StructureData:
-    """Store what a step needs and return its (supercelled) StructureData.
+    """Store what a step needs and return its StructureData, derived when it has a derivation.
 
-    A uuid source reuses the stored node as the base. Other sources store their unsupercelled
-    atoms, with `extras` set on that base. The supercell is then derived with `supercell_node`.
+    A uuid source reuses the stored node as the base. Other sources store their base atoms, with
+    `extras` set on that base. The derivation is then recorded with `derived_node`.
     """
     if "uuid" in resolved.source:
         base = _load_structure(resolved.source["uuid"])
@@ -146,46 +167,31 @@ def materialise_structure(
         for key, value in (extras or {}).items():
             base.base.extras.set(key, value)
         base.store()
-    return supercell_node(base, resolved.supercell)
+    return derived_node(base, resolved.derivation)
 
 
-def scaled_prediction(
-    predicted: PredictedStructure, supercell: Sequence[int]
-) -> PredictedStructure:
-    """The natoms and cell a predicted structure has after `supercell`, before it exists."""
-    repeats = _validate_supercell(supercell)
-    images = math.prod(repeats)
-    cell = (
-        None
-        if predicted.cell is None
-        else [[float(x) * n for x in row] for row, n in zip(predicted.cell, repeats)]
-    )
-    symbols = None if predicted.symbols is None else list(predicted.symbols) * images
-    return replace(predicted, natoms=predicted.natoms * images, cell=cell, symbols=symbols)
-
-
-def _record_supercell(
-    parent: orm.StructureData, repeats: tuple[int, int, int]
-) -> orm.StructureData:
-    """Store the supercell and a finished calcfunction node that produced it.
+def _record_derivation(parent: orm.StructureData, derivation: Derivation) -> orm.StructureData:
+    """Store the derived structure and the finished calcfunction node that produced it.
 
     Same graph as an AiiDA calcfunction run: INPUT_CALC links labelled by argument, a CREATE
     link labelled `result`, and a sealed node. Order matters: the calc must be stored before
     its CREATE link is added, and sealed last, because a sealed node takes no outgoing links.
     """
-    repeats_node = orm.List(list=list(repeats)).store()
+    parameters = orm.Dict(dict=dict(derivation.parameters)).store()
     calc = orm.CalcFunctionNode()
-    calc.set_process_type(f"{__name__}.{SUPERCELL_FUNCTION}")
-    calc.set_process_label(SUPERCELL_FUNCTION)
+    calc.set_process_type(f"{__name__}.{DERIVE_FUNCTION}")
+    calc.set_process_label(derivation.label)
     calc.set_process_state("finished")
     calc.set_exit_status(0)
     calc.base.attributes.set_many(
-        {"function_name": SUPERCELL_FUNCTION, "function_namespace": __name__}
+        {"function_name": DERIVE_FUNCTION, "function_namespace": __name__}
     )
     calc.base.links.add_incoming(parent, link_type=LinkType.INPUT_CALC, link_label="structure")
-    calc.base.links.add_incoming(repeats_node, link_type=LinkType.INPUT_CALC, link_label="repeats")
+    calc.base.links.add_incoming(
+        parameters, link_type=LinkType.INPUT_CALC, link_label="parameters"
+    )
     calc.store()
-    derived = orm.StructureData(ase=parent.get_ase().repeat(list(repeats)))
+    derived = orm.StructureData(ase=derivation.atoms)
     derived.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
     derived.store()
     calc.seal()
@@ -362,24 +368,6 @@ def _source_kind(source: Any) -> str:
             ]
         )
     return kind
-
-
-def _validate_supercell(supercell: Sequence[int]) -> tuple[int, int, int]:
-    values = list(supercell)
-    if len(values) != 3 or any(
-        isinstance(v, bool) or not isinstance(v, int) or v < 1 for v in values
-    ):
-        raise TaskError(
-            [
-                Issue(
-                    code="invalid_supercell",
-                    message="The supercell must be three positive integers.",
-                    field="supercell",
-                    hint="Use [a, b, c] with each value >= 1, for example [2, 2, 2].",
-                )
-            ]
-        )
-    return (values[0], values[1], values[2])
 
 
 def _as_atoms(raw: Any) -> Atoms:

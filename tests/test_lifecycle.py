@@ -26,8 +26,7 @@ def _proposal(*, steps: int = 2, supersedes: str | None = None) -> PlanRecord:
     structures = {
         "0": {
             "source": {"mp_id": "mp-1"},
-            "supercell": [1, 1, 1],
-            "summary": {"formula": "Si8", "natoms": 8, "supercell": [1, 1, 1]},
+            "summary": {"formula": "Si8", "natoms": 8, "derivation": None},
             "node_uuid": None,
         }
     }
@@ -106,7 +105,6 @@ def test_structure_node_is_recorded_for_one_step_later():
     plan = _proposal()
     plan.structures["1"] = {
         "source": {"step": 0, "output": "structure"},
-        "supercell": [2, 1, 1],
         "summary": None,
         "node_uuid": None,
     }

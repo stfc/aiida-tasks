@@ -127,11 +127,15 @@ def _input_parameters(node: Any) -> dict[str, Any]:
     return links[0].node.get_dict() if links else {}
 
 
-def _structure_prediction(inputs: DftScfInputs, ctx: StepContext) -> PredictedStructure | None:
+def _structure_prediction(
+    task: DftScfTask, inputs: DftScfInputs, ctx: StepContext
+) -> PredictedStructure | None:
     ref = inputs.structure
     if isinstance(ref, StepRef):
         upstream = ctx.upstream.get(ref.step)
-        return None if upstream is None else upstream.structure
+        if upstream is None or upstream.structure is None:
+            return None
+        return task.derive_prediction(upstream.structure, inputs)
     if ctx.structure is None:
         return None
     atoms = ctx.structure.atoms
@@ -218,7 +222,8 @@ class DftScfTask(Task):
                         hint="Reference an earlier step that outputs a StructureData.",
                     )
                 ]
-            symbols = upstream.structure.symbols
+            derived = self.derive_prediction(upstream.structure, inputs)
+            symbols = None if derived is None else derived.symbols
             if symbols is None:
                 return []
             try:
@@ -242,7 +247,7 @@ class DftScfTask(Task):
         return []
 
     def predict(self, inputs: DftScfInputs, ctx: StepContext) -> Prediction:
-        structure = _structure_prediction(inputs, ctx)
+        structure = _structure_prediction(self, inputs, ctx)
         quantities = {"calcjobs": 1.0}
         if structure is not None:
             quantities["natoms"] = float(structure.natoms)

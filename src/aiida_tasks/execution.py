@@ -47,9 +47,10 @@ from aiida_tasks.registry import Registry
 from aiida_tasks.results import Results
 from aiida_tasks.status import LIVE_STATES, TERMINAL_STATES, derive_status
 from aiida_tasks.structure import (
+    derive_for,
+    derived_node,
     resolve_node_structure,
     structure_from_node,
-    supercell_node,
 )
 from aiida_tasks.targets import load_codes, resolve_target
 from aiida_tasks.task import BuildContext, Prediction, StepContext, Task
@@ -535,18 +536,17 @@ class Execution:
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the
-        finished producer's output, with the supercell applied and recorded by provenance."""
+        finished producer's output, by the task's `derive_structure`, and recorded by provenance."""
         entry = plan.structures[str(index)]
         if entry["node_uuid"] is not None:
             return orm.load_node(uuid=entry["node_uuid"])
         ref = getattr(model, task.structure_field)
         if not isinstance(ref, StepRef):
             raise _Blocked(f"step {index} has no stored structure")
-        supercell = (
-            list(getattr(model, task.supercell_field)) if task.supercell_field else [1, 1, 1]
-        )
         try:
-            node = supercell_node(structure_from_node(self._step_output(plan, ref)), supercell)
+            parent = structure_from_node(self._step_output(plan, ref))
+            derivation = derive_for(task, model, parent.get_ase())
+            node = derived_node(parent, derivation)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
         self.plans.update(plan.plan_id, **lifecycle.structure_node_updates(plan, index, node.uuid))
