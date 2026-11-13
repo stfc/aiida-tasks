@@ -1,4 +1,4 @@
-"""Step and plan state derivation (handoff sections 5 and 6). Pure over node attributes."""
+"""Step and plan state derivation. Pure over node attributes."""
 
 from __future__ import annotations
 

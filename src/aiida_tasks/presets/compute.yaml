@@ -1,4 +1,4 @@
-# Compute presets, applied by `aiida-tasks compute apply` with AiiDA's API (handoff section 13).
+# Compute presets, applied by `aiida-tasks compute apply` with AiiDA's API.
 # Existing Computers and Codes are skipped, so re-running is safe. Only computers with `enabled: true`
 # are created, and codes on other computers are skipped too.
 # Code keys are "label@computer". Relative filepath_executable values are looked up on PATH

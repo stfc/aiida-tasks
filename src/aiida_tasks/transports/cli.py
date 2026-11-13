@@ -85,7 +85,7 @@ def serve(
         if os.environ.get(CONTAINER_BIND_ENV) != "1":
             raise click.UsageError(
                 f"refusing to bind {host}: off-host access needs --tls-certfile and "
-                f"--tls-keyfile (handoff section 4.2). Inside a container with the port "
+                f"--tls-keyfile. Inside a container with the port "
                 f"published on 127.0.0.1, set {CONTAINER_BIND_ENV}=1."
             )
         log.warning(

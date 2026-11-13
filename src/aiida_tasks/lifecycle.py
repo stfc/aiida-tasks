@@ -1,4 +1,4 @@
-"""Pure plan state transitions over `PlanRecord` (handoff section 8). No AiiDA imports.
+"""Pure plan state transitions over `PlanRecord`. No AiiDA imports.
 
 Each function returns the field updates to pass to `PlanStore.update`, or raises `TaskError`
 with model-correctable issues. Callers do the reads, the writes and any AiiDA work.
@@ -234,7 +234,7 @@ def blocking_flags(
     """Flags of step `index` that hold it back and that no earlier continue has overridden.
 
     A `partial` outcome is a flag too: `PARTIAL_FLAG` is listed first, so a partial success pauses
-    the plan until it is overridden like any false flag (handoff section 4).
+    the plan until it is overridden like any false flag.
     """
     names = [PARTIAL_FLAG] if outcome == "partial" else []
     names += [name for name, value in flags.items() if value is False]

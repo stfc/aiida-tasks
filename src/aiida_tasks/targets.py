@@ -1,4 +1,4 @@
-"""Per-target code and resource resolution (handoff section 7).
+"""Per-target code and resource resolution.
 
 Only the operator config defines targets. A task declares role names; this module maps them to
 the codes and scheduler resources of the target a step runs on.

@@ -1,4 +1,4 @@
-"""AiiDA Computers and Codes for the compute presets (handoff section 13).
+"""AiiDA Computers and Codes for the compute presets.
 
 Every function needs a loaded AiiDA profile and must run on the thread that owns it.
 Existing Computers and Codes are skipped, so applying the presets twice changes nothing.

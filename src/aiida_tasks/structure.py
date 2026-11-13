@@ -3,7 +3,7 @@
 Resolution stores nothing. `materialise_structure` is the only path that stores a structure for
 a step. A derived structure (a supercell, or any `Task.derive_structure` result) is recorded as a
 finished calcfunction node built by hand, because AiiDA's own calcfunction runner needs the main
-thread and the service runs on a worker thread (handoff D1).
+thread and the service runs on a worker thread.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""The one thread that makes every AiiDA call (AiiDA storage is thread-bound, handoff s.13)."""
+"""The one thread that makes every AiiDA call (AiiDA storage is thread-bound)."""
 
 from __future__ import annotations
 

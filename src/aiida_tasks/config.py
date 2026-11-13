@@ -20,7 +20,7 @@ DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 
 
 class TargetConfig(Model):
-    """One compute target, defined only by the operator (handoff section 7).
+    """One compute target, defined only by the operator.
 
     `codes` maps a role name (a plain string a task declares in `code_roles`) to an AiiDA code
     label. `resources` maps a role name, or `default`, to scheduler resource options.

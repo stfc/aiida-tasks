@@ -1,4 +1,4 @@
-"""Bearer-token authentication for the agent and approver principals (handoff section 4.1).
+"""Bearer-token authentication for the agent and approver principals.
 
 The approver token also satisfies agent operations; the agent token never satisfies approver ones.
 """

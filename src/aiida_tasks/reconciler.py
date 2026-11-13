@@ -1,4 +1,4 @@
-"""Background reconciliation of active plans (handoff sections 8 and 13).
+"""Background reconciliation of active plans.
 
 The pass itself is `Execution.reconcile`, reached through the facade so it runs on the worker
 thread. This module only runs it periodically. A step whose submission was lost in a crash is
@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 class Reconciler:
     """Calls `core.reconcile()` every `interval_seconds` on a daemon thread, until stopped."""
 
-    def __init__(self, core: AiidaTasks, interval_seconds: float = 60.0) -> None:
+    def __init__(self, core: AiidaTasks, interval_seconds: float = 30.0) -> None:
         self._core = core
         self._interval = interval_seconds
         self._stop_event = threading.Event()

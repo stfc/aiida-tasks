@@ -1,4 +1,4 @@
-"""The plugin contracts (handoff sections 4 and 3.2): `Task` and `View`.
+"""The plugin contracts: `Task` and `View`.
 
 Tasks and views are registered under the entry-point groups `aiida_tasks.tasks` and
 `aiida_tasks.views`. A task submits nothing and stores nothing except through the builder it

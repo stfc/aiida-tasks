@@ -1,4 +1,4 @@
-"""The kernel names no engine and no code role (handoff sections 3.1 and 12).
+"""The kernel names no engine and no code role.
 
 The kernel is every .py file under src/aiida_tasks/ except tasks/, transports/ and presets/. Files
 are scanned as text, because comments and docstrings are how a module describes itself. Two rules:

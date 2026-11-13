@@ -96,7 +96,7 @@ class ErrorResponse(Model):
     errors: list[Issue]
 
 
-# ---- structure input (tagged union, handoff section 5.1) ------------------
+# ---- structure input (tagged union) ------------------
 
 
 class MpIdSource(Model):

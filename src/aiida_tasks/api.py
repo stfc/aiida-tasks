@@ -1,4 +1,4 @@
-"""The `AiidaTasks` facade: the one API the transports call (handoff sections 4 and 13).
+"""The `AiidaTasks` facade: the one API the transports call.
 
 Every public method runs on the AiiDA worker thread, so plan writes are serialised there. The
 run-time operations (submit, advance, stop, reconcile) belong to the injected `Execution`, and

@@ -1,4 +1,4 @@
-"""Submits, advances, pauses, stops and reconciles plan steps (handoff sections 6.3, 7 and 8).
+"""Submits, advances, pauses, stops and reconciles plan steps.
 
 This is the only module that submits processes. Every method runs on the AiiDA worker thread: the
 facade wraps the calls. A step is submitted only when its plan may advance, its task fingerprint is

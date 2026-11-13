@@ -1,4 +1,4 @@
-# Example policy (handoff section 6.1). Point policy_path in config.yaml at a copy of this file.
+# Example policy. Point policy_path in config.yaml at a copy of this file.
 # Targets, limits and allowlists are hard gates: a plan that breaks one is rejected with a hint.
 
 # Keyed by task_id@version. A task version with no entry cannot be proposed, and a new version

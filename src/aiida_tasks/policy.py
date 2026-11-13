@@ -1,4 +1,4 @@
-"""Operator policy (handoff section 6.1): per `task_id@version` targets, limits and allowlists.
+"""Operator policy: per `task_id@version` targets, limits and allowlists.
 
 Limits and allowlists are hard gates. Their values come only from this file, never from a task.
 """
