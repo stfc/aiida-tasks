@@ -229,12 +229,17 @@ class DftScfTask(Task):
         if ctx.structure is None:
             raise ValueError("dft.scf.v1 needs the stored structure in ctx.structure")
         pseudos, ecutwfc, ecutrho = _pseudo_inputs(ctx.structure)
-        builder = self.process_class().get_builder_from_protocol(
-            ctx.codes[PW_ROLE],
-            ctx.structure,
-            protocol=PROTOCOL,
-            overrides=_overrides(pseudos, ecutwfc, ecutrho),
-        )
+        try:
+            builder = self.process_class().get_builder_from_protocol(
+                ctx.codes[PW_ROLE],
+                ctx.structure,
+                protocol=PROTOCOL,
+                overrides=_overrides(pseudos, ecutwfc, ecutrho),
+            )
+        except ValueError as exc:
+            raise TaskError(
+                [Issue(code="structure_unsupported", message=str(exc), field="structure")]
+            ) from exc
         _check_pinned(builder.pw["parameters"].get_dict())
 
         builder.pw.metadata.options.update(

@@ -398,7 +398,7 @@ def test_build_refuses_a_missing_family(clean_db, pw_code):
 
 
 def test_protocol_version_is_the_pinned_plugin_release():
-    assert metadata.version("aiida-quantumespresso") == "4.17.0"
+    assert metadata.version("aiida-quantumespresso") == "5.1.0"
 
 
 def _pw_node(
