@@ -27,13 +27,10 @@ from aiida_tasks.models import TaskError
 from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import to_structure_data
 from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
-from aiida_tasks.tasks import dft_scf
-from aiida_tasks.tasks.dft_scf import (
-    PROTOCOL,
-    PSEUDO_FAMILY,
-    DftScfInputs,
-    DftScfTask,
-)
+from aiida_tasks.tasks import qe_common
+from aiida_tasks.tasks.dft_scf import PROTOCOL, DftScfInputs, DftScfTask, _overrides
+from aiida_tasks.tasks.qe_common import PSEUDO_FAMILY
+from aiida_tasks.tasks.workchain import check_pinned
 
 UPF = """<UPF version="2.0.1">
   <PP_HEADER
@@ -294,7 +291,9 @@ def test_pins_are_json_clean_and_name_the_protocol_and_family():
     assert json.loads(json.dumps(DftScfTask.pins)) == DftScfTask.pins
     assert DftScfTask.pins["protocol"] == PROTOCOL
     assert DftScfTask.pins["pseudo_family"] == PSEUDO_FAMILY
-    assert DftScfTask.pins["pinned_inputs"] == dft_scf.PINNED
+    assert DftScfTask.pins["pinned_inputs"] == {
+        path: list(keys) for path, keys in DftScfTask.pinned.items()
+    }
 
 
 def test_build_pins_the_inherited_values_in_the_input(fe_family, pw_code):
@@ -317,10 +316,34 @@ def test_build_pins_the_inherited_values_in_the_input(fe_family, pw_code):
 
 
 def test_pinned_values_missing_from_the_input_are_refused():
-    with pytest.raises(ValueError, match="SYSTEM.smearing"):
-        dft_scf._check_pinned(
-            {"CONTROL": {"etot_conv_thr": 1e-5, "forc_conv_thr": 1e-4}, "SYSTEM": {}}
+    builder = {
+        "pw": {
+            "parameters": {"CONTROL": {"etot_conv_thr": 1e-5, "forc_conv_thr": 1e-4}, "SYSTEM": {}}
+        }
+    }
+    with pytest.raises(TaskError) as excinfo:
+        check_pinned("dft.scf.v1", builder, DftScfTask.pinned)
+    assert [i.code for i in excinfo.value.issues] == ["pinned_input_missing"]
+    assert "SYSTEM.smearing" in excinfo.value.issues[0].message
+
+
+def test_the_real_plugin_warning_for_an_unknown_override_is_an_error(fe_family, pw_code):
+    structure = _stored_structure()
+    overrides = _overrides(*qe_common.pseudo_inputs(structure))
+    overrides["pw"]["parameterz"] = {}
+    ctx = BuildContext(target=_target(), structure=structure, codes={"pw": pw_code})
+
+    with pytest.raises(TaskError) as excinfo:
+        DftScfTask().protocol_builder(
+            DftScfTask.process_class(),
+            ctx,
+            code_args={"pw": "code"},
+            protocol=PROTOCOL,
+            overrides=overrides,
         )
+    (issue,) = excinfo.value.issues
+    assert issue.code == "unknown_override"
+    assert "pw.parameterz" in issue.message
 
 
 def test_builder_satisfies_the_workchain_spec(fe_family, pw_code):

@@ -61,6 +61,8 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `client.py` | `TasksClient(base_url, token)`: the HTTP client, mirroring the API method names, returning the same models. |
 | `transports/` | `http.py` (FastAPI routes generated from `ops.py`; `openapi_document()` builds the schema with no service), `mcp.py` (agent tools and the `aiida_tasks_guide` prompt; no approver operations), `cli.py` (click; the console script `aiida-tasks` is `aiida_tasks.transports.cli:main`; `openapi --output` writes the schema), `approve_page.html`. |
 | `tasks/` | Plugin tasks, each one module: `md_mlip.py` (`md.mlip.v1`), `exafs_ensemble.py` (`exafs.ensemble.v1`), `dft_scf.py` (`dft.scf.v1`). `exafs_series.py` is the `series` view of the EXAFS archive. Registered in `pyproject.toml`. |
+| `tasks/workchain.py` | `WorkChainTask`: the shared base for tasks over an AiiDA WorkChain. A subclass implements `make_builder` and declares `options_paths`, `pinned` and `headlines`; the base applies scheduler options, checks pins, guards `protocol_builder` against unknown overrides and mutable defaults, and builds the envelope. Also `strict_overrides`, `check_pinned`, `HeadlineSpec`. |
+| `tasks/qe_common.py` | Quantum ESPRESSO helpers for aiida-quantumespresso workchains: the SSSP family (`PSEUDO_FAMILY`), `pseudo_inputs` (pseudos and cutoffs), `structure_issues` / `symbol_issues`, `preflight_issues`. |
 | `presets/` | `config.example.yaml`, `policy.example.yaml`, `compute.yaml`. |
 
 ### Tests
@@ -73,6 +75,7 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `tests/test_kernel_names.py` | The kernel grep test. |
 | `tests/test_ops.py`, `tests/test_mcp.py`, `tests/test_http.py` | Parity of the MCP tool set and HTTP routes with `ops.py`; approver routes absent from MCP. |
 | `tests/test_openapi.py` | The committed `docs/openapi.json` matches the app (regenerate with `make openapi`); its enums; the `openapi` command. |
+| `tests/test_workchain_task.py` | `WorkChainTask` over a fake two-code WorkChain: options per role and path, `options_path_missing`, `unknown_override`, mutable defaults, pins, headlines. Builds only. |
 | `tests/test_guidance.py`, `tests/test_task_declarations.py` | Next actions per state and pause code, and the prompt; every loaded task's usage and examples (examples validate against `input_model`); usage and examples stay out of the fingerprint. |
 
 ### PlanStore (stdlib sqlite3, one file, WAL, single writer)
@@ -141,6 +144,37 @@ The schema has no migrations: a database from before `observed` and `events.at` 
 - The daemon env must never import torch, mace or janus calculators. The MD task only builds aiida-mlip inputs.
 - Engine-specific knowledge stays in the task's own module. Add a task with one module and one entry point; no
   kernel or transport edits.
+
+## Adding a workchain task
+
+Subclass `tasks.workchain.WorkChainTask` (one module, one entry point; see `dft_scf.py`).
+
+1. Declare the `Task` fields (`id`, `version`, `input_model`, `code_roles`, `output_types`, `units`, ...)
+   and implement `process_class`, `validate_inputs`, `predict` (report `calcjobs`) and `make_builder`.
+2. `make_builder(inputs, ctx)` returns the unstored builder with no scheduler options. For a plugin with
+   `get_builder_from_protocol` call `self.protocol_builder(process_class, ctx, code_args={role: kwarg},
+   structure_arg="structure", protocol=..., overrides=..., **kwargs)`. A plugin without one: assemble the
+   builder in `make_builder`, and wrap any plugin call that takes overrides in `strict_overrides(self.id)`.
+3. `options_paths = {role: (path, ...)}`: dotted builder paths of the namespace that owns a CalcJob's
+   `metadata.options` (`"pw"`, `"hubbard.scf.pw"`, `""` for the builder itself). The base writes
+   `targets.metadata_options(...)` for the role at `<path>.metadata.options` and raises
+   `options_path_missing` when a path does not resolve, so list every CalcJob namespace of the workchain
+   by hand: some plugins ignore their own `options=` argument. Per-step values come from
+   `scheduler_overrides(inputs, role)` (only `targets.OVERRIDABLE` keys) and `omp_threads(inputs, role)`.
+4. `pinned = {"pw.parameters": ("CONTROL.etot_conv_thr", ...)}`: inputs the built builder must set
+   (`pinned_input_missing` otherwise). The key names are merged into `pins`, so they are fingerprinted;
+   put the protocol and other constants in `pins`.
+5. `headlines = {name: "output_port.key.path" | callable(node) -> value | None}`, each name with a unit
+   in `units`. Override `envelope_extra(node)` for `Envelope.extra`; `classify`, `flags` and `summarise`
+   default to finished-OK or failed.
+6. Test with a fake workchain as in `tests/test_workchain_task.py` (builds only, stub codes).
+
+`protocol_builder` raises `unknown_override` when the plugin warns about an unrecognised override key (a
+`UserWarning` mentioning "override", which aiida-quantumespresso 5.x emits from
+`_validate_override_keys`; the plugin otherwise ignores the key). It copies the dicts and lists it passes,
+and the mutable defaults of the arguments you leave out, so a plugin that mutates them cannot leak state
+between builds. A plugin `ValueError` propagates for the task to translate (for example
+`structure_unsupported`).
 
 ## Transport design
 
