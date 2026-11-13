@@ -43,6 +43,7 @@ def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
         pause_code="flags",
         superseded_by="plan_0000000000aa",
         supersedes="plan_0000000000ff",
+        observed={"state": "paused", "steps": ["finished", "created"], "delayed": False},
     )
 
 
@@ -169,18 +170,63 @@ def test_events_in_order_and_per_plan(store):
     store.create(PlanRecord(plan_id="plan_bbbbbbbbbbbb"))
     store.add_event("plan_aaaaaaaaaaaa", "approved", {"by": "approver"})
     store.add_event("plan_bbbbbbbbbbbb", "proposed", {})
-    store.add_event("plan_aaaaaaaaaaaa", "step_submitted", {"index": 0, "pk": 12})
+    store.add_event("plan_aaaaaaaaaaaa", "submitted", {"step": 0, "pk": 12})
 
     events = store.events("plan_aaaaaaaaaaaa")
-    assert [e["kind"] for e in events] == ["approved", "step_submitted"]
-    assert events[1]["detail"] == {"index": 0, "pk": 12}
-    assert events[0]["ts"] <= events[1]["ts"]
+    assert [e["kind"] for e in events] == ["approved", "submitted"]
+    assert events[1]["detail"] == {"step": 0, "pk": 12}
+    assert events[0]["at"] <= events[1]["at"]
     assert store.events("plan_missing00") == []
 
 
 def test_event_for_missing_plan_rejected(store):
     with pytest.raises(KeyError):
         store.add_event("plan_missing00", "approved", {})
+
+
+def test_event_of_unknown_kind_rejected(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    with pytest.raises(ValueError, match="unknown event kind"):
+        store.add_event("plan_aaaaaaaaaaaa", "step_submitted", {})
+
+
+def test_event_seq_is_global_and_increasing(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    store.create(PlanRecord(plan_id="plan_bbbbbbbbbbbb"))
+    store.add_event("plan_aaaaaaaaaaaa", "approved", {})
+    store.add_event("plan_bbbbbbbbbbbb", "proposed", {})
+    store.add_event("plan_aaaaaaaaaaaa", "submitted", {})
+
+    seqs = [e["seq"] for e in store.events_after()]
+    assert seqs == sorted(seqs)
+    assert len(set(seqs)) == 3
+
+
+def test_events_after_pages_by_cursor_across_plans(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    store.create(PlanRecord(plan_id="plan_bbbbbbbbbbbb"))
+    for plan_id in ("plan_aaaaaaaaaaaa", "plan_bbbbbbbbbbbb", "plan_aaaaaaaaaaaa"):
+        store.add_event(plan_id, "queued", {})
+
+    first = store.events_after(after=0, limit=2)
+    assert [e["plan_id"] for e in first] == ["plan_aaaaaaaaaaaa", "plan_bbbbbbbbbbbb"]
+    assert set(first[0]) == {"seq", "plan_id", "kind", "at", "detail"}
+
+    rest = store.events_after(after=first[-1]["seq"], limit=2)
+    assert [e["seq"] for e in rest] == [first[-1]["seq"] + 1]
+    assert store.events_after(after=rest[-1]["seq"]) == []
+
+
+def test_events_after_filters_to_one_plan_with_the_same_cursor(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa"))
+    store.create(PlanRecord(plan_id="plan_bbbbbbbbbbbb"))
+    store.add_event("plan_aaaaaaaaaaaa", "queued", {})
+    store.add_event("plan_bbbbbbbbbbbb", "queued", {})
+    store.add_event("plan_aaaaaaaaaaaa", "paused", {})
+
+    mine = store.events_after(plan_id="plan_aaaaaaaaaaaa")
+    assert [e["kind"] for e in mine] == ["queued", "paused"]
+    assert store.events_after(after=mine[0]["seq"], plan_id="plan_aaaaaaaaaaaa") == mine[1:]
 
 
 def test_concurrent_updates_from_two_threads(store):
@@ -199,7 +245,7 @@ def test_concurrent_updates_from_two_threads(store):
         try:
             for i in range(rounds):
                 store.update("plan_aaaaaaaaaaaa", pause_reason=f"reason-{i}")
-                store.add_event("plan_aaaaaaaaaaaa", "tick", {"i": i})
+                store.add_event("plan_aaaaaaaaaaaa", "queued", {"i": i})
             store.update("plan_aaaaaaaaaaaa", stop_requested=True)
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)

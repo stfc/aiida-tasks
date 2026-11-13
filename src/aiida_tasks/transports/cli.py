@@ -20,7 +20,13 @@ from pydantic import BaseModel, ValidationError
 
 from aiida_tasks.auth import Tokens, generate_token, load_tokens
 from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
-from aiida_tasks.models import Issue, PlanSpec, TaskError
+from aiida_tasks.models import (
+    EVENTS_DEFAULT_LIMIT,
+    EVENTS_MAX_LIMIT,
+    Issue,
+    PlanSpec,
+    TaskError,
+)
 from aiida_tasks.policy import Policy
 from aiida_tasks.registry import Registry
 from aiida_tasks.targets import role_issues
@@ -155,6 +161,38 @@ def view(ctx: click.Context, uuid: str, name: str, params: tuple[str, ...]) -> N
     """Render one view of a result, named as listed in its views."""
     values = dict(_parse_param(item) for item in params) or None
     _run(ctx, "agent", lambda client: client.get_view(uuid, name, values))
+
+
+@main.command()
+@click.argument("plan_id")
+@click.pass_context
+def advance(ctx: click.Context, plan_id: str) -> None:
+    """Submit the plan's next step if it is due (agent token)."""
+    _run(ctx, "agent", lambda client: client.advance(plan_id))
+
+
+@main.command()
+@click.option("--plan", "plan_id", default=None, help="Only the events of this plan.")
+@click.option(
+    "--after",
+    default=0,
+    type=click.IntRange(min=0),
+    show_default=True,
+    help="Return events with a seq above this (the next_after of the previous page).",
+)
+@click.option(
+    "--limit",
+    default=EVENTS_DEFAULT_LIMIT,
+    type=click.IntRange(min=1, max=EVENTS_MAX_LIMIT),
+    show_default=True,
+)
+@click.pass_context
+def events(ctx: click.Context, plan_id: str | None, after: int, limit: int) -> None:
+    """List events in seq order, across all plans or for one plan with --plan."""
+    if plan_id is None:
+        _run(ctx, "agent", lambda client: client.events(after=after, limit=limit))
+    else:
+        _run(ctx, "agent", lambda client: client.plan_events(plan_id, after=after, limit=limit))
 
 
 @main.command()

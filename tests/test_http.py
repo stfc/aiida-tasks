@@ -229,6 +229,24 @@ def test_view_route_errors_are_structured(client):
     assert unknown_view.json()["errors"][0]["code"] == "unknown_view"
 
 
+def test_event_routes_pass_the_cursor_and_limit_to_the_api(client, core):
+    response = client.get("/events", headers=AGENT, params={"after": 3, "limit": 5})
+    assert response.status_code == 200
+    assert response.json()["next_after"] == 7
+    assert core.calls[-1] == ("events", (), {"after": 3, "limit": 5})
+
+    response = client.get(f"/plans/{PLAN_ID}/events", headers=AGENT)
+    assert response.json()["events"][0]["kind"] == "state_changed"
+    assert core.calls[-1] == ("plan_events", (PLAN_ID,), {"after": 0, "limit": 100})
+
+
+def test_advance_route_is_an_agent_operation_that_returns_the_check(client, core):
+    response = client.post(f"/plans/{PLAN_ID}/advance", headers=AGENT)
+    assert response.status_code == 200
+    assert response.json()["plan_id"] == PLAN_ID
+    assert core.calls[-1] == ("advance", (PLAN_ID,), {})
+
+
 def test_view_route_does_not_run_without_a_valid_token(client, core):
     client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}")
     client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}", headers=BAD)

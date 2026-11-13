@@ -448,6 +448,9 @@ class FakeExecution:
     def advance(self, plan_id: str) -> None:
         self.advanced.append(plan_id)
 
+    def observe(self, plan_id: str) -> None:
+        return None
+
     def check(self, plan_id: str) -> CheckResponse:
         return CheckResponse(
             plan_id=plan_id, state="running", steps=[], taskset_hash="", correlation_id=""

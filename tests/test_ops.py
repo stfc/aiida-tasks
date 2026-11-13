@@ -50,6 +50,27 @@ def test_views_are_read_through_the_generic_route():
     assert not any("series" in op.path for op in OPERATIONS)
 
 
+def test_advance_is_an_agent_operation_with_a_command_but_no_tool():
+    advance = by_name("advance")
+    assert (advance.scope, advance.method, advance.path) == (
+        "agent",
+        "POST",
+        "/plans/{plan_id}/advance",
+    )
+    assert advance.mcp_name is None
+    assert advance.cli_name == "advance"
+
+
+def test_events_are_agent_reads_with_tools_and_one_command():
+    assert by_name("plan_events").path == "/plans/{plan_id}/events"
+    assert by_name("events").path == "/events"
+    for name in ("plan_events", "events"):
+        op = by_name(name)
+        assert (op.scope, op.method, op.mcp_name) == ("agent", "GET", name)
+    assert by_name("events").cli_name == "events"
+    assert by_name("plan_events").cli_name is None
+
+
 def test_by_name_rejects_unknown_operations():
     with pytest.raises(KeyError):
         by_name("get_series")

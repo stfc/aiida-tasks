@@ -163,7 +163,33 @@ class Execution:
     # ---- the Execution protocol (api.py) -----------------------------------------------
 
     def advance(self, plan_id: str) -> None:
-        """Submit the next step when the latest one has passed. Safe to call repeatedly."""
+        """Submit the next step when the latest one has passed, then observe the plan. Safe to
+        call repeatedly."""
+        self._advance_steps(plan_id)
+        self.observe(plan_id)
+
+    def check(self, plan_id: str) -> CheckResponse:
+        """Report the plan as it stands. Read-only: nothing is submitted, recorded or stored."""
+        return self._respond(plan_id)
+
+    def observe(self, plan_id: str) -> None:
+        """Store the plan's derived state and record one `state_changed` event when it differs from
+        the last observation. Every operation that moves a plan calls it, and so does each
+        reconcile pass, so a transition is recorded once whichever of them sees it first."""
+        plan = self._plan(plan_id)
+        steps = self._snapshot(plan)
+        state = self._sync(plan_id, steps)
+        current = lifecycle.observation(
+            state, [s.state for s in steps], self._delayed(steps), plan.pause_code
+        )
+        if current == plan.observed:
+            return
+        if plan.observed is not None:
+            detail = lifecycle.change_detail(plan.observed, current)
+            self.plans.add_event(plan_id, "state_changed", detail)
+        self.plans.update(plan_id, observed=current)
+
+    def _advance_steps(self, plan_id: str) -> None:
         while True:
             plan = self._plan(plan_id)
             if not lifecycle.advanceable(plan):
@@ -196,11 +222,6 @@ class Execution:
             self._sync(plan_id)
             return
 
-    def check(self, plan_id: str) -> CheckResponse:
-        """Advance the plan, then report it. Polling a plan moves it on, as it always has."""
-        self.advance(plan_id)
-        return self._respond(plan_id)
-
     def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse:
         plan = self._plan(plan_id)
         steps = self._snapshot(plan)
@@ -229,7 +250,7 @@ class Execution:
             except Exception as exc:
                 log.exception("kill failed for plan %s", plan_id)
                 self.plans.add_event(plan_id, "kill_failed", {"error": str(exc)})
-        self._sync(plan_id)
+        self.observe(plan_id)
         return self._respond(plan_id)
 
     def is_live(self, plan: PlanRecord) -> bool:
@@ -298,14 +319,12 @@ class Execution:
     def _respond(self, plan_id: str) -> CheckResponse:
         plan = self._plan(plan_id)
         steps = self._snapshot(plan)
-        state = self._sync(plan_id, steps)
-        delayed = any(s.raw in LIVE_STATES for s in steps) and self._daemon_running() is False
         queued_reason = self._queued_reason(plan, steps)
         return CheckResponse(
             plan_id=plan_id,
-            state=state,
+            state=self._state_of(plan, steps),
             steps=[self._status(plan, s) for s in steps],
-            delayed=delayed,
+            delayed=self._delayed(steps),
             pause_reason=plan.pause_reason,
             pause_code=plan.pause_code,
             queued=queued_reason is not None,
@@ -618,16 +637,25 @@ class Execution:
     def _derived(self, plan: PlanRecord, steps: list[_Step]) -> str:
         return lifecycle.derived_state(plan, [s.state for s in steps])
 
-    def _sync(self, plan_id: str, steps: list[_Step] | None = None) -> str:
-        plan = self._plan(plan_id)
+    def _state_of(self, plan: PlanRecord, steps: list[_Step]) -> str:
+        """The plan state as reported: derived from the steps, except that a superseded plan stays
+        superseded. Pure: nothing is stored."""
         if plan.state == "superseded":
             return plan.state
+        return self._derived(plan, steps)
+
+    def _sync(self, plan_id: str, steps: list[_Step] | None = None) -> str:
+        plan = self._plan(plan_id)
         if steps is None:
             steps = self._snapshot(plan)
-        state = self._derived(plan, steps)
+        state = self._state_of(plan, steps)
         if state != plan.state:
             self.plans.update(plan_id, state=state)
         return state
+
+    def _delayed(self, steps: list[_Step]) -> bool:
+        """True while a step process is live and the daemon is down."""
+        return any(s.raw in LIVE_STATES for s in steps) and self._daemon_running() is False
 
     def _daemon_running(self) -> bool | None:
         """True or False from the daemon probe; None when `settings.daemon_check` is off."""

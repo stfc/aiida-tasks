@@ -16,8 +16,10 @@ from aiida_tasks.models import (
     ChainSummary,
     CheckResponse,
     Envelope,
+    EventsResponse,
     Issue,
     NodeDescriptor,
+    PlanEvent,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
@@ -38,6 +40,19 @@ VIEW_REF = ViewRef(
     url=f"/results/{RESULT_UUID}/views/{VIEW_NAME}",
     params_schema={"type": "object", "properties": {"max_frames": {"type": "integer"}}},
 )
+
+
+EVENT = PlanEvent(
+    seq=7,
+    plan_id=PLAN_ID,
+    kind="state_changed",
+    at="2026-11-05T10:02:00.000000+00:00",
+    detail={"from": "awaiting_approval", "to": "running", "steps": [], "delayed": False},
+)
+
+
+def _events_response(events: list[PlanEvent], after: int) -> EventsResponse:
+    return EventsResponse(events=events, next_after=events[-1].seq if events else after)
 
 
 def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
@@ -126,6 +141,19 @@ class FakeApi:
     def check(self, plan_id: str) -> CheckResponse:
         self._record("check", plan_id)
         return self._check(plan_id)
+
+    def advance(self, plan_id: str) -> CheckResponse:
+        self._record("advance", plan_id)
+        return self._check(plan_id)
+
+    def plan_events(self, plan_id: str, after: int = 0, limit: int = 100) -> EventsResponse:
+        self._record("plan_events", plan_id, after=after, limit=limit)
+        self._plan_state(plan_id)
+        return _events_response([EVENT], after)
+
+    def events(self, after: int = 0, limit: int = 100) -> EventsResponse:
+        self._record("events", after=after, limit=limit)
+        return _events_response([EVENT], after)
 
     def list_chains(
         self,

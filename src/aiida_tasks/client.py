@@ -12,10 +12,12 @@ import httpx
 from pydantic import ValidationError
 
 from aiida_tasks.models import (
+    EVENTS_DEFAULT_LIMIT,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
+    EventsResponse,
     Issue,
     NodeDescriptor,
     PlanSpec,
@@ -71,6 +73,22 @@ class TasksClient:
     def get_proposal(self, plan_id: str) -> ProposeResponse:
         data = self._call("get_proposal", plan_id=plan_id)
         return ProposeResponse.model_validate(data)
+
+    def advance(self, plan_id: str) -> CheckResponse:
+        data = self._call("advance", plan_id=plan_id)
+        return CheckResponse.model_validate(data)
+
+    def plan_events(
+        self, plan_id: str, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> EventsResponse:
+        data = self._call(
+            "plan_events", params={"after": after, "limit": limit}, plan_id=plan_id
+        )
+        return EventsResponse.model_validate(data)
+
+    def events(self, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT) -> EventsResponse:
+        data = self._call("events", params={"after": after, "limit": limit})
+        return EventsResponse.model_validate(data)
 
     def list_chains(
         self,

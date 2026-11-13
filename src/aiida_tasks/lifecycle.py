@@ -34,6 +34,7 @@ def proposed(
     supersedes: str | None,
 ) -> PlanRecord:
     """A new plan awaiting approval, with one empty `step_refs` slot per step."""
+    steps = len(spec.steps)
     return PlanRecord(
         plan_id=plan_id,
         state="awaiting_approval",
@@ -42,9 +43,40 @@ def proposed(
         resolved=[r.model_dump(mode="json") for r in resolved],
         structures=structures,
         taskset_hash=taskset_hash,
-        step_refs=[None] * len(spec.steps),
+        step_refs=[None] * steps,
         supersedes=supersedes,
+        observed=observation("awaiting_approval", ["created"] * steps, False, None),
     )
+
+
+def observation(
+    state: str, step_states: list[str], delayed: bool, pause_code: str | None
+) -> dict[str, Any]:
+    """The derived state of a plan as the service last recorded it. Two observations that compare
+    equal produce no event."""
+    return {
+        "state": state,
+        "steps": list(step_states),
+        "delayed": delayed,
+        "pause_code": pause_code,
+    }
+
+
+def change_detail(previous: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """The detail of a `state_changed` event: the plan state before and after, the steps whose
+    state changed (with their index), and the delayed and pause_code values now."""
+    steps = [
+        {"index": index, "from": before, "to": after}
+        for index, (before, after) in enumerate(zip(previous["steps"], current["steps"]))
+        if before != after
+    ]
+    return {
+        "from": previous["state"],
+        "to": current["state"],
+        "steps": steps,
+        "delayed": current["delayed"],
+        "pause_code": current["pause_code"],
+    }
 
 
 def check_approvable(plan: PlanRecord) -> None:

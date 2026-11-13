@@ -16,6 +16,7 @@ from aiida_tasks.models import (
     ChainSummary,
     CheckResponse,
     Envelope,
+    EventsResponse,
     NodeDescriptor,
     PlanSpec,
     ProposeResponse,
@@ -62,6 +63,9 @@ SAMPLE_CALLS = {
     "propose_run": lambda c: c.propose_run(_plan()),
     "check": lambda c: c.check(PLAN_ID),
     "get_proposal": lambda c: c.get_proposal(PLAN_ID),
+    "advance": lambda c: c.advance(PLAN_ID),
+    "plan_events": lambda c: c.plan_events(PLAN_ID, after=3, limit=5),
+    "events": lambda c: c.events(after=3, limit=5),
     "list_chains": lambda c: c.list_chains(active=True),
     "get_result": lambda c: c.get_result(RESULT_UUID),
     "get_view": lambda c: c.get_view(RESULT_UUID, VIEW_NAME, {"max_frames": 4}),
@@ -150,6 +154,21 @@ def test_list_chains_sends_filters(agent, core):
         "since": None,
         "active": True,
     }
+
+
+def test_events_send_the_cursor_and_return_the_page(agent, core):
+    page = agent.events(after=7, limit=20)
+    assert isinstance(page, EventsResponse)
+    assert page.events[0].kind == "state_changed"
+    assert page.next_after == 7
+    assert core.calls[-1][2] == {"after": 7, "limit": 20}
+
+
+def test_plan_events_scopes_the_page_to_the_plan(agent, core):
+    page = agent.plan_events(PLAN_ID)
+    assert page.events[0].plan_id == PLAN_ID
+    assert core.calls[-1][1] == (PLAN_ID,)
+    assert core.calls[-1][2] == {"after": 0, "limit": 100}
 
 
 def test_get_result_returns_envelope_with_its_views(agent):

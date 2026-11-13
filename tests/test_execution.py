@@ -170,10 +170,30 @@ def test_a_step_is_submitted_only_after_the_previous_one_finishes(harness_factor
     assert len(harness.submitter.calls) == 1
 
     finish_step(harness, pid(harness, proposed.plan_id), outputs=int_output)
-    response = harness.api.check(proposed.plan_id)
+    response = harness.api.advance(proposed.plan_id)
 
     assert states(response) == ["finished", "waiting"]
     assert len(harness.submitter.calls) == 2
+
+
+def test_check_reports_without_submitting_or_writing_and_advance_submits(harness_factory):
+    harness = harness_factory([NoopTask])
+    proposed, _ = propose_and_approve(harness, two_steps())
+    finish_step(harness, pid(harness, proposed.plan_id), outputs=int_output)
+    plan_before = harness.plans.get(proposed.plan_id)
+    events_before = harness.plans.events(proposed.plan_id)
+
+    response = harness.api.check(proposed.plan_id)
+
+    assert states(response) == ["finished", "created"]
+    assert harness.plans.get(proposed.plan_id) == plan_before
+    assert harness.plans.events(proposed.plan_id) == events_before
+    assert len(harness.submitter.calls) == 1
+
+    harness.api.advance(proposed.plan_id)
+    assert len(harness.submitter.calls) == 2
+    assert kinds(harness, proposed.plan_id).count("submitted") == 2
+    assert pid(harness, proposed.plan_id, 1) == harness.submitter.calls[1].uuid
 
 
 def test_finished_step_reports_an_envelope(harness_factory):
@@ -198,7 +218,7 @@ def test_false_flag_pauses_and_continue_with_the_override_submits_the_next_step(
     proposed, _ = propose_and_approve(harness, two_steps())
     finish_step(harness, pid(harness, proposed.plan_id), flag_ok=False, outputs=int_output)
 
-    paused = harness.api.check(proposed.plan_id)
+    paused = harness.api.advance(proposed.plan_id)
     assert paused.state == "paused"
     assert paused.pause_code == "flags"
     assert "value_ok" in paused.pause_reason
@@ -233,6 +253,7 @@ def partial_chain(harness, **finish_kwargs):
         ),
     )
     finish_step(harness, pid(harness, proposed.plan_id), exit_status=PARTIAL_EXIT, **finish_kwargs)
+    harness.api.advance(proposed.plan_id)
     return proposed.plan_id
 
 
@@ -314,7 +335,7 @@ def test_fingerprint_change_after_approval_pauses_at_advance_and_submits_nothing
     finish_step(harness, pid(harness, proposed.plan_id), outputs=int_output)
 
     harness.execution.registry = make_registry(NoopTask, dist_version="2.0")
-    response = harness.api.check(proposed.plan_id)
+    response = harness.api.advance(proposed.plan_id)
 
     assert response.state == "paused"
     assert response.pause_code == "fingerprint_changed"
@@ -555,7 +576,7 @@ def test_a_structure_chained_from_an_earlier_step_runs_on_the_derived_supercell(
     assert harness.plans.get(proposed.plan_id).structures["1"]["node_uuid"] is None
 
     produced = produce_structure(harness, pid(harness, proposed.plan_id))
-    response = harness.api.check(proposed.plan_id)
+    response = harness.api.advance(proposed.plan_id)
 
     assert states(response) == ["finished", "waiting"]
     consumer = harness.submitter.calls[1]
@@ -603,7 +624,7 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
         outputs=lambda: {"traj_output": make_trajectory(5)},
     )
 
-    paused = harness.api.check(proposed.plan_id)
+    paused = harness.api.advance(proposed.plan_id)
 
     assert paused.state == "paused"
     assert paused.pause_code == "step_blocked"
@@ -611,7 +632,7 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
     assert len(harness.submitter.calls) == 1
 
 
-def test_a_chained_structure_is_derived_once_across_repeated_checks(harness_factory):
+def test_a_chained_structure_is_derived_once_across_repeated_advances(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer])
     spec = PlanSpec(
         steps=[
@@ -627,6 +648,6 @@ def test_a_chained_structure_is_derived_once_across_repeated_checks(harness_fact
     )
     proposed, _ = propose_and_approve(harness, spec)
     produce_structure(harness, pid(harness, proposed.plan_id))
-    harness.api.check(proposed.plan_id)
-    harness.api.check(proposed.plan_id)
+    harness.api.advance(proposed.plan_id)
+    harness.api.advance(proposed.plan_id)
     assert len(harness.submitter.calls) == 2

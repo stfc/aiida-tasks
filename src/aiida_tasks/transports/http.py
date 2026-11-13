@@ -17,10 +17,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from aiida_tasks.auth import Principal, Tokens, authenticate, permits
 from aiida_tasks.models import (
+    EVENTS_DEFAULT_LIMIT,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
+    EventsResponse,
     Issue,
     NodeDescriptor,
     PlanSpec,
@@ -151,6 +153,20 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     @route("get_proposal", response_model=ProposeResponse)
     def get_proposal(plan_id: str) -> ProposeResponse:
         return core.get_proposal(plan_id)
+
+    @route("advance", response_model=CheckResponse)
+    def advance(plan_id: str) -> CheckResponse:
+        return core.advance(plan_id)
+
+    @route("plan_events", response_model=EventsResponse)
+    def plan_events(
+        plan_id: str, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> EventsResponse:
+        return core.plan_events(plan_id, after=after, limit=limit)
+
+    @route("events", response_model=EventsResponse)
+    def events(after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT) -> EventsResponse:
+        return core.events(after=after, limit=limit)
 
     @route("get_result", response_model=Envelope | NodeDescriptor)
     def get_result(uuid: str) -> Envelope | NodeDescriptor:

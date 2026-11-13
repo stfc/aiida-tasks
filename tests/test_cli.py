@@ -73,6 +73,8 @@ def _argv(tmp_path) -> dict[str, list[str]]:
         "approve": ["approve", PLAN_ID],
         "continue": ["continue", PLAN_ID],
         "stop": ["stop", PLAN_ID],
+        "advance": ["advance", PLAN_ID],
+        "events": ["events"],
     }
 
 
@@ -90,6 +92,33 @@ def test_every_operation_with_a_command_is_invoked_with_its_scope_and_method(
         expected_token = approver if op.scope == "approver" else agent
         assert clients[-1].token == expected_token, op.name
         assert json.loads(result.output)["method"] == op.name
+
+
+def test_events_pages_all_plans_or_one_plan_with_the_cursor(config, clients):
+    config_path, _ = config
+    everything = CliRunner().invoke(
+        main, ["--config", str(config_path), "events", "--after", "5", "--limit", "10"]
+    )
+    assert everything.exit_code == 0, everything.output
+    payload = json.loads(everything.output)
+    assert payload["method"] == "events"
+    assert payload["kwargs"] == {"after": 5, "limit": 10}
+
+    one = CliRunner().invoke(main, ["--config", str(config_path), "events", "--plan", PLAN_ID])
+    assert one.exit_code == 0, one.output
+    payload = json.loads(one.output)
+    assert payload["method"] == "plan_events"
+    assert payload["args"] == [PLAN_ID]
+    assert payload["kwargs"] == {"after": 0, "limit": 100}
+
+
+def test_events_rejects_a_limit_above_the_maximum(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main, ["--config", str(config_path), "events", "--limit", "100000"]
+    )
+    assert result.exit_code == 2
+    assert clients == []
 
 
 def test_approve_uses_approver_token(config, clients):

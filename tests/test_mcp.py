@@ -12,7 +12,9 @@ from aiida_tasks.models import (
     ChainSummary,
     CheckResponse,
     Envelope,
+    EventsResponse,
     Issue,
+    PlanEvent,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
@@ -78,6 +80,25 @@ class FakeBackend:
             correlation_id="none",
         )
 
+    def get_proposal(self, plan_id: str) -> ProposeResponse:
+        self.calls.append(("get_proposal", plan_id))
+        return ProposeResponse(
+            plan_id=plan_id,
+            approve_url=f"http://127.0.0.1:8765/approve/{plan_id}",
+            state="awaiting_approval",
+            steps=[],
+            taskset_hash="abc",
+            correlation_id="none",
+        )
+
+    def plan_events(self, plan_id: str, after: int = 0, limit: int = 100) -> EventsResponse:
+        self.calls.append(("plan_events", (plan_id, after, limit)))
+        return EventsResponse(events=[_event(PLAN_ID)], next_after=4)
+
+    def events(self, after: int = 0, limit: int = 100) -> EventsResponse:
+        self.calls.append(("events", (after, limit)))
+        return EventsResponse(events=[_event(PLAN_ID)], next_after=4)
+
     def list_chains(self, states=None, task_id=None, since=None, active=False):
         self.calls.append(("list_chains", (states, task_id, since, active)))
         return [
@@ -97,6 +118,16 @@ class FakeBackend:
     def get_view(self, uuid: str, name: str, params: dict[str, Any] | None = None):
         self.calls.append(("get_view", (uuid, name, params)))
         return {"view": name, "data": {"k": [1.0]}}
+
+
+def _event(plan_id: str) -> PlanEvent:
+    return PlanEvent(
+        seq=4,
+        plan_id=plan_id,
+        kind="state_changed",
+        at="2026-11-05T10:00:00+00:00",
+        detail={"from": "running", "to": "paused"},
+    )
 
 
 def _plan_args() -> dict[str, Any]:
@@ -147,11 +178,18 @@ def test_tools_are_exactly_the_agent_operations_that_name_a_tool():
     assert TOOL_NAMES == {
         "search_tasks",
         "propose_run",
+        "get_proposal",
         "check",
+        "plan_events",
+        "events",
         "list_chains",
         "get_result",
         "get_view",
     }
+
+
+def test_advance_is_not_a_tool():
+    assert "advance" not in {tool.name for tool in _list_tools()}
 
 
 def test_no_approver_operation_is_a_tool():
@@ -255,6 +293,33 @@ def test_read_tools_forward_arguments():
     assert backend.calls[1] == ("check", PLAN_ID)
     assert backend.calls[2] == ("list_chains", (["paused"], "md.mlip.v1", None, True))
     assert backend.calls[3] == ("get_result", "abc-123")
+
+
+def test_proposal_and_event_tools_forward_arguments():
+    backend = FakeBackend()
+
+    async def body(client):
+        await client.call_tool("get_proposal", {"plan_id": PLAN_ID})
+        await client.call_tool("plan_events", {"plan_id": PLAN_ID, "after": 2, "limit": 9})
+        return await client.call_tool("events", {"after": 4})
+
+    result = _run(backend, body)
+    assert not result.is_error
+    assert result.structured_content["next_after"] == 4
+    assert backend.calls[0] == ("get_proposal", PLAN_ID)
+    assert backend.calls[1] == ("plan_events", (PLAN_ID, 2, 9))
+    assert backend.calls[2] == ("events", (4, 100))
+
+
+def test_events_refuse_a_negative_cursor_and_an_oversized_page():
+    async def body(client):
+        bad_cursor = await client.call_tool("events", {"after": -1})
+        bad_limit = await client.call_tool("events", {"limit": 10_000})
+        return bad_cursor.is_error, bad_limit.is_error
+
+    backend = FakeBackend()
+    assert _run(backend, body) == (True, True)
+    assert backend.calls == []
 
 
 def test_get_view_forwards_arguments_and_returns_the_view():

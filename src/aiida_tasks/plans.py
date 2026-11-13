@@ -12,10 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from aiida_tasks.models import PLAN_STATES
+from aiida_tasks.models import EVENT_KINDS, PLAN_STATES
 
 JSON_COLUMNS = frozenset(
-    {"spec", "resolved", "structures", "step_refs", "approved_flags_overridden"}
+    {"spec", "resolved", "structures", "step_refs", "approved_flags_overridden", "observed"}
 )
 
 SCHEMA = """
@@ -35,12 +35,13 @@ CREATE TABLE IF NOT EXISTS plans (
     pause_reason TEXT,
     pause_code TEXT,
     superseded_by TEXT,
-    supersedes TEXT
+    supersedes TEXT,
+    observed TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     plan_id TEXT NOT NULL REFERENCES plans(plan_id),
-    ts TEXT NOT NULL,
+    at TEXT NOT NULL,
     kind TEXT NOT NULL,
     detail TEXT NOT NULL
 );
@@ -68,6 +69,8 @@ class PlanRecord:
     `step_refs` holds the backend reference of each submitted step (an AiiDA process uuid today),
     None until the step is submitted. `supersedes` and `superseded_by`
     link plans; `pause_code` is the machine-readable reason behind `pause_reason`.
+    `observed` is the last derived state the service recorded for the plan (see
+    `lifecycle.observation`); None only for rows written before it existed.
     """
 
     plan_id: str = field(default_factory=new_plan_id)
@@ -86,6 +89,7 @@ class PlanRecord:
     pause_code: str | None = None
     superseded_by: str | None = None
     supersedes: str | None = None
+    observed: dict[str, Any] | None = None
 
 
 COLUMNS = tuple(f.name for f in fields(PlanRecord))
@@ -188,11 +192,14 @@ class PlanStore:
         return records
 
     def add_event(self, plan_id: str, kind: str, detail: dict[str, Any]) -> None:
-        """Append an event. Raises KeyError if the plan does not exist."""
+        """Append an event. Raises KeyError if the plan does not exist, ValueError for an
+        unknown kind."""
+        if kind not in EVENT_KINDS:
+            raise ValueError(f"unknown event kind {kind!r}")
         try:
             with self._connect() as conn:
                 conn.execute(
-                    "INSERT INTO events (plan_id, ts, kind, detail) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO events (plan_id, at, kind, detail) VALUES (?, ?, ?, ?)",
                     (plan_id, _now(), kind, json.dumps(detail)),
                 )
         except sqlite3.IntegrityError as exc:
@@ -200,13 +207,33 @@ class PlanStore:
 
     def events(self, plan_id: str) -> list[dict[str, Any]]:
         """Events for one plan in insertion order."""
+        return self.events_after(after=0, limit=None, plan_id=plan_id)
+
+    def events_after(
+        self, after: int = 0, limit: int | None = None, plan_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Events with `seq` above `after`, in seq order, across all plans or for one plan.
+        Each is `{seq, plan_id, kind, at, detail}`."""
+        clauses = ["seq > ?"]
+        params: list[Any] = [after]
+        if plan_id is not None:
+            clauses.append("plan_id = ?")
+            params.append(plan_id)
+        sql = f"SELECT seq, plan_id, kind, at, detail FROM events WHERE {' AND '.join(clauses)}"
+        sql += " ORDER BY seq"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT seq, ts, kind, detail FROM events WHERE plan_id = ? ORDER BY seq",
-                (plan_id,),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [
-            {"seq": r["seq"], "ts": r["ts"], "kind": r["kind"], "detail": json.loads(r["detail"])}
+            {
+                "seq": r["seq"],
+                "plan_id": r["plan_id"],
+                "kind": r["kind"],
+                "at": r["at"],
+                "detail": json.loads(r["detail"]),
+            }
             for r in rows
         ]
 

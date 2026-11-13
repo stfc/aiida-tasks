@@ -459,11 +459,14 @@ The refactor moved the design of sections 3 to 9 into code. This section is the 
 
 ### Contract as built
 
-- **Operations** (`ops.py`). Agent: `search_tasks`, `propose_run`, `get_proposal`, `check`, `list_chains`, `get_result`, `get_view`. Approver: `approve`, `continue`, `stop`. MCP exposes the agent operations that name an MCP tool, and never an approver one. A parity test checks this against `ops.py`.
+- **Operations** (`ops.py`). Agent: `search_tasks`, `propose_run`, `get_proposal`, `check`, `advance`, `plan_events`, `events`, `list_chains`, `get_result`, `get_view`. Approver: `approve`, `continue`, `stop`. MCP exposes the agent operations that name an MCP tool (`advance` is HTTP and CLI only), and never an approver one. A parity test checks this against `ops.py`. Routes: `POST /plans/{id}/advance`, `GET /plans/{id}/events`, `GET /events`.
 - **Plan.** `PlanSpec{steps, correlation_id, supersedes}`. Each `StepSpec{task_id, version, inputs, target}` requires `version`, and `target` defaults to the policy's `default_target`.
 - **Structure input.** `{mp_id}`, `{cif}`, `{uuid}`, or `{step, output}` (`StepRef`), a reference to an earlier step's `StructureData` port.
 - **Propose.** `ProposeResponse{plan_id, approve_url, state, steps: ResolvedStep[], structure, policy, taskset_hash, correlation_id}`. Each `ResolvedStep` carries its `fingerprint` and `predicted` (`quantities`, `shapes`, `structure`). `structure` at the top level is the summary of the first resolved structure, with the `step` that resolved it.
-- **Check.** `CheckResponse{plan_id, state, steps: StepStatus[], delayed, pause_reason, pause_code, queued, queued_reason, taskset_hash, correlation_id}`.
+- **Check.** `CheckResponse{plan_id, state, steps: StepStatus[], delayed, pause_reason, pause_code, queued, queued_reason, taskset_hash, correlation_id}`. Check is read-only: it never submits, records a process, or writes the plan store. A step that finished shows as `finished` at once, but the next step is only submitted by `advance`. `queued` and `delayed` are computed live, so they need no advance.
+- **Who moves a plan.** Only four things submit or pause: `approve` (which advances), `continue`, `advance`, and the reconciler's pass every 30 s. Each of them ends by observing the plan (see Events).
+- **Events.** `PlanEvent{seq, plan_id, kind, at, detail}` and `EventsResponse{events, next_after}`. `seq` is one increasing integer across all plans, and `kind` is one of `EVENT_KINDS` in `models.py`: `proposed`, `approved`, `superseded`, `submitted`, `recovered`, `queued`, `paused`, `continued`, `step_failed`, `stop_requested`, `kill_failed` and `state_changed`. A client keeps the last `next_after` and passes it as `after`; `limit` is 1 to 500, default 100. `GET /events` covers every plan, `GET /plans/{id}/events` one plan, and both use the same cursor.
+- **`state_changed`.** Plan and step states are derived from AiiDA, so their transitions are not written by the kernel as they happen. Each plan keeps its last observed derived snapshot (`PlanRecord.observed`: state, step states, `delayed`, `pause_code`). `Execution.observe` compares the live snapshot with it and, when it differs, writes one `state_changed` event with `detail {from, to, steps: [{index, from, to}], delayed, pause_code}` and stores the new snapshot. `advance` observes at its end, so `approve`, `continue`, `stop`, `advance` and every reconcile pass record a transition at once. A plan stops being observed when it reaches a terminal state, after that transition is recorded. A stopped plan's steps are reported as they were at the stop; the kill is seen only by a step query, not as an event.
 - **Results.** `Envelope` (task id and `task_version`, status, exit, headline, flags, outputs, warnings, extra, `views`). A node that no task produced gets a `NodeDescriptor` (uuid, pk, type, label, producer, summary, views). A view is listed as `ViewRef{name, description, url, params_schema}`.
 - **Search.** `TaskInfo{id, version, description, fingerprint, targets, unavailable: {target: reason}, input_schema, outputs}`.
 - **Pause codes** (`check`): `flags`, `needs_attention`, `fingerprint_changed`, `step_blocked`, `submit_failed`.
@@ -473,6 +476,7 @@ The refactor moved the design of sections 3 to 9 into code. This section is the 
 - **Config.** `targets` (computer, codes by role, flat scheduler resources with a per-role entry, `max_concurrent`). `policy` keyed `task_id@version` with `targets`, `default_target`, `limits` and `allow`. See `deploy/README.md`.
 - **Process extras** written at submit: `plan_id`, `step`, `correlation_id`, `task_id` and `task_version`. The version was added so that results can resolve the task version of a process.
 - **Approval** is refused when any step's fingerprint changed since proposal. `advance` pauses with `fingerprint_changed` in the same case.
+- **Plan database.** The plan store gained the `observed` column and renamed the event time column to `at`. There is no migration (the database is a prototype): a plan database made before this change must be removed or recreated.
 
 ### What the third task forced, and how each was resolved
 
@@ -526,5 +530,6 @@ These follow from the contract. Goldilocks adapts later (refactor stage G).
 - Every step needs `version`.
 - The approval card shows the target and the structure size from the `ResolvedStep.predicted` of each step and from the top-level `structure`.
 - The poller surfaces `pause_code: fingerprint_changed` and tells the user to propose again. It also shows `step_blocked` pauses.
-- `search_tasks` returns `unavailable` per target. Show it, and show `preflight_failed` events when a task becomes unavailable.
+- Poll `GET /events` (or the `events` tool) with the last `next_after` instead of diffing `check` every 15 s. A `state_changed` event carries the transition. `check` no longer moves a plan, so a poller that only calls `check` sees the reconciler's progress (up to 30 s late), not the submission.
+- `search_tasks` returns `unavailable` per target. Show it. There is no `preflight_failed` event: a task that becomes unavailable is visible only in `search_tasks`.
 - The `propose_run` tool description and the system prompt should describe `{step, output}` for structures, and the `dft.scf.v1` input (`structure`, `mpi_procs`, `omp_threads`).

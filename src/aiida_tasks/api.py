@@ -15,11 +15,15 @@ from aiida_tasks import lifecycle
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
+    EVENTS_DEFAULT_LIMIT,
+    EVENTS_MAX_LIMIT,
     ChainSummary,
     CheckResponse,
     Envelope,
+    EventsResponse,
     Issue,
     NodeDescriptor,
+    PlanEvent,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
@@ -39,11 +43,14 @@ if TYPE_CHECKING:
 class Execution(Protocol):
     """Run-time operations, implemented by `execution.py`. Each is called on the worker thread.
 
-    `advance` submits what is due and returns nothing; `check` reports the plan. `is_live` says
-    whether any step process of the plan is still non-terminal.
+    `advance` submits what is due, then observes the plan (records a `state_changed` event if its
+    derived state moved). `observe` does that observation alone. `check` reports the plan and
+    writes nothing. `is_live` says whether any step process of the plan is still non-terminal.
     """
 
     def advance(self, plan_id: str) -> None: ...
+
+    def observe(self, plan_id: str) -> None: ...
 
     def check(self, plan_id: str) -> CheckResponse: ...
 
@@ -116,6 +123,14 @@ class AiidaTasks:
 
     def stop(self, plan_id: str) -> CheckResponse:
         return self.worker.run(self.execution.stop, plan_id)
+
+    def plan_events(
+        self, plan_id: str, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> EventsResponse:
+        return self.worker.run(self._plan_events, plan_id, after, limit)
+
+    def events(self, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT) -> EventsResponse:
+        return self.worker.run(self._events, after, limit)
 
     def list_chains(
         self,
@@ -219,12 +234,21 @@ class AiidaTasks:
             self.plans.update(old.plan_id, **lifecycle.superseded_updates(plan_id))
             self.plans.add_event(old.plan_id, "superseded", {"by": plan_id})
         self.execution.advance(plan_id)
+        if old is not None:
+            self.execution.observe(old.plan_id)
         return self.execution.check(plan_id)
 
     def _advance(self, plan_id: str) -> CheckResponse:
         self._plan(plan_id)
         self.execution.advance(plan_id)
         return self.execution.check(plan_id)
+
+    def _plan_events(self, plan_id: str, after: int, limit: int) -> EventsResponse:
+        self._plan(plan_id)
+        return _events_page(self.plans, after, limit, plan_id=plan_id)
+
+    def _events(self, after: int, limit: int) -> EventsResponse:
+        return _events_page(self.plans, after, limit)
 
     def _list_chains(
         self,
@@ -263,3 +287,30 @@ class AiidaTasks:
                 status=404,
             )
         return plan
+
+
+def _events_page(
+    plans: PlanStore, after: int, limit: int, plan_id: str | None = None
+) -> EventsResponse:
+    """One page of the event log after the cursor `after`, validated here for every transport."""
+    if after < 0:
+        raise TaskError(
+            [Issue(code="invalid_cursor", message="after must be 0 or more", field="after")],
+            status=422,
+        )
+    if not 1 <= limit <= EVENTS_MAX_LIMIT:
+        raise TaskError(
+            [
+                Issue(
+                    code="invalid_limit",
+                    message=f"limit must be between 1 and {EVENTS_MAX_LIMIT}",
+                    field="limit",
+                )
+            ],
+            status=422,
+        )
+    events = [
+        PlanEvent.model_validate(row)
+        for row in plans.events_after(after=after, limit=limit, plan_id=plan_id)
+    ]
+    return EventsResponse(events=events, next_after=events[-1].seq if events else after)

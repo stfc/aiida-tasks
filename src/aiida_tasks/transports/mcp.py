@@ -18,11 +18,14 @@ from starlette.responses import JSONResponse
 
 from aiida_tasks.auth import Tokens, authenticate
 from aiida_tasks.models import (
+    EVENTS_DEFAULT_LIMIT,
+    EVENTS_MAX_LIMIT,
     PLAN_STATES,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
+    EventsResponse,
     Issue,
     NodeDescriptor,
     PlanSpec,
@@ -84,6 +87,14 @@ class TasksBackend(Protocol):
 
     def check(self, plan_id: str) -> CheckResponse: ...
 
+    def get_proposal(self, plan_id: str) -> ProposeResponse: ...
+
+    def plan_events(
+        self, plan_id: str, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> EventsResponse: ...
+
+    def events(self, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT) -> EventsResponse: ...
+
     def list_chains(
         self,
         states: Sequence[str] | None = None,
@@ -119,12 +130,31 @@ PROPOSE_DESCRIPTION = (
 
 CHECK_DESCRIPTION = (
     "Return the status of a plan: its state, each step's state, and the envelope of each "
-    "finished step. A plan can pause on flags (state 'paused', with pause_reason). When that "
-    "happens, explain the failed flags and the pause to the user and wait for them. Do not "
-    "carry on, retry, or change inputs on your own. A pause with pause_code "
+    "finished step. Check only reads: the service moves plans on by itself, about every 30 "
+    "seconds, so a step that just finished may still show as waiting for the next one. Use "
+    "events to see what changed. A plan can pause on flags (state 'paused', with pause_reason). "
+    "When that happens, explain the failed flags and the pause to the user and wait for them. "
+    "Do not carry on, retry, or change inputs on your own. A pause with pause_code "
     "'fingerprint_changed' means the task changed after the plan was proposed: propose the run "
     "again. Quote every value from an envelope with its PK, using its cite string (for example "
     "'md.mlip.v1 pk=1234')."
+)
+
+GET_PROPOSAL_DESCRIPTION = (
+    "Return the stored proposal of a plan: its resolved steps, predicted outputs, warnings and "
+    "approve_url. It reads only. Use it to show a person what they are asked to approve."
+)
+
+EVENTS_DESCRIPTION = (
+    "Read the event log in seq order, a page at a time, across all plans. Each event has seq, "
+    "plan_id, kind, at and detail. Pass the next_after of a reply as after to read the events "
+    "that follow it; an empty page means you are up to date. A state_changed event says what "
+    "moved a plan (from, to, the steps that changed, delayed, pause_code). Use the events tool "
+    "to follow progress without polling check."
+)
+
+PLAN_EVENTS_DESCRIPTION = (
+    "The same event log as events, for one plan only. Page with after and next_after as there."
 )
 
 LIST_CHAINS_DESCRIPTION = (
@@ -154,8 +184,8 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         instructions=(
             "Plan and run AiiDA computational chains. Workflow: search_tasks, then "
             "propose_run, then show the approve_url to the user. A person approves; you never "
-            "can. Use check to follow progress, get_result and get_view to read results, and "
-            "quote results with their PK."
+            "can. Use events or check to follow progress, get_result and get_view to read "
+            "results, and quote results with their PK."
         ),
     )
 
@@ -175,6 +205,29 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     @server.tool(name="check", description=CHECK_DESCRIPTION)
     def check(plan_id: PlanId) -> CheckResponse:
         return _guard(lambda: backend.check(plan_id))
+
+    @server.tool(name="get_proposal", description=GET_PROPOSAL_DESCRIPTION)
+    def get_proposal(plan_id: PlanId) -> ProposeResponse:
+        return _guard(lambda: backend.get_proposal(plan_id))
+
+    @server.tool(name="plan_events", description=PLAN_EVENTS_DESCRIPTION)
+    def plan_events(
+        plan_id: PlanId,
+        after: Annotated[int, Field(ge=0, description="Read events with seq above this.")] = 0,
+        limit: Annotated[
+            int, Field(ge=1, le=EVENTS_MAX_LIMIT, description="Most events to return.")
+        ] = EVENTS_DEFAULT_LIMIT,
+    ) -> EventsResponse:
+        return _guard(lambda: backend.plan_events(plan_id, after=after, limit=limit))
+
+    @server.tool(name="events", description=EVENTS_DESCRIPTION)
+    def events(
+        after: Annotated[int, Field(ge=0, description="Read events with seq above this.")] = 0,
+        limit: Annotated[
+            int, Field(ge=1, le=EVENTS_MAX_LIMIT, description="Most events to return.")
+        ] = EVENTS_DEFAULT_LIMIT,
+    ) -> EventsResponse:
+        return _guard(lambda: backend.events(after=after, limit=limit))
 
     @server.tool(name="list_chains", description=LIST_CHAINS_DESCRIPTION)
     def list_chains(

@@ -35,7 +35,7 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 
 | Module | Role |
 |---|---|
-| `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`), `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo`, `ChainSummary`, `Issue`, `TaskError`, `ErrorResponse`. |
+| `models.py` | Wire types shared by every transport: `PlanSpec`, `StepSpec` (`task_id`, `version` required), `StructureInput` (`MpIdSource`, `CifSource`, `UuidSource`, `StepRef{step, output}`), `NodeRef`, `ResolvedStep` (with its `fingerprint`), `ProposeResponse`, `CheckResponse` (`pause_code`, `queued`), `Envelope` (with `views`), `NodeDescriptor`, `ViewRef`, `TaskInfo`, `ChainSummary`, `PlanEvent` (`seq, plan_id, kind` from `EVENT_KINDS`, `at, detail`), `EventsResponse` (`events, next_after`), `Issue`, `TaskError`, `ErrorResponse`. |
 | `task.py` | The plugin contracts: `Task` ABC, `View` ABC, `Prediction`, `PredictedStructure(natoms, cell, symbols)`, `StepContext`, `BuildContext`, `StepOutcome`. |
 | `config.py` | `Settings` from the YAML at `$AIIDA_TASKS_CONFIG` (default `~/.config/aiida-tasks/config.yaml`): `profile`, `plan_db`, `policy_path`, token files, `base_url`, `targets: {name: TargetConfig}`, `mp_api_key_env`, `daemon_check`, `work_dir`, `daemon_heartbeat_file`. `TargetConfig(name, computer, codes{role: label}, resources{role|default: flat options}, max_concurrent)`. `load_settings(path=None)`. |
 | `targets.py` | Per-target resolution: `resolve_target` (422 `unknown_target`), `role_issues` (missing role-to-code, names target and role), `load_codes` (AiiDA, worker thread), `resource_options`, `metadata_options` (splits the flat entry into AiiDA's shape and whitelists task overrides). |
@@ -44,13 +44,13 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 | `resolved.py` | `ResolvedStructure` (ase.Atoms, source, summary). Pure ASE, no AiiDA: the value tasks and the planner pass around. |
 | `structure.py` | `resolve_structure` (non-step sources; rejects partial occupancy and disorder), `resolve_node_structure`, `materialise_structure` and `supercell_node` (the kernel-owned derived `StructureData`, see Conventions), `scaled_prediction`, `to_structure_data`, `fetch_mp_structure`, `parse_cif`. |
 | `planning.py` | `Planner`: `check(PlanSpec) -> Checked` (issues, resolved steps, pinned spec, structures; stores nothing), `approval_issues`, `materialise`, `search`. Runs `Task.preflight` through `Availability`, a 60 s cache per (task, target). |
-| `lifecycle.py` | Pure state transitions over `PlanRecord`: `proposed`, `check_approvable`, `fingerprint_issues`, paused, resumed, stopped, superseded, `derived_state`, `blocking_flags`, `check_overrides`, `step_verdict`. No AiiDA imports. |
+| `lifecycle.py` | Pure state transitions over `PlanRecord`: `proposed` (which sets the first `observed`), `check_approvable`, `fingerprint_issues`, paused, resumed, stopped, superseded, `derived_state`, `observation`, `change_detail`, `blocking_flags`, `check_overrides`, `step_verdict`. No AiiDA imports. |
 | `plans.py` | `PlanStore` (see below) and `PlanRecord`. |
-| `execution.py` | The only module that submits processes: advance, submit with extras, per-target `max_concurrent`, reconcile, `daemon_probe_for(settings)`. |
+| `execution.py` | The only module that submits processes: `advance` (submits what is due, then `observe`), `check` (read-only), `observe` (stores the derived snapshot and records `state_changed`), submit with extras, per-target `max_concurrent`, reconcile, `daemon_probe_for(settings)`. |
 | `status.py` | `derive_status(node)` and `derive_plan_state`, from AiiDA process state. |
 | `results.py` | `Results(registry, views)`: `get_result`, `envelope(task, node)` (`Task.summarise` plus `views`), `describe_node`, `get_view`. |
 | `api.py` | `AiidaTasks(settings, registry, policy, plans, worker, ...)`: the single Python API. Every transport calls it. Returns the `models.py` types. |
-| `reconciler.py` | `Reconciler`: periodic `advance` on active plans, and recovery of processes whose broker tasks were lost. |
+| `reconciler.py` | `Reconciler`: the pass every 30 s: `advance` (which also observes) on active plans, delayed reporting, and recovery of processes whose broker tasks were lost. |
 | `ops.py` | Data only: `OPERATIONS` (`Operation(name, scope "agent"|"approver", method, path, mcp_name, cli_name)`) and `PAGE_ROUTES`. The only place that says which operations are approver-only. |
 | `auth.py` | `load_tokens`, `authenticate`, `permits` (the approver token also satisfies agent operations), constant-time compare, 0600 check, `generate_token`. |
 | `worker.py` | `AiiDAWorker`: ONE thread. `run(fn, *args, **kw)` runs `fn` on it and returns or raises. `load_profile` runs on that thread. All AiiDA access goes through it. |
@@ -75,12 +75,16 @@ enforces this by scanning the source. Engine knowledge lives in `tasks/` and `pr
 
 `PlanStore(path)`; `create(plan: PlanRecord)`, `get(plan_id) -> PlanRecord | None`,
 `update(plan_id, **fields)`, `list(states=None, task_id=None, since=None) -> list[PlanRecord]`,
-`add_event(plan_id, kind, detail: dict)`, `events(plan_id)`. `PlanRecord` (dataclass): `plan_id,
+`add_event(plan_id, kind, detail: dict)` (`kind` must be in `models.EVENT_KINDS`), `events(plan_id)`,
+`events_after(after=0, limit=None, plan_id=None)` (the cursor read: `{seq, plan_id, kind, at, detail}`
+in seq order). Event `seq` is one global autoincrement across plans. `PlanRecord` (dataclass): `plan_id,
 state, created, correlation_id, spec (PlanSpec json), resolved (list of ResolvedStep json),
 structures (kernel-owned structure nodes and summaries per step), taskset_hash, step_refs
 (backend reference per submitted step, an AiiDA process uuid today), approved_at,
-approved_flags_overridden, stop_requested, pause_reason, pause_code, superseded_by, supersedes`. JSON columns are (de)serialised inside the store. Plan IDs:
-`plan_` + 12 hex. Plan writes happen on the worker thread only.
+approved_flags_overridden, stop_requested, pause_reason, pause_code, superseded_by, supersedes,
+observed (the last derived snapshot `{state, steps, delayed, pause_code}`, JSON)`. JSON columns are
+(de)serialised inside the store. Plan IDs: `plan_` + 12 hex. Plan writes happen on the worker thread only.
+The schema has no migrations: a database from before `observed` and `events.at` must be recreated.
 
 ## Conventions the tasks must follow
 
@@ -129,17 +133,24 @@ approved_flags_overridden, stop_requested, pause_reason, pause_code, superseded_
 One service process holds the AiiDA profile, so plan writes stay serialised on one worker thread.
 
 - `api.py` (`AiidaTasks`) is the facade: `search_tasks, propose_run, get_proposal, approve, check, advance,
-  continue_, stop, list_chains, get_result, get_view, reconcile`. `TaskError` carries `.issues` and `.status`.
+  continue_, stop, plan_events, events, list_chains, get_result, get_view, reconcile`. `TaskError` carries
+  `.issues` and `.status`.
+- Who writes plan state: `check`, `get_proposal`, `plan_events`, `events` and the other reads never write.
+  `approve`, `continue`, `stop`, `advance` and the reconciler's pass write, and each ends by observing the
+  plan (`Execution.observe`), which records one `state_changed` event per change of derived state.
 - `ops.py` is the operation table. `transports/http.py` registers each route from its `Operation`:
-  `POST /search_tasks`, `POST /propose_run`, `GET /plans/{id}`, `GET /plans/{id}/proposal`, `GET /plans`,
-  `GET /results/{uuid}`, `GET /results/{uuid}/views/{name}`, approver-only `POST /plans/{id}/approve|continue|stop`,
-  plus `GET /health`, `GET /approve/{plan_id}` (the approval page; no auth to load, the approver token is pasted
-  into it) and `GET /openapi.json`. Bearer auth; errors are `ErrorResponse`.
+  `POST /search_tasks`, `POST /propose_run`, `GET /plans/{id}`, `GET /plans/{id}/proposal`, `POST /plans/{id}/advance`,
+  `GET /plans/{id}/events`, `GET /events`, `GET /plans`, `GET /results/{uuid}`, `GET /results/{uuid}/views/{name}`,
+  approver-only `POST /plans/{id}/approve|continue|stop`, plus `GET /health`, `GET /approve/{plan_id}` (the
+  approval page; no auth to load, the approver token is pasted into it) and `GET /openapi.json`. Bearer auth;
+  errors are `ErrorResponse`. The event routes take `after` (default 0) and `limit` (1 to 500, default 100).
 - `transports/mcp.py` builds the agent tools from the operations that have an `mcp_name`: search_tasks,
-  propose_run, check, list_chains, get_result, get_view. Never approver operations. `serve` mounts it at `/mcp`
+  propose_run, get_proposal, check, plan_events, events, list_chains, get_result, get_view. Never approver
+  operations, and never `advance`. `serve` mounts it at `/mcp`
   (streamable HTTP, agent token). `aiida-tasks mcp` runs it over stdio, proxying to the HTTP API with the agent token.
 - `transports/cli.py` (click) calls the service through `TasksClient` for agent and approver commands
-  (`search, propose, check, list, result, view, approve, continue, stop`). `serve`, `token`, `init-config`,
+  (`search, propose, check, list, result, view, advance, events, approve, continue, stop`; `events --plan ID`
+  reads one plan). `serve`, `token`, `init-config`,
   `compute` and `doctor` run in-process. `approve`, `continue` and `stop` read the approver token from config.
 - `client.py`: `TasksClient(base_url, token)` mirrors the API method names and returns the same models.
 - Parity tests check the MCP tool set and the HTTP routes against `ops.py`.

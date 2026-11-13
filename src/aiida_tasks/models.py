@@ -26,6 +26,22 @@ PLAN_STATES = (
     "superseded",
 )
 ACTIVE_PLAN_STATES = ("awaiting_approval", "running", "paused")
+EVENT_KINDS = (
+    "proposed",
+    "approved",
+    "superseded",
+    "submitted",
+    "recovered",
+    "queued",
+    "paused",
+    "continued",
+    "step_failed",
+    "stop_requested",
+    "kill_failed",
+    "state_changed",
+)
+EVENTS_DEFAULT_LIMIT = 100
+EVENTS_MAX_LIMIT = 500
 
 
 class Model(BaseModel):
@@ -184,6 +200,26 @@ class CheckResponse(Model):
     queued_reason: str | None = None
     taskset_hash: str
     correlation_id: str
+
+
+EventKind = Literal[EVENT_KINDS]
+
+
+class PlanEvent(Model):
+    """One entry of the event log. `seq` is global and increases across plans, so a client keeps
+    the last one it saw and passes it as `after`. `state_changed` carries
+    `{from, to, steps: [{index, from, to}], delayed, pause_code}`."""
+
+    seq: int
+    plan_id: str
+    kind: EventKind
+    at: str
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventsResponse(Model):
+    events: list[PlanEvent]
+    next_after: int  # the `after` of the next page: the last seq returned, or `after` when empty
 
 
 class ChainSummary(Model):
