@@ -6,7 +6,8 @@
 #   docker compose -f deploy/docker-compose.yml --profile build build qe-image      # DFT task, once (slow)
 #
 # Shared hosts: pass -p to pick the project name (keeps containers, networks and volumes apart from other
-# projects), and use deploy/docker-compose.goldilocks.yml to add the goldilocks chat UI (deploy/README.md).
+# projects). Clients (any HTTP or MCP client) connect to the service URL with the agent token; client-specific
+# compose overlays live in the client's repo (deploy/README.md, "Connecting a client").
 #
 # The daemon and the service share the host Docker engine (docker.sock), and the work folder is bind-mounted
 # at the same absolute path on the host and in the containers: the MACE step runs as a sibling container with

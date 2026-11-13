@@ -125,28 +125,44 @@ tasks:
 `limits` name quantities that the task reports, and `allow` lists values for the task's allowlisted fields. An
 allowlist missing from the entry fails closed.
 
-## Connect a client
+## Connecting a client
 
-**HTTP** (goldilocks in local mode, scripts): base URL `http://127.0.0.1:8765`, header
-`Authorization: Bearer <agent token>`. The OpenAPI schema is at `/openapi.json`.
+Any HTTP or MCP client can drive the service. It is the only AiiDA boundary: a client never imports `aiida` and
+never touches the profile.
 
-**MCP over HTTP**: `http://127.0.0.1:8765/mcp` (streamable HTTP), agent token.
+- **Base URL**: `http://127.0.0.1:8765` (`AIIDA_TASKS_PORT`). The port is loopback only; put TLS in front before
+  exposing it.
+- **Agent token** (`/config/agent.token`): send it as `Authorization: Bearer <agent token>`. It covers every agent
+  operation: search, propose, check, plan and event reads, results and views. Approve, continue and stop are not
+  reachable with it.
+- **HTTP**: the routes are in `docs/openapi.json` (also served at `/openapi.json`). That file is the contract. Generate
+  client types from it, and run `make openapi` after any route or model change.
+- **MCP over HTTP**: `http://127.0.0.1:8765/mcp` (streamable HTTP), agent token. The `aiida_tasks_guide` prompt
+  carries the task catalogue and the lifecycle advice.
+- **MCP over stdio** (for an MCP client on the VM that cannot reach the port). `aiida-tasks mcp` proxies to the HTTP
+  API with the agent token:
 
-**MCP over stdio** (for an MCP client on the VM that cannot reach the port):
-
-```json
-{
-  "mcpServers": {
-    "aiida-tasks": {
-      "command": "docker",
-      "args": ["compose", "-f", "/abs/path/aiida-tasks/deploy/docker-compose.yml",
-               "exec", "-T", "service", "aiida-tasks", "mcp"]
+  ```json
+  {
+    "mcpServers": {
+      "aiida-tasks": {
+        "command": "docker",
+        "args": ["compose", "-f", "/abs/path/aiida-tasks/deploy/docker-compose.yml",
+                 "exec", "-T", "service", "aiida-tasks", "mcp"]
+      }
     }
   }
-}
-```
+  ```
 
-`-T` is required: stdio cannot run with a TTY.
+  `-T` is required: stdio cannot run with a TTY.
+- **Approver token** (`/config/approver.token`): only for a trusted, human-facing client that shows its own approval
+  step, and for the CLI and the approval page. It also satisfies agent operations, so any client holding it can do
+  everything. Never put it in an agent's config, a tool argument or a model's context.
+- **Approval**: `propose_run` returns `approve_url`. A person opens it and enters the approver token (see below).
+  Agents propose and check; they do not approve.
+- **Events**: `GET /events?after=<seq>&limit=<1-500, default 100>` returns `{events, next_after}` across all plans,
+  in seq order. Poll with `after=<next_after>` to pick up state changes. `GET /plans/{id}/events` is one plan's feed.
+  A `state_changed` event carries `detail.next_actions`, the same advice `check` returns.
 
 ## Approve a plan
 
@@ -230,97 +246,14 @@ curl -fsS -H "Authorization: Bearer $AGENT" \
 | Propose fails with `missing_role_code` | The target has no code for a role the task needs. Add it under `targets.<name>.codes` in `config.yaml`, then `doctor`. |
 | Approve refused, or `paused` with `fingerprint_changed` | A task's code or declarations changed (a service or plugin upgrade) after the proposal. Propose the plan again. |
 | MD or EXAFS step cannot write its folder | The work folder is not writable by the aiida uid (`AIIDA_UID`:`AIIDA_GID`, default 1000:1000): `sudo chown -R $AIIDA_UID:$AIIDA_GID "$AIIDA_WORK_DIR"`, or set `AIIDA_UID`/`AIIDA_GID` to the owner and rebuild. |
-| `goldilocks-init` says a token is missing | The aiida-tasks `init` did not finish: `docker compose $P logs init`. |
-| `GOLDILOCKS_SRC ... must be set` | Add the goldilocks-agent checkout path to `deploy/.env`. |
 | RabbitMQ "delivery acknowledgement timed out" | `consumer_timeout` not applied. Check that `deploy/rabbitmq.conf` is mounted and restart `rabbitmq`. |
-
-## Full prototype on a shared VM (aiida-tasks + goldilocks UI)
-
-For a VM that also runs unrelated containers. Everything is project-scoped (`-p goldilocks_aiida`): no
-`container_name`, no `external` networks or volumes. Only two loopback ports are published: `8765` (API) and
-`8080` (goldilocks UI). PostgreSQL and RabbitMQ publish nothing.
-
-1. **Sync** from the laptop (copies four trees to `$SYNC_REMOTE_ROOT` on the VM, never touches
-   anything else there, and never deletes the VM's `deploy/.env` or the work folder). The script has no
-   personal defaults: set the variables first (`<vm>` is your ssh host alias for the VM):
-   ```bash
-   export SYNC_VM=<vm> SYNC_REMOTE_ROOT=/home/ubuntu/coding/goldilocks_aiida
-   export AIIDA_FEFF_SRC=<path to aiida-feff> AIIDA_MLIP_SRC=<path to aiida-mlip> GOLDILOCKS_SRC=<path to goldilocks-agent>
-   scripts/sync-to-vm.sh --dry-run   # first, to see the changes
-   scripts/sync-to-vm.sh
-   ```
-2. **Env**, on the VM, once. Check the ids first (`id -u`, `id -g`, `getent group docker | cut -d: -f3`):
-   ```bash
-   cd /home/ubuntu/coding/goldilocks_aiida/aiida-tasks
-   cp deploy/.env.vm.example deploy/.env      # set POSTGRES_PASSWORD and RABBITMQ_PASSWORD
-   ```
-   `GOLDILOCKS_SRC` is set there too. It must point at the goldilocks-agent checkout, which needs internet
-   access at build time (it fetches the pinned goldilocks-core commit).
-3. **Build** (from `aiida-tasks/`). `P` is the same project, files and env file for every command:
-   ```bash
-   P="-p goldilocks_aiida -f deploy/docker-compose.yml -f deploy/docker-compose.goldilocks.yml --env-file deploy/.env"
-   docker compose $P build
-   docker compose $P --profile build build janus-image   # MD task
-   docker compose $P --profile build build qe-image      # DFT task (QE 7.4.1, CPU); slow the first time
-   ```
-   Before the first build, check that nothing else on the VM already uses the image tags
-   `aiida-tasks-runtime`, `aiida-tasks-janus`, `aiida-tasks-qe` or `goldilocks-aiida-prototype`: `docker image ls | grep -E 'aiida|goldilocks'`.
-   If `AIIDA_UID` or `AIIDA_GID` change, rebuild: they are build arguments.
-4. **Up**:
-   ```bash
-   docker compose $P up -d
-   docker compose $P ps
-   curl -fsS http://127.0.0.1:8765/health
-   ```
-   `init` creates the profile and the tokens. `goldilocks-init` then copies the tokens into goldilocks' own
-   volume (mode 0600, owned by the goldilocks user) and adds the `[aiida_tasks]` section to its `config.toml`.
-   Re-running `up -d` is safe. `init` also installs the SSSP 1.3 PBEsol efficiency pseudopotential family that
-   `dft.scf.v1` pins (`aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency`, downloaded from the Materials
-   Cloud Archive, so `init` needs internet). It skips the install when the family exists. A failed download is
-   only a warning in the `init` log: the stack still starts and `dft.scf.v1` stays `unavailable` until you
-   install the family by hand (see Troubleshooting). Check it with `docker compose $P exec service aiida-pseudo list`.
-5. **Open the UI** from the laptop through an SSH tunnel, then browse to <http://127.0.0.1:8080>:
-   ```bash
-   ssh -L 8080:127.0.0.1:8080 <vm>
-   ```
-6. **LLM key**: in the goldilocks settings panel, enter the key for the provider you want (Anthropic, Google or
-   OpenAI) and choose its model. The key is saved in `config.toml` in the `goldilocks_home` volume, mode 0600.
-   It is never written to a file in the repo or to `.env`. Ollama is not part of this stack.
-
-   **OpenAI-compatible endpoint (e.g. OpenCode Go)**: set these in `deploy/.env`, then `up -d` again
-   (only `goldilocks` is recreated by this):
-   ```bash
-   GOLDILOCKS_AGENT_MODEL=hosted_vllm/glm-5.3
-   VLLM_API_BASE=https://opencode.ai/zen/go/v1          # older docs; newer: https://opencode.ai/inference/go/openai/v1
-   ```
-   Then, in the UI settings, paste the endpoint key into the **OpenAI** field and press Save. The key goes through
-   the UI only; `HOSTED_VLLM_API_KEY` stays unset, so the key is never written to `.env`.
-   - The override wins over the model selector, so every chat goes to the endpoint whatever model is picked.
-     Unset `GOLDILOCKS_AGENT_MODEL` and `VLLM_API_BASE` to go back to the UI's own choice.
-   - The base URL is uncertain: OpenCode Go's docs have used two. Check which one answers with
-     `curl -sS <VLLM_API_BASE>/models` (a 401 means the URL is right and the key is missing).
-   - Tool-calling quality with these open models is unproven here. Check tool use before relying on it.
-   - Privacy: prompts and any data in the chat, including dataset content, leave the VM for that provider's servers.
-7. **Demo prompt** (suggested; this exact wording is not in the repo):
-   > Which AiiDA tasks are available? Propose a small exafs.ensemble.v1 run on Cu (mp-30) with few steps, then
-   > give me the approval link and wait for my go-ahead.
-
-   The Cu input needs `MP_API_KEY` in `deploy/.env`. To approve, open `approve_url` through
-   `ssh -L 8765:127.0.0.1:8765 <vm>` and paste the approver token, which is printed by
-   `docker compose $P exec service cat /config/approver.token`. Approval is a person's decision, not the agent's.
-8. **Tear down only this project**:
-   ```bash
-   docker compose $P down        # keeps the data volumes
-   docker compose $P down -v     # also removes this project's volumes (profile, results, goldilocks data)
-   ```
-   Never `docker system prune` on this VM: it removes the other projects' containers, images and networks.
 
 ## Not included on purpose
 
 - SCARF or any HPC computer configuration. Only localhost presets are applied; SCARF is set up per user with
   `aiida-tasks compute configure`.
 - TLS. The service binds to 127.0.0.1 only. Put TLS termination (reverse proxy) in front before exposing it.
-- A local LLM (Ollama). goldilocks is optional: it is added only by `deploy/docker-compose.goldilocks.yml`.
+- A local LLM (Ollama), and client UIs. Clients live in their own repos (see "Connecting a client").
 - Automatic janus image build on `up` (kept behind a profile so the common path stays fast).
 - Backups, retention of AiiDA data, and any multi-tenant setup. One VM is one tenant.
 - aiida-core 3.x and the ZeroMQ broker.
