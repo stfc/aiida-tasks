@@ -1,8 +1,8 @@
 # Handoff: aiida-tasks, a service that plans, approves and runs AiiDA task chains
 
-Status: the kernel, four tasks, the EXAFS `series` view, and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `md.mlip.v1`, `exafs.ensemble.v1`, `dft.scf.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the module map and the working rules, and `docs/openapi.json` is the HTTP contract.
+Status: the kernel, six tasks, the EXAFS `series` view, and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `md.mlip.v1`, `exafs.ensemble.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, and `docs/openapi.json` is the HTTP contract.
 
-Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all four tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
+Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all the tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
 
 The decisions of the grilling rounds are kept below, in the section they affect. They checked the plan against the source of aiida-mlip, aiida-feff (including its `agent-api` branch) and goldilocks-agent, and the design was then refactored in stages (section 20).
 
@@ -15,7 +15,7 @@ The first chain is MLIP molecular dynamics followed by MD-EXAFS:
 1. MACE MD on a structure, through aiida-mlip's `MD` CalcJob (`mlip.md`). Its `traj_output` output is a `TrajectoryData`.
 2. aiida-feff's `feff.ensemble` workchain, which takes that `TrajectoryData` on its `trajectory` port and returns an ensemble-averaged χ(k) (`averaged_xas`) and an `ExafsArchiveData`.
 
-Two more tasks sit beside the chain: a Quantum ESPRESSO SCF run (`dft.scf.v1`), which can take the MD's `final_structure`, and an operator-registered script run on a structure (`script.shell.v1`).
+More tasks sit beside the chain: Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`), which can take the MD's `final_structure` (and `dft.bands.v1` the relax's `output_structure`), and an operator-registered script run on a structure (`script.shell.v1`).
 
 The service is called `aiida-tasks` for now. The name is free on PyPI. goldilocks-agent is its first client, but not its only one. Any MCP client, skill or script can use it.
 
@@ -23,7 +23,7 @@ The service is called `aiida-tasks` for now. The name is free on PyPI. goldilock
 
 In the MVP:
 
-- Four tasks, with chains sequenced by the service: MD to `feff.ensemble`, and MD to `dft.scf.v1`.
+- Six tasks, with chains sequenced by the service: MD to `feff.ensemble`, MD to a `dft.*` task, and `dft.relax.v1` to `dft.bands.v1`.
 - One approval per plan, with deterministic pauses on flags between steps.
 - Structure input from a Materials Project ID, CIF text, an existing `StructureData` UUID, or an earlier step's output.
 - Three transports over one API: HTTP, MCP and a CLI.
@@ -206,7 +206,7 @@ Flags come from the plugins. The platform only evaluates them. For the MVP:
 
 - MD: aiida-mlip has no flags yet, so the adapter reports `completed` and `n_frames_ok` (actual frames equal predicted frames). Physics flags such as equilibration and ensemble-aware drift checks go into aiida-mlip later.
 - EXAFS: the adapter passes through whatever aiida-feff's `summarise` reports. Exit 301 (partial failure) is classified `partial`, which pauses the plan (flag `partial_outcome`) and can be overridden.
-- `dft.scf.v1` and `script.shell.v1`: `completed` (finished OK).
+- `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`: `completed` (finished OK).
 
 Step states: `created`, `waiting`, `running`, `finished` (exit 0), `failed`, `excepted`, `killed`, `needs_attention` (paused process). Plan states: `awaiting_approval`, `running`, `paused`, `finished`, `failed`, `stopped`, `superseded`. `derive_status` and `derive_plan_state` (`status.py`) exist once, in aiida-tasks.
 
@@ -309,11 +309,15 @@ Known gaps in the hand-over between the two steps:
 
 **`dft.scf.v1`** (`dft_scf.py`). A Quantum ESPRESSO SCF run over aiida-quantumespresso's `PwBaseWorkChain`, with the `balanced` protocol and the SSSP 1.3 PBEsol efficiency family. Target `local` only (the only verified `pw` code is the local container), role `pw`. Inputs: `structure`, `mpi_procs`, `omp_threads`. Quantities `natoms`, `calcjobs`. Headlines `total_energy` and `fermi_energy`, in eV. Its `preflight` needs the pseudo family installed in the profile (`pseudo_family_missing` otherwise). It can take a chained structure, for example `{step: 0, output: "final_structure"}` from the MD task.
 
+**`dft.relax.v1`** (`dft_relax.py`). A relaxation over `PwRelaxWorkChain`, with the same protocol, family, target and role as `dft.scf.v1`. Inputs: `structure`, `mpi_procs`, `omp_threads` and `relax_type` (`positions_cell`, the default, is a `vc-relax`; `positions` keeps the cell; the plugin's other relax types are not offered). The workchain runs an initial relaxation (`base_init_relax`) and a meta-convergence loop (`base_relax`); both namespaces get the pseudos, the cutoffs, the pinned values and the operator's `pw` options. `meta_convergence` and `max_meta_convergence_iterations` (5) are set explicitly and fingerprinted. `calcjobs` is an upper bound, `1 + 5` (restarts are not counted), so the example policy limits it to 6. The predicted structure keeps the atoms and has an unknown cell for `positions_cell`. Headlines, of the last frame: `total_energy` (eV), `volume` (Å^3, of `output_structure`), `max_force` (eV/Å, the largest atomic force, from the trajectory) and `pressure` (GPa, a third of the stress trace). Chain it with `{step: N, output: "output_structure"}`.
+
+**`dft.bands.v1`** (`dft_bands.py`). A band structure over `PwBandsWorkChain`: an SCF run, then a bands run along the SeeKpath path. Inputs: `structure`, `mpi_procs`, `omp_threads`. The k-path distance (0.025) and `nbands_factor` (3.0) are balanced-protocol values, set explicitly and fingerprinted, not inputs. SeeKpath standardises the structure to its primitive cell (output `primitive_structure`), so the bands are not in the input cell, and `validate_inputs` refuses a structure that is not periodic in three directions. `calcjobs` is 2 and `natoms` is the input's, an upper bound. Headlines: `fermi_energy` (eV, of the SCF run) and `band_gap` (eV). The gap is the lowest conduction band minus the highest valence band over the sampled k-points, with the bands counted from the SCF electron count, not from the Fermi energy (cold smearing can put it inside a band edge). It is 0 for overlapping bands and for an odd electron count, and absent when the bands do not reach the conduction band. It is an upper bound of the true gap, since the path samples only part of the zone.
+
 **`script.shell.v1`** (`script_shell.py`). The custom-scripts route, with no backend abstraction: a `WorkChainTask` over aiida-shell's `ShellJob` (a CalcJob, so `options_paths = {"script": ("",)}`). The executable is the code the operator maps to the `script` role on a target, so the agent never names a program, and the registered code is the trust boundary. The task bounds the shape of its inputs: at most 32 arguments, each at most 512 printable characters, with `{structure}` the only brace expression (it becomes the structure file name), no `<` or `>`, at most 16 plain output file names, and a wall-clock override capped at 24 h. A structure is required: it is written to `structure.xyz` as an unstored `SinglefileData` (extended XYZ), since `ShellJob` takes only `Data` nodes with a value or a file, not a `StructureData`. Outputs are `stdout`, `stderr` and one `SinglefileData` per requested file. The headline is `exit_status` only. The packaged preset registers `/bin/echo` as `script@localhost`; replace it with a vetted wrapper to run a real script.
 
 ### 6.6 `WorkChainTask` and `qe_common`
 
-`tasks/workchain.py` is the shared base for tasks over an AiiDA WorkChain (or one CalcJob), and `tasks/qe_common.py` holds the Quantum ESPRESSO pieces (the SSSP family `PSEUDO_FAMILY`, `pseudo_inputs` for pseudos and cutoffs, `structure_issues` and `symbol_issues`, `preflight_issues`). `dft.scf.v1` and `script.shell.v1` are built on them. The base was written for the plugins that will follow (aiida-hubbard, aiida-muon, common-workflows, `PwRelax`), which share codes by role, scheduler options at one or more builder paths, a protocol, a structure, overrides and headline outputs.
+`tasks/workchain.py` is the shared base for tasks over an AiiDA WorkChain (or one CalcJob), and `tasks/qe_common.py` holds the Quantum ESPRESSO pieces (the SSSP family `PSEUDO_FAMILY`, `pseudo_inputs` for pseudos and cutoffs, `pw_overrides`, `structure_issues` and `symbol_issues`, `preflight_issues`, `PW_BASE_PINS`, and `PwInputs` and `PwTask`, the base of the tasks that run `pw.x` on one structure: structure validation and prediction, the parallel settings and the `pw_builder` wrapper). `dft.scf.v1`, `dft.relax.v1` and `dft.bands.v1` are built on `PwTask`, and `script.shell.v1` on `WorkChainTask`. The base was written for the plugins that will follow (aiida-hubbard, aiida-muon, common-workflows, `PwRelax`), which share codes by role, scheduler options at one or more builder paths, a protocol, a structure, overrides and headline outputs.
 
 A subclass implements `process_class`, `validate_inputs`, `predict` (reporting `calcjobs`) and `make_builder`, and declares:
 
@@ -374,6 +378,14 @@ tasks:
     targets: [local]
     default_target: local
     limits: {natoms: 300, calcjobs: 1}
+  dft.relax.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 6}
+  dft.bands.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 2}
   script.shell.v1@1:
     targets: [local]
     default_target: local
@@ -578,7 +590,7 @@ Still open:
 5. Decide the config mount (section 16, item 7).
 6. Build the tool-surface eval. Decide whether goldilocks should build its prompt from `aiida_tasks_guide`.
 7. File the upstream issues in section 16.
-8. More tasks, each one `WorkChainTask` module, one entry point and a `CASES` entry where needed: `dft.relax` (`PwRelax`), Hubbard, muon stopping. Enable SCARF once its codes are mapped.
+8. More tasks, each one `WorkChainTask` module, one entry point and a `CASES` entry where needed: Hubbard, muon stopping (`dft.relax.v1` and `dft.bands.v1` are done). Enable SCARF once its codes are mapped.
 9. Deferred: a backend abstraction, if a second execution backend appears, and aiida-core 3.x.
 
 ## 20. Refactor history

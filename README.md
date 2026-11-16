@@ -1,8 +1,9 @@
 # aiida-tasks (prototype)
 
-Plan, approve and run AiiDA task chains for LLM agents. Three tasks so far: MACE MD (`md.mlip.v1`),
-MD-EXAFS (`exafs.ensemble.v1`) and a Quantum ESPRESSO SCF (`dft.scf.v1`). Design and the current contract:
-`docs/handoff.md` (see its "Refactor outcome" section). Contributor rules and module map: `AGENTS.md`.
+Plan, approve and run AiiDA task chains for LLM agents. Tasks so far: MACE MD (`md.mlip.v1`),
+MD-EXAFS (`exafs.ensemble.v1`) and Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`,
+`dft.relax.v1`, `dft.bands.v1`), and operator-registered scripts (`script.shell.v1`). Design and the current contract:
+`docs/handoff.md`. Contributor rules: `AGENTS.md`.
 VM bring-up, targets and policy: `deploy/README.md`.
 
 ## Commands
@@ -36,7 +37,7 @@ tasks, the `series` view, HTTP with the approval page, MCP, CLI, compute presets
 
 **Not yet run anywhere:** the compose stack against a real RabbitMQ, Postgres and daemon; a real containerised
 janus/MACE run; a real FEFF run (the FEFF binary shipped with xraylarch is x86_64 only, so an amd64 VM is
-needed); a Quantum ESPRESSO SCF through the service (`pw.x` has run by hand in the CPU image on the VM, with 1 and 2 MPI ranks, but no `dft.scf.v1` plan has finished yet); real `kill_processes` and `revive_processes`.
+needed); a Quantum ESPRESSO run through the service (`pw.x` has run by hand in the CPU image on the VM, with 1 and 2 MPI ranks, but no `dft.*` plan has finished yet, and `dft.relax.v1` and `dft.bands.v1` have only been built against the plugin's spec); real `kill_processes` and `revive_processes`.
 
 ## Dependencies
 
