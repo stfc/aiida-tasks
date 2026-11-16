@@ -298,7 +298,7 @@ def _namespace(builder: Any, path: str) -> Any:
 
 @examples
 def test_build_gives_a_builder_that_validates(
-    task, index, request, aiida_profile_clean, aiida_localhost
+    task, index, request, aiida_profile_clean, bare_localhost
 ):
     case = _case(task)
     _activate(request, case)
@@ -309,7 +309,7 @@ def test_build_gives_a_builder_that_validates(
         else None
     )
     model = _inputs(task, index, stored, structure.uuid if structure else None)
-    codes = _stub_codes(task, aiida_localhost)
+    codes = _stub_codes(task, bare_localhost)
     target = _target({role: f"{role}-stub@localhost" for role in codes})
 
     variants = [codes]
@@ -333,11 +333,11 @@ def test_build_gives_a_builder_that_validates(
 
 @tasks
 def test_preflight_returns_issues_without_raising(
-    task, request, aiida_profile_clean, aiida_localhost
+    task, request, aiida_profile_clean, bare_localhost
 ):
     case = _case(task)
     _activate(request, case)
-    codes = _stub_codes(task, aiida_localhost)
+    codes = _stub_codes(task, bare_localhost)
     mapped = _target({role: f"{role}-stub@localhost" for role in codes})
 
     for target in (mapped, _target()):

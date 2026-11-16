@@ -26,7 +26,7 @@ from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import to_structure_data
 from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
 from aiida_tasks.tasks import qe_common
-from aiida_tasks.tasks.dft_scf import PROTOCOL, DftScfInputs, DftScfTask, _overrides
+from aiida_tasks.tasks.dft_scf import PROTOCOL, DftScfInputs, DftScfTask
 from aiida_tasks.tasks.qe_common import PSEUDO_FAMILY
 from aiida_tasks.tasks.workchain import check_pinned
 
@@ -48,7 +48,7 @@ def _target(resources: dict | None = None) -> TargetConfig:
         name="local",
         computer="localhost",
         codes={"pw": "pw@localhost"},
-        resources=resources or {"default": {"num_machines": 1}},
+        resources=resources or {"default": {"num_machines": 1, "num_mpiprocs_per_machine": 1}},
     )
 
 
@@ -72,10 +72,10 @@ def fe_family(clean_db):
 
 
 @pytest.fixture
-def pw_code(clean_db, aiida_localhost):
+def pw_code(clean_db, bare_localhost):
     return orm.InstalledCode(
         label="dry-run-pw",
-        computer=aiida_localhost,
+        computer=bare_localhost,
         filepath_executable="/bin/true",
         default_calc_job_plugin="quantumespresso.pw",
     ).store()
@@ -303,7 +303,7 @@ def test_pinned_values_missing_from_the_input_are_refused():
 
 def test_the_real_plugin_warning_for_an_unknown_override_is_an_error(fe_family, pw_code):
     structure = _stored_structure()
-    overrides = _overrides(*qe_common.pseudo_inputs(structure))
+    overrides = qe_common.pw_overrides(*qe_common.pseudo_inputs(structure))
     overrides["pw"]["parameterz"] = {}
     ctx = BuildContext(target=_target(), structure=structure, codes={"pw": pw_code})
 
