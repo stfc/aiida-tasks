@@ -52,7 +52,7 @@ RUN rm -rf /opt/md-exafs/.git /opt/md-exafs/.venv \
     && rm -rf /opt/md-exafs
 
 COPY . /src/aiida-tasks
-RUN uv pip install --system --constraint /etc/uv-constraints.txt /src/aiida-tasks \
+RUN uv pip install --system --constraint /etc/uv-constraints.txt /src/aiida-tasks "aiida-core[rest]" \
     && rm -rf /src/aiida-tasks
 
 COPY deploy/entrypoint-init.sh deploy/entrypoint-daemon.sh /usr/local/bin/
