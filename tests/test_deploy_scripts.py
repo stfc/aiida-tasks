@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 DEPLOY = Path(__file__).parent.parent / "deploy"
@@ -76,6 +78,8 @@ def test_janus_wrapper_expands_uid_gid_and_the_job_folder(tmp_path, monkeypatch)
     assert args == [
         "run",
         "--rm",
+        "--name",
+        "aiida-janus-calc",
         "--user",
         f"{os.getuid()}:{os.getgid()}",
         "--cpus",
@@ -168,6 +172,52 @@ def test_mpirun_shim_rejects_anything_but_np_and_a_positive_integer(tmp_path):
         assert result.returncode == 2, argv
         assert result.stdout == ""
         assert "mpirun:" in result.stderr
+
+
+def _start_janus_wrapper(tmp_path, calc: Path, run_body: str) -> subprocess.Popen:
+    _fake_bin(
+        tmp_path,
+        "docker",
+        f'echo "$@" >> "{tmp_path}/calls"\n'
+        'case "$1" in\n'
+        f'  kill) touch "{tmp_path}/killed" ;;\n'
+        f"  run) {run_body} ;;\n"
+        "esac",
+    )
+    return subprocess.Popen(
+        ["sh", str(DEPLOY / "janus-docker.sh"), "janus-mace:0.9.9", "janus", "md"],
+        env=_env(tmp_path),
+        cwd=calc,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_janus_wrapper_forwards_the_container_exit_code(tmp_path):
+    calc = tmp_path / "calc"
+    calc.mkdir()
+    proc = _start_janus_wrapper(tmp_path, calc, "exit 7")
+    assert proc.wait(timeout=60) == 7
+    assert "kill" not in (tmp_path / "calls").read_text()
+
+
+def test_janus_wrapper_kills_the_named_container_when_terminated(tmp_path):
+    calc = tmp_path / "calc"
+    calc.mkdir()
+    run_body = f'touch "{tmp_path}/started"; while [ ! -e "{tmp_path}/killed" ]; do sleep 0.1; done'
+    proc = _start_janus_wrapper(tmp_path, calc, run_body)
+    for _ in range(300):
+        if (tmp_path / "started").exists():
+            break
+        time.sleep(0.1)
+    assert (tmp_path / "started").exists()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=60) == 143
+    calls = (tmp_path / "calls").read_text().splitlines()
+    run_call = next(c for c in calls if c.startswith("run "))
+    assert "--name aiida-janus-calc" in run_call
+    assert "kill aiida-janus-calc" in calls
 
 
 def test_janus_threads_can_differ_from_the_core_cap(tmp_path):
