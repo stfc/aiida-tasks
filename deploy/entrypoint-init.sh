@@ -67,8 +67,8 @@ done
 
 aiida-tasks compute apply
 
-# dft.scf.v1 pins this SSSP family (PSEUDO_FAMILY in tasks/dft_scf.py). Installed once, from the Materials
-# Cloud Archive. A failed download is not fatal: only dft.scf.v1 needs it, and it shows as unavailable
+# The dft.* tasks pin this SSSP family (PSEUDO_FAMILY in tasks/qe_common.py). Installed once, from the Materials
+# Cloud Archive. A failed download is not fatal: only the dft.* tasks need it, and they show as unavailable
 # (pseudo_family_missing) until the install succeeds. Re-run init or the command below to retry.
 SSSP_LABEL="SSSP/1.3/PBEsol/efficiency"
 if AIIDA_PROFILE="$PROFILE" aiida-pseudo list 2>/dev/null | grep -qF "$SSSP_LABEL"; then
@@ -76,7 +76,7 @@ if AIIDA_PROFILE="$PROFILE" aiida-pseudo list 2>/dev/null | grep -qF "$SSSP_LABE
 elif AIIDA_PROFILE="$PROFILE" aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency >/dev/null 2>&1; then
     echo "init: pseudo family '$SSSP_LABEL' installed"
 else
-    echo "init: WARNING: could not install '$SSSP_LABEL' (network?); dft.scf.v1 stays unavailable." >&2
+    echo "init: WARNING: could not install '$SSSP_LABEL' (network?); the dft.* tasks stay unavailable." >&2
     echo "init: retry with: aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency" >&2
 fi
 echo "init: done"

@@ -101,7 +101,7 @@ def test_example_policy_loads(policy):
     assert policy.tasks[f"{DFT}@1"].targets == ["local"]
 
 
-def test_example_policy_matches_the_four_tasks(policy):
+def test_example_policy_matches_the_tasks(policy):
     registry = _Registry(
         [
             make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
@@ -114,6 +114,20 @@ def test_example_policy_matches_the_four_tasks(policy):
             ),
             make_task(
                 DFT,
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                "dft.relax.v1",
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                "dft.bands.v1",
                 1,
                 targets=("local",),
                 quantities=("natoms", "calcjobs"),
@@ -324,6 +338,20 @@ def test_problems_empty_when_consistent(policy):
             make_task(EXAFS, 1, quantities=("feff_jobs", "calcjobs"), allowlisted_fields={}),
             make_task(
                 DFT,
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                "dft.relax.v1",
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                "dft.bands.v1",
                 1,
                 targets=("local",),
                 quantities=("natoms", "calcjobs"),

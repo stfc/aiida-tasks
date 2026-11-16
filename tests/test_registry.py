@@ -312,6 +312,12 @@ def test_view_shadowing_and_invalid_views_are_delisted():
 def test_installed_group_loads_the_in_repo_tasks():
     reg = Registry()
     ids = {task.id for task in reg.list()}
-    assert {"md.mlip.v1", "exafs.ensemble.v1", "dft.scf.v1"} <= ids, reg.delisted
+    assert {
+        "md.mlip.v1",
+        "exafs.ensemble.v1",
+        "dft.scf.v1",
+        "dft.relax.v1",
+        "dft.bands.v1",
+    } <= ids, reg.delisted
     for task in reg.list():
         assert reg.distribution(task)[0] == "aiida-tasks"

@@ -57,7 +57,7 @@ The MD task also needs the janus image. Build it once (it is not started by `up`
 docker compose -f deploy/docker-compose.yml --profile build build janus-image
 ```
 
-The DFT task (`dft.scf.v1`) needs the QE image, built from `deploy/qe/Dockerfile` (QE 7.4.1, MPICH, OpenMP,
+The DFT tasks (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`) need the QE image, built from `deploy/qe/Dockerfile` (QE 7.4.1, MPICH, OpenMP,
 ScaLAPACK, ELPA, GIPAW; CPU only). It is also built on demand and not started by `up`. The first build compiles
 QE and takes a while:
 

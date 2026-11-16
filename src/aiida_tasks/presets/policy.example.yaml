@@ -29,6 +29,14 @@ tasks:
     targets: [local]
     default_target: local
     limits: {natoms: 300, calcjobs: 1}
+  dft.relax.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 6}  # calcjobs is an upper bound: an initial relax and up to 5 rounds
+  dft.bands.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 2}  # an SCF run and a bands run
   script.shell.v1@1:
     targets: [local]
     default_target: local
