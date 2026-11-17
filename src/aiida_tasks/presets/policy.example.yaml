@@ -21,6 +21,11 @@ tasks:
     default_target: local
     limits: {natoms: 200, steps: 100000, calcjobs: 1}
     allow: {model: [mace-mp-0-medium]}
+  mlip.singlepoint.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 1}
+    allow: {model: [mace-mp-0-medium]}
   exafs.ensemble.v1@1:
     targets: [local]
     default_target: local

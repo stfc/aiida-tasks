@@ -62,6 +62,7 @@ class Case:
 
 CASES: dict[str, Case] = {
     "mlip.md.v1": Case(atoms=_silicon, fixtures=("dummy_model",)),
+    "mlip.singlepoint.v1": Case(atoms=_silicon, fixtures=("dummy_model",)),
     "dft.scf.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "dft.relax.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "dft.bands.v1": Case(atoms=_silicon, fixtures=("sssp",)),

@@ -313,6 +313,7 @@ def test_installed_group_loads_the_in_repo_tasks():
     reg = Registry()
     ids = {task.id for task in reg.list()}
     assert {
+        "mlip.singlepoint.v1",
         "mlip.md.v1",
         "exafs.ensemble.v1",
         "dft.scf.v1",

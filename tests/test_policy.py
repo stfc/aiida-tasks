@@ -106,6 +106,13 @@ def test_example_policy_matches_the_tasks(policy):
         [
             make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
             make_task(
+                "mlip.singlepoint.v1",
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={"model": "model"},
+            ),
+            make_task(
                 EXAFS,
                 1,
                 targets=("local", "scarf"),
@@ -335,6 +342,13 @@ def test_problems_empty_when_consistent(policy):
     registry = _Registry(
         [
             make_task(MD, 1, quantities=("natoms", "steps", "calcjobs")),
+            make_task(
+                "mlip.singlepoint.v1",
+                1,
+                targets=("local",),
+                quantities=("natoms", "calcjobs"),
+                allowlisted_fields={"model": "model"},
+            ),
             make_task(EXAFS, 1, quantities=("feff_jobs", "calcjobs"), allowlisted_fields={}),
             make_task(
                 DFT,
