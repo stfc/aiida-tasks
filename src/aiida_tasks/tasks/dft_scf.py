@@ -65,7 +65,7 @@ class DftScfTask(PwTask):
         "Self-consistent field DFT energy of a structure with Quantum ESPRESSO pw.x, with the "
         "balanced protocol and the SSSP 1.3 PBEsol efficiency pseudopotentials. Runs on the local "
         "target only. structure is {mp_id}, {cif}, {uuid}, or {step, output} of an earlier step "
-        "that outputs a StructureData, for example md.mlip.v1's final_structure. mpi_procs sets "
+        "that outputs a StructureData, for example mlip.md.v1's final_structure. mpi_procs sets "
         "the MPI ranks (default: the target's resources for pw). omp_threads sets OpenMP threads "
         "per rank (default: not set). The SSSP pseudopotential family must be installed in the "
         "profile, or the task is unavailable. Headline: total_energy (eV) and fermi_energy (eV). "

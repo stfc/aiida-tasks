@@ -62,7 +62,7 @@ def _tokens(base):
 
 def _argv(tmp_path) -> dict[str, list[str]]:
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {}}]}))
+    plan.write_text(json.dumps({"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {}}]}))
     return {
         "search": ["search"],
         "propose": ["propose", str(plan)],
@@ -180,12 +180,12 @@ def test_view_rejects_a_parameter_without_a_value(config, clients):
 def test_propose_reads_plan_file(config, clients, tmp_path):
     config_path, _ = config
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {}}]}))
+    plan.write_text(json.dumps({"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {}}]}))
     result = CliRunner().invoke(main, ["--config", str(config_path), "propose", str(plan)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["method"] == "propose_run"
-    assert payload["args"][0]["steps"][0]["task_id"] == "md.mlip.v1"
+    assert payload["args"][0]["steps"][0]["task_id"] == "mlip.md.v1"
 
 
 def test_propose_rejects_invalid_plan(config, clients, tmp_path):
@@ -355,9 +355,9 @@ def _collect(task, settings):
 
 def test_doctor_reports_a_missing_role_code_by_target_and_role():
     local = TargetConfig(name="local", computer="localhost", codes={})
-    task = FakeTask("md.mlip.v1", 1, ("local",), code_roles=("janus",))
+    task = FakeTask("mlip.md.v1", 1, ("local",), code_roles=("janus",))
     [(name, ok, detail)] = _collect(task, _settings_with(local))
-    assert name == "task md.mlip.v1@1 on local"
+    assert name == "task mlip.md.v1@1 on local"
     assert ok is False
     assert "'local'" in detail and "'janus'" in detail
 
@@ -365,12 +365,12 @@ def test_doctor_reports_a_missing_role_code_by_target_and_role():
 def test_doctor_reports_preflight_errors_and_passes_warnings():
     local = TargetConfig(name="local", computer="localhost", codes={"janus": "janus@localhost"})
     failing = FakeTask(
-        "md.mlip.v1", 1, ("local",), code_roles=("janus",), issues=[Issue(code="x", message="no")]
+        "mlip.md.v1", 1, ("local",), code_roles=("janus",), issues=[Issue(code="x", message="no")]
     )
     [(_, ok, detail)] = _collect(failing, _settings_with(local))
     assert (ok, detail) == (False, "no")
     warning = FakeTask(
-        "md.mlip.v1",
+        "mlip.md.v1",
         1,
         ("local",),
         code_roles=("janus",),

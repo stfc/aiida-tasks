@@ -19,13 +19,13 @@ def _full_record(plan_id: str = "plan_000000000001") -> PlanRecord:
         correlation_id="corr-1",
         spec={
             "steps": [
-                {"task_id": "md.mlip.v1", "version": 1, "inputs": {"n": 3}, "target": "local"},
+                {"task_id": "mlip.md.v1", "version": 1, "inputs": {"n": 3}, "target": "local"},
                 {"task_id": "exafs.ensemble.v1", "version": 2, "inputs": {"k": [1.5, None]}},
             ],
             "correlation_id": "corr-1",
             "supersedes": "plan_0000000000ff",
         },
-        resolved=[{"index": 0, "task_id": "md.mlip.v1", "version": 1, "fingerprint": "f0"}],
+        resolved=[{"index": 0, "task_id": "mlip.md.v1", "version": 1, "fingerprint": "f0"}],
         structures={
             "0": {
                 "source": {"mp_id": "mp-13"},
@@ -120,7 +120,7 @@ def test_list_filters(store):
             plan_id="plan_000000000001",
             state="running",
             created="2026-01-01T00:00:00+00:00",
-            spec={"steps": [{"task_id": "md.mlip.v1"}]},
+            spec={"steps": [{"task_id": "mlip.md.v1"}]},
         )
     )
     store.create(
@@ -128,7 +128,7 @@ def test_list_filters(store):
             plan_id="plan_000000000002",
             state="finished",
             created="2026-02-01T00:00:00+00:00",
-            spec={"steps": [{"task_id": "md.mlip.v1"}, {"task_id": "exafs.ensemble.v1"}]},
+            spec={"steps": [{"task_id": "mlip.md.v1"}, {"task_id": "exafs.ensemble.v1"}]},
         )
     )
     store.create(
@@ -157,7 +157,7 @@ def test_list_filters(store):
         "plan_000000000002",
         "plan_000000000003",
     ]
-    assert ids(store.list(task_id="md.mlip.v1", states=["finished"])) == ["plan_000000000002"]
+    assert ids(store.list(task_id="mlip.md.v1", states=["finished"])) == ["plan_000000000002"]
     assert ids(store.list(since="2026-02-01T00:00:00+00:00")) == [
         "plan_000000000002",
         "plan_000000000003",

@@ -50,7 +50,7 @@ INPUTS_HELP = (
 
 
 class ProposeStep(StepSpec):
-    task_id: str = Field(description="Task ID from search_tasks, e.g. 'md.mlip.v1'.")
+    task_id: str = Field(description="Task ID from search_tasks, e.g. 'mlip.md.v1'.")
     version: int = Field(
         description="Task version from search_tasks. Required: a plan always names the exact "
         "version, and approval refuses a step whose task has changed since the proposal."
@@ -135,7 +135,7 @@ CHECK_DESCRIPTION = (
     "events to see what changed. next_actions says what to do now for this state and pause, "
     "and it is the guidance to follow; the usage and examples of each task come from "
     "search_tasks. Quote every value from an envelope with its PK, using its cite string (for "
-    "example 'md.mlip.v1 pk=1234')."
+    "example 'mlip.md.v1 pk=1234')."
 )
 
 GET_PROPOSAL_DESCRIPTION = (

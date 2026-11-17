@@ -123,7 +123,7 @@ class DftRelaxTask(PwTask):
         "then variable-cell relaxations until the cell and positions stop changing (at most "
         f"{MAX_META_ITERATIONS} rounds). Runs on the local target only. structure is {{mp_id}}, "
         "{cif}, {uuid}, or {step, output} of an earlier step that outputs a StructureData, for "
-        "example md.mlip.v1's final_structure. relax_type is positions_cell (default: atoms and "
+        "example mlip.md.v1's final_structure. relax_type is positions_cell (default: atoms and "
         "cell) or positions (fixed cell). mpi_procs sets the MPI ranks (default: the target's "
         "resources for pw). omp_threads sets OpenMP threads per rank (default: not set). The "
         "SSSP pseudopotential family must be installed in the profile, or the task is "

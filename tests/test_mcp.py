@@ -39,11 +39,11 @@ class FakeBackend:
         self.calls.append(("search_tasks", query))
         return [
             TaskInfo(
-                id="md.mlip.v1",
+                id="mlip.md.v1",
                 version=1,
                 description="MLIP molecular dynamics",
                 usage="Runs MD with the MLIP; chain it into the EXAFS task.",
-                examples=[{"task_id": "md.mlip.v1", "version": 1, "inputs": {"steps": 100}}],
+                examples=[{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}],
                 fingerprint="f" * 16,
                 targets=["gpu"],
                 input_schema={"type": "object"},
@@ -118,14 +118,14 @@ class FakeBackend:
                 plan_id=PLAN_ID,
                 state="running",
                 created="2026-11-05T10:00:00",
-                task_ids=["md.mlip.v1"],
+                task_ids=["mlip.md.v1"],
                 correlation_id="none",
             )
         ]
 
     def get_result(self, uuid: str) -> Envelope:
         self.calls.append(("get_result", uuid))
-        return Envelope(task_id="md.mlip.v1", task_version=1, uuid=uuid, pk=7, status="finished")
+        return Envelope(task_id="mlip.md.v1", task_version=1, uuid=uuid, pk=7, status="finished")
 
     def get_view(self, uuid: str, name: str, params: dict[str, Any] | None = None):
         self.calls.append(("get_view", (uuid, name, params)))
@@ -146,7 +146,7 @@ def _plan_args() -> dict[str, Any]:
     return {
         "steps": [
             {
-                "task_id": "md.mlip.v1",
+                "task_id": "mlip.md.v1",
                 "version": 1,
                 "inputs": {"structure": {"mp_id": "mp-13"}, "steps": 100},
             },
@@ -210,7 +210,7 @@ def test_the_guide_prompt_lists_every_task_with_its_usage_and_the_pause_guidance
     names, prompt = _run(FakeBackend(), body)
     assert names == ["aiida_tasks_guide"]
     text = prompt.messages[0].content.text
-    assert "md.mlip.v1" in text
+    assert "mlip.md.v1" in text
     assert "exafs.ensemble.v1" in text
     assert "Runs MD with the MLIP; chain it into the EXAFS task." in text
     assert '"steps": 100' in text
@@ -313,7 +313,7 @@ def test_read_tools_forward_arguments():
         await client.call_tool("check", {"plan_id": PLAN_ID})
         await client.call_tool(
             "list_chains",
-            {"states": ["paused"], "task_id": "md.mlip.v1", "active": True},
+            {"states": ["paused"], "task_id": "mlip.md.v1", "active": True},
         )
         return await client.call_tool("get_result", {"uuid": "abc-123"})
 
@@ -321,7 +321,7 @@ def test_read_tools_forward_arguments():
     assert result.structured_content["pk"] == 7
     assert backend.calls[0] == ("search_tasks", "md")
     assert backend.calls[1] == ("check", PLAN_ID)
-    assert backend.calls[2] == ("list_chains", (["paused"], "md.mlip.v1", None, True))
+    assert backend.calls[2] == ("list_chains", (["paused"], "mlip.md.v1", None, True))
     assert backend.calls[3] == ("get_result", "abc-123")
 
 

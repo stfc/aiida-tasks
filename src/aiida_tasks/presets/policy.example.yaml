@@ -16,7 +16,7 @@
 #   is MIT-licensed, while MACE-MATPES-0 and MACE-MH-1 are under the Academic Software License,
 #   so they stay off the list until the deployment is licensed for them.
 tasks:
-  md.mlip.v1@1:
+  mlip.md.v1@1:
     targets: [local]
     default_target: local
     limits: {natoms: 200, steps: 100000, calcjobs: 1}

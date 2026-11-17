@@ -63,7 +63,7 @@ def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
         steps=[
             ResolvedStep(
                 index=0,
-                task_id="md.mlip.v1",
+                task_id="mlip.md.v1",
                 version=1,
                 target="local",
                 inputs={"steps": 100, "supercell": [1, 1, 1]},
@@ -100,7 +100,7 @@ class FakeApi:
             steps=[
                 StepStatus(
                     index=0,
-                    task_id="md.mlip.v1",
+                    task_id="mlip.md.v1",
                     state="waiting",
                     failed_flags=["converged"] if state == "paused" else [],
                 )
@@ -115,7 +115,7 @@ class FakeApi:
         self._record("search_tasks", query)
         return [
             TaskInfo(
-                id="md.mlip.v1",
+                id="mlip.md.v1",
                 version=1,
                 description="MD with an MLIP",
                 fingerprint="f" * 16,
@@ -168,7 +168,7 @@ class FakeApi:
                 plan_id=PLAN_ID,
                 state=self.states[PLAN_ID],
                 created="2026-11-05T10:00:00+00:00",
-                task_ids=["md.mlip.v1"],
+                task_ids=["mlip.md.v1"],
                 correlation_id="corr-1",
             )
         ]
@@ -180,7 +180,7 @@ class FakeApi:
         if uuid != RESULT_UUID:
             raise TaskError([Issue(code="unknown_node", message=f"no node {uuid}")], status=404)
         return Envelope(
-            task_id="md.mlip.v1",
+            task_id="mlip.md.v1",
             task_version=1,
             uuid=uuid,
             pk=7,

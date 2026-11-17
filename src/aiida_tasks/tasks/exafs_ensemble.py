@@ -378,7 +378,7 @@ class ExafsEnsembleTask(Task):
     usage: ClassVar[str] = (
         "Ensemble-averaged EXAFS chi(k) and chi(R) from an MD trajectory: one FEFF calculation "
         "per selected frame and absorber site, averaged over frames. Usually chained after "
-        "md.mlip.v1, with trajectory {step: <index of that step>, output: traj_output}, or a "
+        "mlip.md.v1, with trajectory {step: <index of that step>, output: traj_output}, or a "
         "stored TrajectoryData given by {uuid}. absorber and edge have no defaults: set them. "
         "absorber is an element symbol (every atom of that element, e.g. Fe), 'Fe:0,1' (the 1st "
         "and 2nd Fe atoms), or 0-based atom indices (an int or a list of ints, counted after the "

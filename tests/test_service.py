@@ -115,7 +115,7 @@ def test_a_policy_entry_naming_an_unknown_target_stops_the_service(
     aiida_profile_clean, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(service, "AiiDAWorker", InlineWorker)
-    policy = "tasks:\n  md.mlip.v1@1:\n    targets: [scarf]\n    default_target: scarf\n"
+    policy = "tasks:\n  mlip.md.v1@1:\n    targets: [scarf]\n    default_target: scarf\n"
     with pytest.raises(ValueError, match="'scarf'.*not in the operator config"):
         build_service(_settings(tmp_path, policy=policy))
 

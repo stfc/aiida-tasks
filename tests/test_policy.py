@@ -10,7 +10,7 @@ from aiida_tasks.policy import Policy
 from aiida_tasks.task import Prediction, Task
 
 PRESET = Path(__file__).parent.parent / "src" / "aiida_tasks" / "presets" / "policy.example.yaml"
-MD = "md.mlip.v1"
+MD = "mlip.md.v1"
 EXAFS = "exafs.ensemble.v1"
 DFT = "dft.scf.v1"
 SCRIPT = "script.shell.v1"
@@ -145,7 +145,7 @@ def test_example_policy_matches_the_tasks(policy):
     assert policy.problems(registry) == []
 
 
-@pytest.mark.parametrize("key", ["md.mlip.v1", "md.mlip.v1@latest", "md.mlip.v1@1.0"])
+@pytest.mark.parametrize("key", ["mlip.md.v1", "mlip.md.v1@latest", "mlip.md.v1@1.0"])
 def test_policy_key_must_name_an_integer_version(tmp_path, key):
     path = tmp_path / "policy.yaml"
     path.write_text(f"tasks:\n  '{key}':\n    targets: [local]\n    default_target: local\n")
@@ -155,7 +155,7 @@ def test_policy_key_must_name_an_integer_version(tmp_path, key):
 
 def test_default_target_must_be_one_of_targets(tmp_path):
     path = tmp_path / "policy.yaml"
-    path.write_text("tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default_target: scarf\n")
+    path.write_text("tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default_target: scarf\n")
     with pytest.raises(ValidationError, match="default target"):
         Policy.load(path)
 
@@ -163,7 +163,7 @@ def test_default_target_must_be_one_of_targets(tmp_path):
 def test_negative_limit_is_rejected(tmp_path):
     path = tmp_path / "policy.yaml"
     path.write_text(
-        "tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default_target: local\n"
+        "tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default_target: local\n"
         "    limits: {natoms: -1}\n"
     )
     with pytest.raises(ValidationError, match="must not be negative"):
@@ -176,8 +176,8 @@ def test_negative_limit_is_rejected(tmp_path):
         "hosted: false\n",
         "models: {}\n",
         "concurrency: {local: 1}\n",
-        "tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default: local\n",
-        "tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default_target: local\n"
+        "tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default: local\n",
+        "tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default_target: local\n"
         "    max_natoms: 5\n",
     ],
 )
@@ -203,7 +203,7 @@ def test_entry_is_keyed_by_version(policy):
         policy.entry(MD, 2)
     (issue,) = excinfo.value.issues
     assert issue.code == "task_not_in_policy"
-    assert "md.mlip.v1@2" in issue.message
+    assert "mlip.md.v1@2" in issue.message
     assert issue.hint
 
 
@@ -292,7 +292,7 @@ def test_value_outside_allowlist_is_an_error_with_hint(policy):
 
 def test_missing_allowlist_is_an_error(tmp_path):
     path = tmp_path / "policy.yaml"
-    path.write_text("tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default_target: local\n")
+    path.write_text("tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default_target: local\n")
     policy = Policy.load(path)
     issues = policy.check_step(make_task(MD, 1), "local", Inputs(), Prediction())
     assert _codes(issues) == ["allowlist_missing"]
@@ -367,12 +367,12 @@ def test_problems_reports_each_mismatch(tmp_path):
     path = tmp_path / "policy.yaml"
     path.write_text(
         "tasks:\n"
-        "  md.mlip.v1@1:\n"
+        "  mlip.md.v1@1:\n"
         "    targets: [local, lumi]\n"
         "    default_target: local\n"
         "    limits: {natoms: 200, bogus: 1}\n"
         "    allow: {model: [x], unused: [y]}\n"
-        "  md.mlip.v1@9:\n"
+        "  mlip.md.v1@9:\n"
         "    targets: [local]\n"
         "    default_target: local\n"
     )
@@ -382,13 +382,13 @@ def test_problems_reports_each_mismatch(tmp_path):
     assert any("'bogus'" in p for p in problems)
     assert any("'unused'" in p for p in problems)
     assert any("'lumi'" in p for p in problems)
-    assert any("md.mlip.v1@9" in p and "not loaded" in p for p in problems)
+    assert any("mlip.md.v1@9" in p and "not loaded" in p for p in problems)
     assert len(problems) == 4
 
 
 def test_problems_reports_missing_allowlist(tmp_path):
     path = tmp_path / "policy.yaml"
-    path.write_text("tasks:\n  md.mlip.v1@1:\n    targets: [local]\n    default_target: local\n")
+    path.write_text("tasks:\n  mlip.md.v1@1:\n    targets: [local]\n    default_target: local\n")
     policy = Policy.load(path)
     problems = policy.problems(_Registry([make_task(MD, 1, targets=("local",))]))
     assert any("'model'" in p and "missing" in p for p in problems)

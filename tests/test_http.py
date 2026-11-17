@@ -20,7 +20,7 @@ from aiida_tasks.transports.http import create_app
 AGENT = {"Authorization": "Bearer agent-secret"}
 APPROVER = {"Authorization": "Bearer approver-secret"}
 BAD = {"Authorization": "Bearer nope"}
-PLAN_BODY = {"steps": [{"task_id": "md.mlip.v1", "version": 1, "inputs": {"steps": 100}}]}
+PLAN_BODY = {"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}]}
 DOCS_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
 BODIES = {
@@ -149,7 +149,7 @@ def test_step_missing_its_version_is_rejected(client, core):
     response = client.post(
         "/propose_run",
         headers=AGENT,
-        json={"steps": [{"task_id": "md.mlip.v1", "inputs": {}}]},
+        json={"steps": [{"task_id": "mlip.md.v1", "inputs": {}}]},
     )
     assert response.status_code == 422
     assert response.json()["errors"][0]["field"] == "steps.0.version"
@@ -158,19 +158,19 @@ def test_step_missing_its_version_is_rejected(client, core):
 
 def test_happy_path_passes_arguments_to_the_api(client, core):
     response = client.post("/search_tasks", headers=AGENT, json={"query": "md"})
-    assert response.json()[0]["id"] == "md.mlip.v1"
+    assert response.json()[0]["id"] == "mlip.md.v1"
     assert core.calls[-1] == ("search_tasks", ("md",), {})
 
     response = client.get(
         "/plans",
         headers=AGENT,
-        params={"states": ["running", "paused"], "task_id": "md.mlip.v1", "active": "true"},
+        params={"states": ["running", "paused"], "task_id": "mlip.md.v1", "active": "true"},
     )
     assert response.status_code == 200
     _, _, kwargs = core.calls[-1]
     assert kwargs == {
         "states": ["running", "paused"],
-        "task_id": "md.mlip.v1",
+        "task_id": "mlip.md.v1",
         "since": None,
         "active": True,
     }

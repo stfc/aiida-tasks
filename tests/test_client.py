@@ -55,7 +55,7 @@ def _asgi_transport(app, sent: list[tuple[str, str]] | None = None) -> httpx.Moc
 
 
 def _plan() -> PlanSpec:
-    return PlanSpec(steps=[StepSpec(task_id="md.mlip.v1", version=1, inputs={"steps": 100})])
+    return PlanSpec(steps=[StepSpec(task_id="mlip.md.v1", version=1, inputs={"steps": 100})])
 
 
 SAMPLE_CALLS = {
@@ -123,7 +123,7 @@ def test_each_method_sends_the_operations_verb_and_path(app, core, op):
 def test_search_tasks_returns_task_info(agent, core):
     tasks = agent.search_tasks("md")
     assert all(isinstance(task, TaskInfo) for task in tasks)
-    assert tasks[0].id == "md.mlip.v1"
+    assert tasks[0].id == "mlip.md.v1"
     assert core.calls[-1][1] == ("md",)
 
 
@@ -146,11 +146,11 @@ def test_check_and_get_proposal_return_their_models(agent):
 
 
 def test_list_chains_sends_filters(agent, core):
-    chains = agent.list_chains(states=["running", "paused"], task_id="md.mlip.v1", active=True)
+    chains = agent.list_chains(states=["running", "paused"], task_id="mlip.md.v1", active=True)
     assert all(isinstance(chain, ChainSummary) for chain in chains)
     assert core.calls[-1][2] == {
         "states": ["running", "paused"],
-        "task_id": "md.mlip.v1",
+        "task_id": "mlip.md.v1",
         "since": None,
         "active": True,
     }

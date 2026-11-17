@@ -34,7 +34,7 @@ testing = ["pytest>=8", "pytest-asyncio"]
 aiida-tasks = "aiida_tasks.transports.cli:main"
 
 [project.entry-points."aiida_tasks.tasks"]
-"md.mlip.v1" = "aiida_tasks.tasks.md_mlip:MdMlipTask"
+"mlip.md.v1" = "aiida_tasks.tasks.mlip_md:MlipMdTask"
 "exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
 "dft.scf.v1" = "aiida_tasks.tasks.dft_scf:DftScfTask"
 "dft.relax.v1" = "aiida_tasks.tasks.dft_relax:DftRelaxTask"

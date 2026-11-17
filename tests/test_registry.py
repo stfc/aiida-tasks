@@ -74,31 +74,31 @@ def _fingerprint_of(task_cls, dist=None):
 def test_loads_tasks_and_requires_explicit_version():
     reg = Registry(
         entries=[
-            _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
-            _EntryPoint("md.mlip.v2", _task("md.mlip.v1", 2)),
+            _EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1)),
+            _EntryPoint("mlip.md.v2", _task("mlip.md.v1", 2)),
             _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
         ]
     )
-    assert reg.get("md.mlip.v1", 2).version == 2
-    assert reg.get("md.mlip.v1", 1).version == 1
+    assert reg.get("mlip.md.v1", 2).version == 2
+    assert reg.get("mlip.md.v1", 1).version == 1
     assert [(t.id, t.version) for t in reg.list()] == [
         ("exafs.ensemble.v1", 1),
-        ("md.mlip.v1", 1),
-        ("md.mlip.v1", 2),
+        ("mlip.md.v1", 1),
+        ("mlip.md.v1", 2),
     ]
     assert reg.delisted == {}
     with pytest.raises(TypeError):
-        reg.get("md.mlip.v1")
+        reg.get("mlip.md.v1")
 
 
 def test_unknown_task_and_version_raise_task_error_with_hints():
-    reg = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
+    reg = Registry(entries=[_EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1))])
     with pytest.raises(TaskError) as unknown:
         reg.get("nope.v1", 1)
     assert unknown.value.status == 404
     assert unknown.value.issues[0].code == "unknown_task"
     with pytest.raises(TaskError) as bad_version:
-        reg.get("md.mlip.v1", 9)
+        reg.get("mlip.md.v1", 9)
     assert bad_version.value.status == 404
     assert bad_version.value.issues[0].code == "unknown_task_version"
     assert bad_version.value.issues[0].hint
@@ -147,8 +147,8 @@ def test_invalid_task_classes_are_delisted():
 def test_shadowing_delists_both_entry_points_and_loads_neither():
     reg = Registry(
         entries=[
-            _EntryPoint("first", _task("md.mlip.v1", 1)),
-            _EntryPoint("second", _task("md.mlip.v1", 1)),
+            _EntryPoint("first", _task("mlip.md.v1", 1)),
+            _EntryPoint("second", _task("mlip.md.v1", 1)),
             _EntryPoint("other", _task("x.v1", 1)),
         ]
     )
@@ -156,22 +156,22 @@ def test_shadowing_delists_both_entry_points_and_loads_neither():
     assert "duplicate" in reg.delisted["first"]
     assert [t.id for t in reg.list()] == ["x.v1"]
     with pytest.raises(TaskError) as excinfo:
-        reg.get("md.mlip.v1", 1)
+        reg.get("mlip.md.v1", 1)
     assert excinfo.value.issues[0].code == "unknown_task"
 
 
 def test_fingerprint_is_stable_across_registries():
-    entries = [_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1), dist=_Dist("aiida-tasks", "1"))]
+    entries = [_EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1), dist=_Dist("aiida-tasks", "1"))]
     first = Registry(entries=entries)
     second = Registry(entries=entries)
-    task = first.get("md.mlip.v1", 1)
-    assert first.fingerprint(task) == second.fingerprint(second.get("md.mlip.v1", 1))
+    task = first.get("mlip.md.v1", 1)
+    assert first.fingerprint(task) == second.fingerprint(second.get("mlip.md.v1", 1))
     assert len(first.fingerprint(task)) == 64
 
 
 def test_fingerprint_ignores_method_bodies():
-    before = _fingerprint_of(_task("md.mlip.v1", 1, build_inputs=lambda self, i, c: 1))
-    after = _fingerprint_of(_task("md.mlip.v1", 1, build_inputs=lambda self, i, c: 2))
+    before = _fingerprint_of(_task("mlip.md.v1", 1, build_inputs=lambda self, i, c: 1))
+    after = _fingerprint_of(_task("mlip.md.v1", 1, build_inputs=lambda self, i, c: 2))
     assert before == after
 
 
@@ -192,9 +192,9 @@ def test_fingerprint_ignores_method_bodies():
     ],
 )
 def test_fingerprint_changes_with_each_declared_field(attr, value):
-    base = _fingerprint_of(_task("md.mlip.v1", 1, quantities=("natoms",), pins={}))
+    base = _fingerprint_of(_task("mlip.md.v1", 1, quantities=("natoms",), pins={}))
     changed = _fingerprint_of(
-        _task("md.mlip.v1", 1, **{"quantities": ("natoms",), "pins": {}, attr: value})
+        _task("mlip.md.v1", 1, **{"quantities": ("natoms",), "pins": {}, attr: value})
     )
     assert changed != base
 
@@ -204,19 +204,19 @@ def test_fingerprint_changes_with_each_declared_field(attr, value):
     [_Dist("aiida-tasks", "2"), _Dist("other-plugin", "1")],
 )
 def test_fingerprint_changes_with_distribution(dist):
-    base = _fingerprint_of(_task("md.mlip.v1", 1), dist=_Dist("aiida-tasks", "1"))
-    assert _fingerprint_of(_task("md.mlip.v1", 1), dist=dist) != base
+    base = _fingerprint_of(_task("mlip.md.v1", 1), dist=_Dist("aiida-tasks", "1"))
+    assert _fingerprint_of(_task("mlip.md.v1", 1), dist=dist) != base
 
 
 def test_entry_point_without_dist_falls_back_to_unknown_distribution():
-    reg = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1))])
-    assert reg.distribution(reg.get("md.mlip.v1", 1)) == ("unknown", "0")
+    reg = Registry(entries=[_EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1))])
+    assert reg.distribution(reg.get("mlip.md.v1", 1)) == ("unknown", "0")
 
 
 def test_taskset_hash_is_sha256_of_sorted_id_version_fingerprint_lines():
     reg = Registry(
         entries=[
-            _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
+            _EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1)),
             _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
         ]
     )
@@ -226,7 +226,7 @@ def test_taskset_hash_is_sha256_of_sorted_id_version_fingerprint_lines():
 
 def test_taskset_hash_is_order_independent():
     entries = [
-        _EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1)),
+        _EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1)),
         _EntryPoint("exafs.ensemble.v1", _task("exafs.ensemble.v1", 1)),
     ]
     assert (
@@ -236,9 +236,9 @@ def test_taskset_hash_is_order_independent():
 
 
 def test_taskset_hash_changes_when_only_a_fingerprint_changes():
-    before = Registry(entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1, quantities=()))])
+    before = Registry(entries=[_EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1, quantities=()))])
     after = Registry(
-        entries=[_EntryPoint("md.mlip.v1", _task("md.mlip.v1", 1, quantities=("natoms",)))]
+        entries=[_EntryPoint("mlip.md.v1", _task("mlip.md.v1", 1, quantities=("natoms",)))]
     )
     assert before.taskset_hash != after.taskset_hash
 
@@ -313,7 +313,7 @@ def test_installed_group_loads_the_in_repo_tasks():
     reg = Registry()
     ids = {task.id for task in reg.list()}
     assert {
-        "md.mlip.v1",
+        "mlip.md.v1",
         "exafs.ensemble.v1",
         "dft.scf.v1",
         "dft.relax.v1",
