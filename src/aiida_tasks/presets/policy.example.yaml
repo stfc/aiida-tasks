@@ -26,6 +26,11 @@ tasks:
     default_target: local
     limits: {natoms: 300, calcjobs: 1}
     allow: {model: [mace-mp-0-medium]}
+  mlip.relax.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {natoms: 300, calcjobs: 1}
+    allow: {model: [mace-mp-0-medium]}
   exafs.ensemble.v1@1:
     targets: [local]
     default_target: local

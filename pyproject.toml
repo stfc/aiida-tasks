@@ -35,6 +35,7 @@ aiida-tasks = "aiida_tasks.transports.cli:main"
 
 [project.entry-points."aiida_tasks.tasks"]
 "mlip.singlepoint.v1" = "aiida_tasks.tasks.mlip_singlepoint:MlipSinglepointTask"
+"mlip.relax.v1" = "aiida_tasks.tasks.mlip_relax:MlipRelaxTask"
 "mlip.md.v1" = "aiida_tasks.tasks.mlip_md:MlipMdTask"
 "exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
 "dft.scf.v1" = "aiida_tasks.tasks.dft_scf:DftScfTask"
