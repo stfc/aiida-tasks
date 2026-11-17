@@ -72,7 +72,7 @@ To add or change a task over a WorkChain or CalcJob, use the `add-workchain-task
   needs no version bump. Each example validates against `input_model`.
 - Derived structures (a supercell) are the kernel's job, through `derive_structure` and
   `derive_prediction`; see `docs/handoff.md` section 6.3.
-- The daemon env never imports torch, mace or janus calculators; the MD task only builds aiida-mlip inputs.
+- The daemon env never imports torch, mace or janus calculators; the `mlip.*` tasks only build aiida-mlip inputs.
 - `tests/test_conformance.py` runs every task the entry points load. A task whose examples need stored
   nodes or database state adds one `CASES` entry.
 

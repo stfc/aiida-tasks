@@ -115,7 +115,7 @@ nothing:
 
 ```yaml
 tasks:
-  md.mlip.v1@1:
+  mlip.md.v1@1:
     targets: [local]
     default_target: local
     limits: {natoms: 200, steps: 100000}
@@ -239,7 +239,7 @@ curl -fsS -H "Authorization: Bearer $AGENT" \
 | `init` exits non-zero | `docker compose ... logs init`. |
 | `permission denied ... docker.sock` in the daemon or service | Set `DOCKER_GID` to the host's docker group (`getent group docker`), then `up -d` again. |
 | Daemon exits with code 137 | Out of memory. Check `free -h` and `docker stats`; the host needs at least 8 GB free. Restart policy brings it back. |
-| `md.mlip.v1` is `unavailable` in `search_tasks` with a janus message | The janus image is not built (`--profile build build janus-image`), or its janus-core is outside aiida-mlip's range. `doctor` shows the same reason. |
+| `mlip.md.v1` is `unavailable` in `search_tasks` with a janus message | The janus image is not built (`--profile build build janus-image`), or its janus-core is outside aiida-mlip's range. `doctor` shows the same reason. |
 | A `dft.scf.v1` step fails at once with exit 305 (402 on the workchain) and `mpirun: command not found` in the calculation's `_scheduler-stderr.txt` | The daemon image has no MPI. It installs `deploy/mpirun-docker.sh` as `/usr/local/bin/mpirun`, which hands the rank count to `qe-docker`, and the ranks start inside the QE container. An image built before that change lacks it: rebuild (`docker compose $P build`) and `up -d`. Read it with `docker compose $P exec service verdi -p aiida-tasks calcjob outputcat <pk> _scheduler-stderr.txt`. |
 | A `dft.scf.v1` step fails with exit 305 and `Failed to verify GPU driver` (or `error in Message Passing (mp) module`, code 9035) | The code uses a GPU build of QE (the NVIDIA NGC image). Use the CPU image built from `deploy/qe/Dockerfile` (`aiida-tasks-qe:7.4.1`): build it (`--profile build build qe-image`), then re-run `init` so `compute apply` points `pw@localhost` at it (`docker compose $P up -d`). |
 | `dft.scf.v1` is `unavailable` with `pseudo_family_missing` | The SSSP family is not in the profile (`init` could not download it, or the profile is older than this step): `docker compose $P exec service aiida-pseudo install sssp -v 1.3 -x PBEsol -p efficiency`, or `docker compose $P run --rm init`. `search_tasks` and `doctor` pick it up within a minute (preflight is cached for 60 s). |

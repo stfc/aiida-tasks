@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, a service that plans, approves and runs AiiDA task chains
 
-Status: the kernel, six tasks, the EXAFS `series` view, and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `md.mlip.v1`, `exafs.ensemble.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, and `docs/openapi.json` is the HTTP contract.
+Status: the kernel, nine tasks, the EXAFS `series` view, and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, and `docs/openapi.json` is the HTTP contract.
 
 Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all the tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
 
@@ -84,7 +84,7 @@ The kernel is every module except `tasks/`, `transports/` and `presets/`. It nam
 
 The daemon environment installs aiida-core, aiida-mlip without its `[mace]` extra, aiida-feff with its dependencies (md-exafs, xraylarch, h5py, pymatgen), aiida-quantumespresso and aiida-shell. The rule is that nothing in this environment imports MLIP runtime code: no torch, no mace, no janus calculators. aiida-feff's scientific stack is allowed. The pure kernel modules (`models`, `task`, `resolved`, `config`, `policy`, `registry`, `lifecycle`, `plans`, `guidance`) import without AiiDA, so a client that never loads a profile can use them; `tests/test_import_isolation.py` checks this. Only `execution`, `planning`, `results`, `structure`, `compute` and the tasks import `aiida`.
 
-MACE runs in its own container, registered as an AiiDA `Code` that runs the janus CLI. The container pins `janus-core[mace]` to the same version range as the aiida-mlip release, because `md_kwargs` become janus CLI flags and a mismatch only shows up at runtime. The MD task's `preflight` runs `janus --version` in the container. On a mismatch the task is `unavailable` for that target, and `search_tasks` says why.
+MACE runs in its own container, registered as an AiiDA `Code` that runs the janus CLI. The container pins `janus-core[mace]` to the same version range as the aiida-mlip release, because `md_kwargs` become janus CLI flags and a mismatch only shows up at runtime. The `mlip.*` tasks' `preflight` runs `janus --version` in the container. On a mismatch the task is `unavailable` for that target, and `search_tasks` says why.
 
 Quantum ESPRESSO also runs in its own container: a CPU image built from `deploy/qe/Dockerfile`, registered as the `pw` code on the local computer (section 13).
 
@@ -235,7 +235,7 @@ Declarations, read by the kernel without running task code: `id`, `version`, `de
 | units | adapter | AiiDA `Float` nodes carry no units. `Task.units` is authoritative: each headline value takes its unit from it, and the kernel does not check units against the node. |
 | `targets`, `code_roles`, `optional_code_roles` | adapter | The targets the class may run on, and the role names it needs. The operator config maps roles to codes and resources per target. A task never names a code label, queue, partition or computer. |
 
-Task IDs name what is computed, not the engine. `md.mlip.v1` takes the MLIP family and model as enum inputs, restricted by policy; each family maps to a container `Code` in service config. If families later need different defaults or flags, the family moves into the ID. `exafs.ensemble.v1` matches aiida-feff's `TASK_ID`.
+Task IDs name what is computed, not the engine. `mlip.md.v1` takes the MLIP family and model as enum inputs, restricted by policy; each family maps to a container `Code` in service config. If families later need different defaults or flags, the family moves into the ID. `exafs.ensemble.v1` matches aiida-feff's `TASK_ID`.
 
 A version bumps on physics changes, never on refactors. Plans pin the version. The fingerprint (`registry.fingerprint`, a sha256) covers the declarations, `pins` and the plugin distribution's name and version: id, version, the input JSON schema, `output_types`, `quantities`, code roles, structure and supercell fields, `ref_fields`, `allowlisted_fields`, `targets`, `pins`, and the distribution. Approval is refused when it changed, and the agent proposes again, whether or not the version changed. So a plugin upgrade, or a change to a protocol or pseudo family held in `pins`, refuses old approvals on purpose. `dft.scf.v1`'s fingerprint changed without a version bump when its pinned inputs became keyed by builder path (6.6), with its inputs, outputs and physics unchanged.
 
@@ -267,14 +267,14 @@ To predict a chained derivation before its parent exists, a task overrides `deri
 ```json
 {
   "schema_version": 1,
-  "task_id": "md.mlip.v1",
+  "task_id": "mlip.md.v1",
   "task_version": 1,
   "uuid": "...",
   "pk": 1234,
   "status": "finished",
   "exit": {"code": 0, "message": null},
   "headline": {
-    "T_mean": {"value": 301.2, "unit": "K", "cite": "md.mlip.v1 pk=1234"}
+    "T_mean": {"value": 301.2, "unit": "K", "cite": "mlip.md.v1 pk=1234"}
   },
   "flags": {"completed": true, "n_frames_ok": true},
   "outputs": {"traj_output": "uuid"},
@@ -288,12 +288,31 @@ Every headline value is `{"value", "unit", "cite"}` with `cite = "<task_id> pk=<
 
 ### 6.5 The tasks
 
-**`md.mlip.v1`** (`md_mlip.py`). MACE MD through aiida-mlip's `MD` CalcJob, in the janus container. Targets `local` and `scarf`, role `janus`. Quantities `natoms`, `steps`, `stored_bytes`, `calcjobs`. Outputs include `traj_output` (`TrajectoryData`) and `final_structure` (`StructureData`).
+The four MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and mirror the `dft.*` tasks: the family names the method, the second part what is computed. Each runs one aiida-mlip CalcJob in the janus container behind the `janus` code role, with the model allowlisted (`mace-mp-0-medium`, from `MODEL_REGISTRY`). Headlines that read janus results take the `<arch>_energy`, `<arch>_forces` and `<arch>_stress` keys of `results_dict`, and units follow `dft.relax.v1` (eV, eV/Å, GPa, Å^3).
+
+**`mlip.singlepoint.v1`** (`mlip_singlepoint.py`). MACE single point through aiida-mlip's `Singlepoint` (`mlip.sp`) CalcJob, the counterpart of `dft.scf.v1`. Target `local` only. Quantities `natoms`, `calcjobs`. Headlines `total_energy`, `max_force` (the largest atomic force) and `pressure` (minus the mean of the stress diagonal; absent when janus computed no stress). Flag `completed`.
+
+**`mlip.md.v1`** (`mlip_md.py`). MACE MD through aiida-mlip's `MD` CalcJob, in the janus container. Targets `local` and `scarf`, role `janus`. Quantities `natoms`, `steps`, `stored_bytes`, `calcjobs`. Outputs include `traj_output` (`TrajectoryData`) and `final_structure` (`StructureData`).
 
 - `structure`: the tagged union in section 9.
 - `supercell: [a, b, c]`, default `[1, 1, 1]`. MP primitive cells are often too small for MD, so the agent is expected to set this, and the approval card shows the resulting atom count.
 - `traj_every` and `stats_every`, always set by the adapter, so the frame count never depends on an unverified janus default.
 - ensemble, temperature, steps, timestep, model (allowlisted).
+
+**`mlip.relax.v1`** (`mlip_relax.py`). MACE geometry relaxation through aiida-mlip's `GeomOpt` (`mlip.opt`) CalcJob, the counterpart of `dft.relax.v1`, with the same `relax_type` and headline names. Target `local` only. Quantities `natoms`, `calcjobs`. Outputs include `final_structure` (`StructureData`) and `traj_output` (`TrajectoryData`).
+
+- `structure`: the tagged union in section 9. A later step takes `{step, output: final_structure}`.
+- `relax_type`: `positions_cell` (default; `opt_cell_fully`, janus's `FrechetCellFilter`) or `positions` (fixed cell). The adapter always sets `opt_cell_fully`. For `positions_cell` the predicted structure has no cell.
+- `fmax` (eV/Å, default 0.01) and `steps` (default 500), and model (allowlisted). janus's own default `fmax` of 0.1 is too loose for phonons.
+- Headlines `total_energy`, `volume`, `max_force` (the largest atomic force of the final structure) and `pressure`. The flag `converged` compares the `Max force` line janus logs, the quantity its optimiser tested and which includes the cell degrees of freedom under `positions_cell`, with `fmax`. It is null when the log has no such line. janus only warns when it stops short of `fmax`, so the flag reads the log; the logged value is in `extra.log_max_force`.
+
+**`mlip.phonon.v1`** (`mlip_phonon.py`). MACE phonons by finite displacements through aiida-mlip's `Phonons` (`mlip.ph`) CalcJob, in the janus container. Target `local` only, role `janus`. Quantities `natoms` (the displaced supercell's atoms, primitive atoms times the supercell's repeat count), `calcjobs`. Outputs include `band_structure`, `force_constants` and `phonon_output`.
+
+- `structure`: the primitive cell. The kernel does not derive a supercell, because janus builds the displaced supercells itself.
+- `supercell: [a, b, c]`, required, with no default. `displacement` in Å (default 0.01), and model (allowlisted).
+- The plugin needs every boolean input set, so the adapter pins them: `bands` on, `dos` and `pdos` off, `symmetrize` off, `no_hdf5` off (force constants go to HDF5, not `results_dict`), and `n_qpoints` 51. The band path is always the automatic one.
+- janus-core writes the band structure as HDF5 (`aiida-auto_bands.hdf5`) with `no_hdf5` off, plain yaml with it on, and compressed yaml in older releases; the headlines read all three by the file's first bytes. aiida-mlip main's parser only looked for the compressed file until the fix that retrieves all three, so a phonon run on an older aiida-mlip ends with exit 11 and no `band_structure`.
+- Headlines `supercell` (the repeats janus used), `min_frequency` (THz) and `imaginary_modes`, the number of band frequencies below -0.1 THz over every q-point and band. A small negative frequency at the zone centre is numerical noise, so the tolerance sits above it. The flag `stable` is true when there are no imaginary modes, and null when the band file is missing.
 
 **`exafs.ensemble.v1`** (`exafs_ensemble.py`). aiida-feff's `feff.ensemble` workchain. Targets `local` and `scarf`, roles `feff` and `python` (optional). Quantities `feff_jobs`, `stored_bytes`, `calcjobs`.
 
@@ -315,9 +334,9 @@ Known gaps in the hand-over between the two steps:
 
 **`script.shell.v1`** (`script_shell.py`). The custom-scripts route, with no backend abstraction: a `WorkChainTask` over aiida-shell's `ShellJob` (a CalcJob, so `options_paths = {"script": ("",)}`). The executable is the code the operator maps to the `script` role on a target, so the agent never names a program, and the registered code is the trust boundary. The task bounds the shape of its inputs: at most 32 arguments, each at most 512 printable characters, with `{structure}` the only brace expression (it becomes the structure file name), no `<` or `>`, at most 16 plain output file names, and a wall-clock override capped at 24 h. A structure is required: it is written to `structure.xyz` as an unstored `SinglefileData` (extended XYZ), since `ShellJob` takes only `Data` nodes with a value or a file, not a `StructureData`. Outputs are `stdout`, `stderr` and one `SinglefileData` per requested file. The headline is `exit_status` only. The packaged preset registers `/bin/echo` as `script@localhost`; replace it with a vetted wrapper to run a real script.
 
-### 6.6 `WorkChainTask` and `qe_common`
+### 6.6 `WorkChainTask`, `qe_common` and `janus_common`
 
-`tasks/workchain.py` is the shared base for tasks over an AiiDA WorkChain (or one CalcJob), and `tasks/qe_common.py` holds the Quantum ESPRESSO pieces (the SSSP family `PSEUDO_FAMILY`, `pseudo_inputs` for pseudos and cutoffs, `pw_overrides`, `structure_issues` and `symbol_issues`, `preflight_issues`, `PW_BASE_PINS`, and `PwInputs` and `PwTask`, the base of the tasks that run `pw.x` on one structure: structure validation and prediction, the parallel settings and the `pw_builder` wrapper). `dft.scf.v1`, `dft.relax.v1` and `dft.bands.v1` are built on `PwTask`, and `script.shell.v1` on `WorkChainTask`. The base was written for the plugins that will follow (aiida-hubbard, aiida-muon, common-workflows, `PwRelax`), which share codes by role, scheduler options at one or more builder paths, a protocol, a structure, overrides and headline outputs.
+`tasks/workchain.py` is the shared base for tasks over an AiiDA WorkChain (or one CalcJob), and `tasks/qe_common.py` holds the Quantum ESPRESSO pieces (the SSSP family `PSEUDO_FAMILY`, `pseudo_inputs` for pseudos and cutoffs, `pw_overrides`, `structure_issues` and `symbol_issues`, `preflight_issues`, `PW_BASE_PINS`, and `PwInputs` and `PwTask`, the base of the tasks that run `pw.x` on one structure: structure validation and prediction, the parallel settings and the `pw_builder` wrapper). `dft.scf.v1`, `dft.relax.v1` and `dft.bands.v1` are built on `PwTask`, and `script.shell.v1` on `WorkChainTask`. `tasks/janus_common.py` is the MLIP counterpart: `MODEL_REGISTRY`, the janus image check against aiida-mlip's pin (`janus_check`, run by `preflight`), the `results_dict` readers (`total_energy`, `max_atomic_force`, `pressure`), and `MlipInputs` and `MlipTask`, the base of the `mlip.*` tasks: the `janus` role with `options_paths = {"janus": ("",)}`, the model allowlist, `janus_builder` for the fields every aiida-mlip CalcJob shares, and `run_flags`, the flags beyond `completed` that are null until the run finishes OK. `WorkChainTask` itself provides `structure_prediction` and `structure_source_issues` (`structure_unresolved`, `upstream_structure_missing`), which both families use, and an `envelope_warnings` hook. The base was written for the plugins that will follow (aiida-hubbard, aiida-muon, common-workflows, `PwRelax`), which share codes by role, scheduler options at one or more builder paths, a protocol, a structure, overrides and headline outputs.
 
 A subclass implements `process_class`, `validate_inputs`, `predict` (reporting `calcjobs`) and `make_builder`, and declares:
 
@@ -365,7 +384,7 @@ A YAML file, enforced in `propose_run` and again in `advance`. Keyed by `task_id
 
 ```yaml
 tasks:
-  md.mlip.v1@1:
+  mlip.md.v1@1:
     targets: [local]
     default_target: local
     limits: {natoms: 200, steps: 100000, calcjobs: 1}
@@ -393,7 +412,7 @@ tasks:
 ```
 
 - `limits` are ceilings on named quantities that the task reports in its prediction. Values come only from this file. A quantity the task does not report is not checked. Limits are named, so the MD task has `natoms` and `steps`, the EXAFS task has `feff_jobs`, and every task has `calcjobs`.
-- `allow` lists the allowed values of the task's allowlisted fields, by allowlist name. The task names which field each allowlist covers (`allowlisted_fields`, for example `model` to `model`). A field whose allowlist is missing here is rejected, so the check fails closed. Only `md.mlip.v1` has one today. `script.shell.v1`'s arguments are not covered by an allowlist: the task checks their shape (6.5) and the registered code is the boundary.
+- `allow` lists the allowed values of the task's allowlisted fields, by allowlist name. The task names which field each allowlist covers (`allowlisted_fields`, for example `model` to `model`). A field whose allowlist is missing here is rejected, so the check fails closed. The `mlip.*` tasks have one (`model`). `script.shell.v1`'s arguments are not covered by an allowlist: the task checks their shape (6.5) and the registered code is the boundary.
 - `targets` and `default_target` restrict where the version may run. A step on any other target is a hard gate. `policy.problems(registry)` flags an unknown limit name, an unknown allowlist, a missing allowlist, and a policy entry that names a target the task does not declare. `doctor` reports these.
 - Concurrency is not policy. Each target's `max_concurrent` lives in the operator's `config.yaml` (section 13).
 
@@ -495,7 +514,7 @@ Unit tests run in the dev image (`make test`) on an in-process AiiDA profile (sq
 Structural, on every change:
 
 - Schemas are valid; dry-run builds work; units are declared. `tests/test_conformance.py` runs this for every loaded task (6.8).
-- Nothing in the daemon environment imports torch, mace or janus calculators (the MD task only builds aiida-mlip inputs; no test enforces this beyond the package's dependencies). The pure kernel modules import without AiiDA (`test_import_isolation.py`), and the kernel names no engine or role (`test_kernel_names.py`).
+- Nothing in the daemon environment imports torch, mace or janus calculators (the `mlip.*` tasks only build aiida-mlip inputs; no test enforces this beyond the package's dependencies). The pure kernel modules import without AiiDA (`test_import_isolation.py`), and the kernel names no engine or role (`test_kernel_names.py`).
 - A step reference to an output port of the wrong type is rejected at propose time.
 - The MCP tool set and the HTTP routes match `ops.py`, and approver routes are absent from MCP. `docs/openapi.json` matches the app.
 
@@ -539,7 +558,7 @@ Not blocking:
 5. Upstream issues: aiida-mlip parser bug, duplicate trajectory output, MD flags; aiida-feff time-based equilibration default and zero-cell check.
 6. Port to aiida-core 3.x.
 7. **Config mount.** The service mounts `aiida_config` read-write, which breaks the rule in section 4.3 (config read-only). The reason: `init-config` writes `plan_db` as `plans.sqlite` under the config directory, and the service writes that file. Moving it needs a decision, because the VM's plan database lives in that volume. Options: a separate state volume, or keeping the database in the config volume and accepting the read-write mount. The daemon also keeps read-write access, to write its heartbeat file.
-8. **SCARF target.** The example config maps only `pw` on `scarf`. `dft.scf.v1` declares only `local`, and the example policy lists only `local` for every task, so no task runs on SCARF yet. `md.mlip.v1` and `exafs.ensemble.v1` declare `scarf`, but need `janus`, `feff` and `python` mapped there too, or proposals on `scarf` fail with `missing_role_code`. Enabling `dft.scf.v1` on SCARF changes its targets, hence its fingerprint.
+8. **SCARF target.** The example config maps only `pw` on `scarf`. `dft.scf.v1` declares only `local`, and the example policy lists only `local` for every task, so no task runs on SCARF yet. `mlip.md.v1` and `exafs.ensemble.v1` declare `scarf`, but need `janus`, `feff` and `python` mapped there too, or proposals on `scarf` fail with `missing_role_code`. Enabling `dft.scf.v1` on SCARF changes its targets, hence its fingerprint.
 9. **`submit_failed` on the first step cannot be retried.** `continue` resubmits a paused step only when an earlier step has finished. When step 0 itself could not be submitted, nothing can be continued, and the guidance says to propose again.
 10. **`script.shell.v1`.** It requires a structure input. Its arguments are bounded in the task (shape only), not by a policy allowlist. `ShellJob` fails the step (exit 410) when the script writes to stderr, so a script that logs there fails. `script@localhost` is a `/bin/echo` placeholder.
 11. **goldilocks system prompt is static.** It is a fixed string in goldilocks's `tool.py` and does not fetch `aiida_tasks_guide`.
