@@ -16,7 +16,7 @@ from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import Issue, Model, StepRef, StructureInput, TaskError
 from aiida_tasks.structure import to_structure_data
 from aiida_tasks.targets import metadata_options
-from aiida_tasks.task import BuildContext, PredictedStructure, StepContext
+from aiida_tasks.task import BuildContext, StepContext
 from aiida_tasks.tasks.workchain import WorkChainTask
 
 PSEUDO_FAMILY = "SSSP/1.3/PBEsol/efficiency"
@@ -135,49 +135,15 @@ class PwTask(WorkChainTask):
     def preflight(self, target: TargetConfig) -> list[Issue]:
         return preflight_issues()
 
-    def structure_prediction(self, inputs: PwInputs, ctx: StepContext) -> PredictedStructure | None:
-        """The structure the step runs on: the upstream prediction for a chained structure."""
-        ref = inputs.structure
-        if isinstance(ref, StepRef):
-            upstream = ctx.upstream.get(ref.step)
-            if upstream is None or upstream.structure is None:
-                return None
-            return self.derive_prediction(upstream.structure, inputs)
-        if ctx.structure is None:
-            return None
-        atoms = ctx.structure.atoms
-        cell = [[float(x) for x in row] for row in atoms.cell[:]]
-        return PredictedStructure(
-            natoms=len(atoms), cell=cell, symbols=atoms.get_chemical_symbols()
-        )
-
     def validate_inputs(self, inputs: PwInputs, ctx: StepContext) -> list[Issue]:
-        ref = inputs.structure
-        if isinstance(ref, StepRef):
-            upstream = ctx.upstream.get(ref.step)
-            if upstream is None or upstream.structure is None:
-                return [
-                    Issue(
-                        code="upstream_structure_missing",
-                        message=f"step {ref.step} does not predict a structure",
-                        field="structure",
-                        hint="Reference an earlier step that outputs a StructureData.",
-                    )
-                ]
-            derived = self.derive_prediction(upstream.structure, inputs)
-            symbols = None if derived is None else derived.symbols
-            if symbols is None:
+        issues = self.structure_source_issues(inputs, ctx)
+        if issues:
+            return issues
+        if isinstance(inputs.structure, StepRef):
+            derived = self.structure_prediction(inputs, ctx)
+            if derived is None or derived.symbols is None:
                 return []
-            return symbol_issues(symbols)
-        if ctx.structure is None:
-            return [
-                Issue(
-                    code="structure_unresolved",
-                    message="The structure could not be resolved.",
-                    field="structure",
-                    hint="Give a valid mp_id, cif or uuid source.",
-                )
-            ]
+            return symbol_issues(derived.symbols)
         return structure_issues(to_structure_data(ctx.structure))
 
     def scheduler_overrides(self, inputs: PwInputs, role: str) -> dict[str, Any]:

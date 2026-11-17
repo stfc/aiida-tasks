@@ -362,6 +362,15 @@ def test_every_headline_needs_a_unit():
         _variant(headlines={"mystery": "output_parameters.x"})
 
 
+def test_envelope_warnings_come_from_the_subclass(clean_db):
+    task = _variant(envelope_warnings=lambda self, node: ["energy drifted"])()
+    assert task.summarise(_node()).warnings == ["energy drifted"]
+
+
+def test_envelope_warnings_default_to_none(clean_db):
+    assert FakeChainTask().summarise(_node()).warnings == []
+
+
 def test_classify_and_flags_follow_the_exit_status(clean_db):
     ok = _node()
     failed = _node(energy=None)

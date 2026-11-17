@@ -26,10 +26,10 @@ from typing import Any, ClassVar
 from aiida import orm
 from pydantic import BaseModel
 
-from aiida_tasks.models import Envelope, Issue, StepOutcome, TaskError
+from aiida_tasks.models import Envelope, Issue, StepOutcome, StepRef, TaskError
 from aiida_tasks.status import derive_status
 from aiida_tasks.targets import metadata_options
-from aiida_tasks.task import BuildContext, Task
+from aiida_tasks.task import BuildContext, PredictedStructure, StepContext, Task
 
 #: A dotted lookup into the outputs ("output_parameters.energy": output port, then keys of its
 #: Dict) or a callable node -> value for derived values. None means "not available" and omits the
@@ -90,6 +90,58 @@ class WorkChainTask(Task):
         if ctx.structure is None:
             raise ValueError(f"{self.id} needs the stored structure in ctx.structure")
         return ctx.structure
+
+    # ---- the structure input -----------------------------------------------------------
+
+    def structure_prediction(
+        self, inputs: BaseModel, ctx: StepContext
+    ) -> PredictedStructure | None:
+        """The structure the step runs on: the derived upstream prediction for a chained
+        structure, else the resolved one. None when it cannot be known yet."""
+        if self.structure_field is None:
+            return None
+        ref = getattr(inputs, self.structure_field)
+        if isinstance(ref, StepRef):
+            upstream = ctx.upstream.get(ref.step)
+            if upstream is None or upstream.structure is None:
+                return None
+            return self.derive_prediction(upstream.structure, inputs)
+        if ctx.structure is None:
+            return None
+        atoms = ctx.structure.atoms
+        cell = [[float(x) for x in row] for row in atoms.cell[:]]
+        return PredictedStructure(
+            natoms=len(atoms), cell=cell, symbols=atoms.get_chemical_symbols()
+        )
+
+    def structure_source_issues(self, inputs: BaseModel, ctx: StepContext) -> list[Issue]:
+        """`upstream_structure_missing` for a step reference whose producer predicts no
+        structure, `structure_unresolved` for a source that did not resolve."""
+        if self.structure_field is None:
+            return []
+        ref = getattr(inputs, self.structure_field)
+        if isinstance(ref, StepRef):
+            upstream = ctx.upstream.get(ref.step)
+            if upstream is None or upstream.structure is None:
+                return [
+                    Issue(
+                        code="upstream_structure_missing",
+                        message=f"step {ref.step} does not predict a structure",
+                        field=self.structure_field,
+                        hint="Reference an earlier step that outputs a StructureData.",
+                    )
+                ]
+            return []
+        if ctx.structure is None:
+            return [
+                Issue(
+                    code="structure_unresolved",
+                    message="The structure could not be resolved.",
+                    field=self.structure_field,
+                    hint="Give a valid mp_id, cif or uuid source.",
+                )
+            ]
+        return []
 
     def protocol_builder(
         self,
@@ -174,6 +226,10 @@ class WorkChainTask(Task):
         """Task-specific `Envelope.extra`. Default: none."""
         return {}
 
+    def envelope_warnings(self, node: Any) -> list[str]:
+        """Task-specific `Envelope.warnings`. Default: none."""
+        return []
+
     def summarise(self, node: Any) -> Envelope:
         cite = f"{self.id} pk={node.pk}"
         headline: dict[str, dict[str, Any]] = {}
@@ -200,6 +256,7 @@ class WorkChainTask(Task):
                 for link in node.base.links.get_outgoing().all()
                 if link.link_label in self.output_types
             },
+            warnings=self.envelope_warnings(node),
             extra=self.envelope_extra(node),
         )
 
