@@ -12,14 +12,48 @@ Everything runs in containers: PostgreSQL, RabbitMQ, the AiiDA daemon, the aiida
 - At least 8 GB RAM and 20 GB free disk. The AiiDA daemon needs about 4 GB during an ensemble run. Below
   that the kernel kills it, and the only symptom is exit 137.
 - Checkouts next to this repo (paths are set in `deploy/.env`):
-  - `aiida-feff` with the `agent-api` modules (`FEFF_SRC`, default `../../stfc_aiida-feff`);
-  - `aiida-mlip` main, 0.6 once released (`MLIP_SRC`, default `../../aiida-mlip`);
-  - `md-exafs` 0.3.1 or later, which provides `archive_series` for the `exafs-series` view. It is installed after
-    aiida-feff so it replaces the released md-exafs. `MDEXAFS_SRC` is a local checkout path, or a git URL pinned to
-    a commit (`https://github.com/stfc/alc-dls-exafs.git#<sha>`). The VM setup uses the pinned GitHub commit, so
-    md-exafs is not synced there.
+  - `aiida-feff` on the `provenance-chir` branch, with the `agent-api` modules (`FEFF_SRC`, default `../../stfc_aiida-feff`);
+  - `aiida-mlip` 0.5.0 with aiida-core `>=2.8,<3` (`MLIP_SRC`, default `../../aiida-mlip`);
+  - `md-exafs` 0.3.1 or later, which provides `archive_series` for the `exafs-series` view (`MDEXAFS_SRC`,
+    default `../../md-exafs`).
 
   All are copied into the runtime image. Nothing is installed on the host.
+
+  **These checkouts are interim.** `pyproject.toml` has `[tool.uv.sources]` path entries for the three
+  plugins, at the fixed paths `/opt/aiida-feff`, `/opt/aiida-mlip` and `/opt/md-exafs`, where both
+  Dockerfiles copy them (`--build-context feff`, `mlip`, `mdexafs`). They stay until aiida-mlip 0.6 is released
+  and aiida-feff and md-exafs are released or pushed. Then each becomes a version in `dependencies` or a
+  `git = "...", rev = "..."` source, `uv.lock` is regenerated, and the build contexts go away.
+
+## The lock and the image digest
+
+`uv.lock` is the single source for the installed environment. Both Dockerfiles run `uv sync --locked` into
+the system Python, so the build fails if `pyproject.toml` or a plugin checkout no longer matches the lock.
+The service image installs non-editable (`--no-editable`) and the dev image installs editable. Each image
+keeps its copy of the lock at `/etc/aiida-tasks/uv.lock` and sets `AIIDA_TASKS_LOCK_PATH` to it.
+
+Regenerate the lock in a container, with the three checkouts mounted at the `/opt` paths and the repo at `/app`:
+
+```bash
+podman run --rm -v $PWD:/app \
+  -v <aiida-feff checkout>:/opt/aiida-feff:ro -v <aiida-mlip checkout>:/opt/aiida-mlip:ro \
+  -v <md-exafs checkout>:/opt/md-exafs:ro -w /app python:3.12-slim \
+  sh -c "pip install -q uv && uv lock"
+```
+
+The service and daemon record the image they run in under `AIIDA_TASKS_IMAGE_DIGEST`, which compose passes through
+from the environment (empty by default; the environment record then stores no digest). Resolve it after building
+and before `up`:
+
+```bash
+docker compose -f deploy/docker-compose.yml build
+export AIIDA_TASKS_IMAGE_DIGEST=$(docker image inspect --format '{{.Id}}' aiida-tasks-runtime:latest)
+# podman: podman image inspect --format '{{.Digest}}' aiida-tasks-runtime:latest   (or {{.Id}} when .Digest is empty)
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+`.Id` is the image's content hash. `.Digest` is the registry manifest digest, so it is empty for an image that
+was never pushed or pulled (Docker); use whichever is set.
 
 ## One-time host setup
 

@@ -38,6 +38,8 @@ x-runtime-env: &runtime-env
   # The daemon touches this file while its worker runs; the service reads it (the daemon is in another container).
   AIIDA_TASKS_DAEMON_HEARTBEAT: /config/daemon.heartbeat
   MP_API_KEY: ${MP_API_KEY:-}
+  # Set at deploy time (deploy/README.md, "The lock and the image digest"); empty records no digest.
+  AIIDA_TASKS_IMAGE_DIGEST: ${AIIDA_TASKS_IMAGE_DIGEST:-}
 
 services:
   postgres:
