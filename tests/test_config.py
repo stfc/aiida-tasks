@@ -185,14 +185,20 @@ def test_provenance_settings_defaults(tmp_path):
 def test_provenance_settings_are_read(tmp_path):
     text = (
         _minimal_yaml()
-        + "policy_mode: open\nsession_idle_timeout: 60\ntranscript_max_tool_output: 100\n"
+        + "policy_mode: locked\nsession_idle_timeout: 60\ntranscript_max_tool_output: 100\n"
         + "environment_packages: [aiida-core, numpy]\n"
     )
     settings = load_settings(_write(tmp_path / "c.yaml", text))
-    assert settings.policy_mode == "open"
+    assert settings.policy_mode == "locked"
     assert settings.session_idle_timeout == 60
     assert settings.transcript_max_tool_output == 100
     assert settings.environment_packages == ["aiida-core", "numpy"]
+
+
+def test_open_policy_mode_is_rejected_until_it_is_built(tmp_path):
+    path = _write(tmp_path / "c.yaml", _minimal_yaml() + "policy_mode: open\n")
+    with pytest.raises(ValueError, match="later phase"):
+        load_settings(path)
 
 
 @pytest.mark.parametrize(

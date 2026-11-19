@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from aiida import orm
-from stubs import INVESTIGATION, NoopTask, build_harness, close_harness
+from stubs import INVESTIGATION, NoopTask, build_harness, close_harness, make_settings
 
 from aiida_tasks.models import (
     EVENTS_MAX_LIMIT,
@@ -229,20 +229,26 @@ def test_capabilities_in_locked_mode_lists_every_transport_as_plan(
     assert caps.limits == harness.policy.describe()
 
 
-def test_capabilities_in_open_mode_reports_local_as_automatic(
+def test_capabilities_reports_the_enforced_plan_rule_for_every_transport(
     aiida_profile_clean, aiida_localhost, tmp_path
 ):
     harness = build_harness(
         tmp_path,
         [NoopTask],
         settings_overrides={
-            "policy_mode": "open",
-            "targets": {"local": {"computer": aiida_localhost.label}},
+            "targets": {
+                "local": {"computer": aiida_localhost.label},
+                "remote": {"computer": "scarf"},
+            },
         },
     )
     try:
         caps = harness.api.capabilities()
     finally:
         close_harness(harness)
-    assert caps.policy_mode == "open"
-    assert caps.approval == {"*": "plan", "core.local": "auto"}
+    assert caps.approval == {"*": "plan", "core.local": "plan", "core.ssh": "plan"}
+
+
+def test_open_mode_cannot_be_configured_yet(tmp_path):
+    with pytest.raises(ValueError, match="later phase"):
+        make_settings(tmp_path, policy_mode="open")

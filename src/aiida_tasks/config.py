@@ -47,7 +47,8 @@ class TargetConfig(Model):
 
 
 class Settings(Model):
-    """`workspace` names this deployment in provenance stamps. `approver_token_sha256` is the hex
+    """`workspace` names this deployment in provenance stamps. `policy_mode` is `locked`; `open`
+    is a later phase and is rejected at load. `approver_token_sha256` is the hex
     SHA-256 of the approver's bearer token; the token itself is never stored on the server.
     `session_idle_timeout` (seconds) closes idle agent sessions, `transcript_max_tool_output`
     (bytes) cuts long tool output in stored transcripts, and `environment_packages` lists extra
@@ -72,6 +73,16 @@ class Settings(Model):
     session_idle_timeout: int = Field(default=86400, ge=1)
     transcript_max_tool_output: int = Field(default=4096, ge=1)
     environment_packages: list[str] | None = None
+
+    @field_validator("policy_mode")
+    @classmethod
+    def _only_locked_is_built(cls, value: str) -> str:
+        if value == "open":
+            raise ValueError(
+                "policy_mode 'open' is not available: open mode arrives in a later phase "
+                "(set policy_mode: locked)"
+            )
+        return value
 
     @field_validator("approver_token_sha256")
     @classmethod

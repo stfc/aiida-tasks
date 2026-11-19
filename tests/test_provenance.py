@@ -344,7 +344,7 @@ def test_stamps_carry_the_plan_the_task_and_the_deployment(tmp_path):
         pins={"models": {"a": 1}},
         recorded={"protocol": "balanced", "overrides": {"k": 1}, "clean_workdir": True},
     )
-    settings = make_settings(tmp_path, policy_mode="open")
+    settings = make_settings(tmp_path).model_copy(update={"policy_mode": "open"})
     extras = stamps(settings, plan_record(), 0, "approval-uuid", "env-uuid", record)
 
     assert extras == {

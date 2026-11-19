@@ -5,7 +5,7 @@
 
 profile: aiida-tasks                # AiiDA profile (core.psql_dos)
 workspace: default                  # names this deployment in provenance stamps
-policy_mode: locked                 # locked: only registered tasks, every plan approved
+policy_mode: locked                 # the only mode built; open mode arrives in a later phase
 plan_db: ~/.local/share/aiida-tasks/plans.sqlite
 policy_path: ~/.config/aiida-tasks/policy.yaml
 agent_token_file: ~/.config/aiida-tasks/agent.token
