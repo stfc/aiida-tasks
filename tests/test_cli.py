@@ -8,10 +8,12 @@ import stat
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import click
 import pytest
 from click.testing import CliRunner
 
-from aiida_tasks.config import TargetConfig
+from aiida_tasks.auth import authenticate, hash_token, load_tokens
+from aiida_tasks.config import TargetConfig, load_settings
 from aiida_tasks.models import Issue, TaskError
 from aiida_tasks.ops import OPERATIONS
 from aiida_tasks.transports import cli
@@ -19,6 +21,10 @@ from aiida_tasks.transports.cli import main
 
 PLAN_ID = "plan_0123456789ab"
 UUID = "11111111-2222-3333-4444-555555555555"
+PLAN = {
+    "investigation": "test-investigation",
+    "steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {}}],
+}
 
 
 class FakeClient:
@@ -56,13 +62,23 @@ def config(tmp_path):
     return base / "config.yaml", base
 
 
-def _tokens(base):
-    return (base / "agent.token").read_text().strip(), (base / "approver.token").read_text().strip()
+TYPED = "typed-approver-token"
+
+
+@pytest.fixture
+def tty(monkeypatch):
+    """The approver prompt sees a terminal and the human types TYPED."""
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": TYPED)
+
+
+def _agent_token(base):
+    return (base / "agent.token").read_text().strip()
 
 
 def _argv(tmp_path) -> dict[str, list[str]]:
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {}}]}))
+    plan.write_text(json.dumps(PLAN))
     return {
         "search": ["search"],
         "propose": ["propose", str(plan)],
@@ -79,10 +95,10 @@ def _argv(tmp_path) -> dict[str, list[str]]:
 
 
 def test_every_operation_with_a_command_is_invoked_with_its_scope_and_method(
-    config, clients, tmp_path
+    config, clients, tmp_path, tty
 ):
     config_path, base = config
-    agent, approver = _tokens(base)
+    agent, approver = _agent_token(base), TYPED
     argv = _argv(tmp_path)
     with_command = [op for op in OPERATIONS if op.cli_name is not None]
     assert set(argv) == {op.cli_name for op in with_command}
@@ -121,15 +137,55 @@ def test_events_rejects_a_limit_above_the_maximum(config, clients):
     assert clients == []
 
 
-def test_approve_uses_approver_token(config, clients):
-    config_path, base = config
-    _, approver = _tokens(base)
+def test_approve_sends_the_typed_token(config, clients, tty):
+    config_path, _ = config
     result = CliRunner().invoke(main, ["--config", str(config_path), "approve", PLAN_ID])
     assert result.exit_code == 0, result.output
-    assert clients[-1].token == approver
+    assert clients[-1].token == TYPED
 
 
-def test_continue_passes_override_flags(config, clients):
+@pytest.mark.parametrize("command", ["approve", "stop", "continue"])
+def test_approver_commands_refuse_without_a_terminal(config, clients, command):
+    config_path, _ = config
+    result = CliRunner().invoke(main, ["--config", str(config_path), command, PLAN_ID])
+    assert result.exit_code == 1
+    assert "terminal" in result.output
+    assert clients == []
+
+
+def test_approver_token_is_not_read_from_the_environment_or_stdin(config, clients, monkeypatch):
+    config_path, _ = config
+    monkeypatch.setenv("APPROVER_TOKEN", "from-env")
+    result = CliRunner().invoke(
+        main, ["--config", str(config_path), "approve", PLAN_ID], input="piped-token\n"
+    )
+    assert result.exit_code == 1
+    assert clients == []
+
+
+def test_prompt_refuses_when_stdin_is_not_a_tty(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": pytest.fail("prompted"))
+    with pytest.raises(click.ClickException, match="terminal"):
+        cli._prompt_approver_token()
+
+
+def test_prompt_reads_the_token_with_getpass_on_a_tty(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "  secret \n")
+    assert cli._prompt_approver_token() == "secret"
+
+
+def test_an_empty_typed_token_is_refused(config, clients, monkeypatch):
+    config_path, _ = config
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "   ")
+    result = CliRunner().invoke(main, ["--config", str(config_path), "approve", PLAN_ID])
+    assert result.exit_code == 1
+    assert clients == []
+
+
+def test_continue_passes_override_flags(config, clients, tty):
     config_path, _ = config
     result = CliRunner().invoke(
         main,
@@ -180,7 +236,7 @@ def test_view_rejects_a_parameter_without_a_value(config, clients):
 def test_propose_reads_plan_file(config, clients, tmp_path):
     config_path, _ = config
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {}}]}))
+    plan.write_text(json.dumps(PLAN))
     result = CliRunner().invoke(main, ["--config", str(config_path), "propose", str(plan)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -196,7 +252,7 @@ def test_propose_rejects_invalid_plan(config, clients, tmp_path):
     assert result.exit_code != 0
 
 
-def test_task_error_is_json_on_stderr_with_exit_1(config, monkeypatch):
+def test_task_error_is_json_on_stderr_with_exit_1(config, monkeypatch, tty):
     config_path, _ = config
 
     class RefusingClient(FakeClient):
@@ -256,46 +312,95 @@ def test_serve_requires_both_tls_files(tmp_path):
     assert "both" in result.output
 
 
-def test_init_config_creates_0600_token_files(tmp_path):
+def test_init_config_creates_the_agent_token_file_and_no_approver_file(tmp_path):
     base = tmp_path / "cfg"
     result = CliRunner().invoke(main, ["init-config", "--dir", str(base)])
     assert result.exit_code == 0, result.output
-    for name in ("agent.token", "approver.token"):
-        assert stat.S_IMODE((base / name).stat().st_mode) == 0o600
+    assert stat.S_IMODE((base / "agent.token").stat().st_mode) == 0o600
+    assert not (base / "approver.token").exists()
     config_text = (base / "config.yaml").read_text()
     assert f'agent_token_file: "{base}/agent.token"' in config_text
     assert (base / "policy.yaml").exists()
-    assert json.loads(result.output)["tokens"]["agent"]["created"] is True
+    payload = json.loads(result.output)
+    assert payload["tokens"]["agent"]["created"] is True
+    assert "approver" not in payload["tokens"]
 
 
-def test_init_config_keeps_existing_tokens(tmp_path):
+def test_init_config_keeps_an_existing_agent_token(tmp_path):
     base = tmp_path / "cfg"
     CliRunner().invoke(main, ["init-config", "--dir", str(base)])
-    before = _tokens(base)
+    before = _agent_token(base)
     result = CliRunner().invoke(main, ["init-config", "--dir", str(base)])
     assert result.exit_code == 0
-    assert _tokens(base) == before
-    assert json.loads(result.output)["tokens"]["approver"]["created"] is False
+    assert _agent_token(base) == before
+    assert json.loads(result.output)["tokens"]["agent"]["created"] is False
 
 
 def test_token_generate_does_not_print_secret_by_default(tmp_path):
     base = tmp_path / "cfg"
     CliRunner().invoke(main, ["init-config", "--dir", str(base)])
     config_path = base / "config.yaml"
-    (base / "approver.token").unlink()
-    result = CliRunner().invoke(
-        main, ["--config", str(config_path), "token", "generate", "--role", "approver"]
-    )
+    (base / "agent.token").unlink()
+    result = CliRunner().invoke(main, ["--config", str(config_path), "token", "generate"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["created"] is True
     assert "token" not in payload
-    assert stat.S_IMODE((base / "approver.token").stat().st_mode) == 0o600
-    shown = CliRunner().invoke(
-        main, ["--config", str(config_path), "token", "generate", "--role", "approver", "--show"]
-    )
+    assert stat.S_IMODE((base / "agent.token").stat().st_mode) == 0o600
+    shown = CliRunner().invoke(main, ["--config", str(config_path), "token", "generate", "--show"])
     assert json.loads(shown.output)["created"] is False
-    assert json.loads(shown.output)["token"] == (base / "approver.token").read_text().strip()
+    assert json.loads(shown.output)["token"] == _agent_token(base)
+
+
+def _token_and_hash(output: str) -> tuple[str, str]:
+    lines = output.strip().splitlines()
+    assert lines[-1].startswith("approver_token_sha256: ")
+    return lines[-2], lines[-1].split(": ", 1)[1]
+
+
+def test_approver_token_prints_the_token_and_its_hash_and_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["approver-token"])
+    assert result.exit_code == 0, result.output
+    token, digest = _token_and_hash(result.stdout)
+    assert digest == hash_token(token)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_approver_token_writes_the_hash_into_the_config_in_place(config):
+    config_path, base = config
+    before = config_path.read_text()
+    result = CliRunner().invoke(
+        main, ["approver-token", "--config", str(config_path)]
+    )
+    assert result.exit_code == 0, result.output
+    token, digest = _token_and_hash(result.stdout)
+    text = config_path.read_text()
+    assert text.count("approver_token_sha256:") == before.count("approver_token_sha256:")
+    assert token not in text
+    settings = load_settings(config_path)
+    assert settings.approver_token_sha256 == digest
+    tokens = load_tokens(settings)
+    assert authenticate(f"Bearer {token}", tokens) == "approver"
+    assert authenticate(f"Bearer {_agent_token(base)}", tokens) == "agent"
+
+    def without_hash(source: str) -> list[str]:
+        return [x for x in source.splitlines() if not x.startswith("approver_token_sha256")]
+
+    assert without_hash(text) == without_hash(before)
+
+
+def test_approver_token_replaces_a_previous_credential(config):
+    config_path, _ = config
+    first = CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])
+    second = CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])
+    old_token, _ = _token_and_hash(first.stdout)
+    new_token, new_digest = _token_and_hash(second.stdout)
+    assert old_token != new_token
+    tokens = load_tokens(load_settings(config_path))
+    assert authenticate(f"Bearer {old_token}", tokens) is None
+    assert authenticate(f"Bearer {new_token}", tokens) == "approver"
+    assert new_digest == load_settings(config_path).approver_token_sha256
 
 
 def test_init_config_writes_container_paths_and_profile(tmp_path, monkeypatch):
@@ -307,7 +412,7 @@ def test_init_config_writes_container_paths_and_profile(tmp_path, monkeypatch):
     assert 'profile: "containerised"' in text
     assert f'plan_db: "{base}/plans.sqlite"' in text
     assert f'policy_path: "{base}/policy.yaml"' in text
-    assert f'approver_token_file: "{base}/approver.token"' in text
+    assert "approver_token_file" not in text
 
 
 def test_init_config_is_idempotent_and_never_rotates(tmp_path, monkeypatch):
@@ -315,14 +420,14 @@ def test_init_config_is_idempotent_and_never_rotates(tmp_path, monkeypatch):
     base = tmp_path / "config"
     CliRunner().invoke(main, ["init-config", "--dir", str(base)])
     text_before = (base / "config.yaml").read_text()
-    tokens_before = _tokens(base)
+    token_before = _agent_token(base)
     monkeypatch.setenv("AIIDA_TASKS_PROFILE", "second")
     result = CliRunner().invoke(main, ["init-config", "--dir", str(base)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["written"] == []
     assert (base / "config.yaml").read_text() == text_before
-    assert _tokens(base) == tokens_before
+    assert _agent_token(base) == token_before
 
 
 @dataclass

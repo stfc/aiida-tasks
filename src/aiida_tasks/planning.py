@@ -252,7 +252,11 @@ class Planner:
             out.issues += scoped_issues(validation_issues(exc), index)
             return
         out.pinned[index] = StepSpec(
-            task_id=task.id, version=task.version, inputs=dict(step.inputs), target=target_name
+            task_id=task.id,
+            version=task.version,
+            inputs=dict(step.inputs),
+            target=target_name,
+            note=step.note,
         )
         if not self._check_refs(out, index, task, model):
             return

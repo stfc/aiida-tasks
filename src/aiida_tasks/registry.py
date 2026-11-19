@@ -1,8 +1,9 @@
 """Plugin discovery through the `aiida_tasks.tasks` and `aiida_tasks.views` entry-point groups.
 
 Tasks are keyed by (id, version) and every version must be named explicitly. Each task gets a
-fingerprint over its declarations and the distribution that provided it. A broken entry point is delisted and logged, never fatal. Entry points that claim the
-same key are all delisted, so shadowing never picks a winner.
+fingerprint over its declarations and the distribution that provided it. A broken entry point is
+delisted and logged, never fatal. Entry points that claim the same key are all delisted, so
+shadowing never picks a winner.
 """
 
 from __future__ import annotations

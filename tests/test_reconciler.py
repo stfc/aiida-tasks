@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from stubs import NoopTask, build_execution_harness, close_harness, si_cubic
+from stubs import INVESTIGATION, NoopTask, build_execution_harness, close_harness, si_cubic
 
 from aiida_tasks.models import PlanSpec, StepSpec
 from aiida_tasks.reconciler import Reconciler
@@ -33,7 +33,10 @@ def harness_factory(aiida_profile, tmp_path):
 
 def _approved_plan(harness) -> str:
     proposed = harness.api.propose_run(
-        PlanSpec(steps=[StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1})])
+        PlanSpec(
+            investigation=INVESTIGATION,
+            steps=[StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1})],
+        )
     )
     harness.api.approve(proposed.plan_id)
     return proposed.plan_id

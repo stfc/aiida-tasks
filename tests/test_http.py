@@ -20,7 +20,10 @@ from aiida_tasks.transports.http import create_app
 AGENT = {"Authorization": "Bearer agent-secret"}
 APPROVER = {"Authorization": "Bearer approver-secret"}
 BAD = {"Authorization": "Bearer nope"}
-PLAN_BODY = {"steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}]}
+PLAN_BODY = {
+    "investigation": "test-investigation",
+    "steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}],
+}
 DOCS_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
 BODIES = {
@@ -132,7 +135,9 @@ def test_unknown_plan_is_404_with_error_body(client):
 
 
 def test_api_validation_error_is_422(client):
-    response = client.post("/propose_run", headers=AGENT, json={"steps": []})
+    response = client.post(
+        "/propose_run", headers=AGENT, json={"investigation": "test-investigation", "steps": []}
+    )
     assert response.status_code == 422
     assert response.json()["errors"][0]["code"] == "no_steps"
 
@@ -149,7 +154,10 @@ def test_step_missing_its_version_is_rejected(client, core):
     response = client.post(
         "/propose_run",
         headers=AGENT,
-        json={"steps": [{"task_id": "mlip.md.v1", "inputs": {}}]},
+        json={
+            "investigation": "test-investigation",
+            "steps": [{"task_id": "mlip.md.v1", "inputs": {}}],
+        },
     )
     assert response.status_code == 422
     assert response.json()["errors"][0]["field"] == "steps.0.version"

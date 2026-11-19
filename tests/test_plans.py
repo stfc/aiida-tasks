@@ -209,7 +209,7 @@ def test_events_after_pages_by_cursor_across_plans(store):
 
     first = store.events_after(after=0, limit=2)
     assert [e["plan_id"] for e in first] == ["plan_aaaaaaaaaaaa", "plan_bbbbbbbbbbbb"]
-    assert set(first[0]) == {"seq", "plan_id", "kind", "at", "detail"}
+    assert set(first[0]) == {"seq", "plan_id", "investigation", "kind", "at", "detail"}
 
     rest = store.events_after(after=first[-1]["seq"], limit=2)
     assert [e["seq"] for e in rest] == [first[-1]["seq"] + 1]
@@ -226,6 +226,88 @@ def test_events_after_filters_to_one_plan_with_the_same_cursor(store):
     mine = store.events_after(plan_id="plan_aaaaaaaaaaaa")
     assert [e["kind"] for e in mine] == ["queued", "paused"]
     assert store.events_after(after=mine[0]["seq"], plan_id="plan_aaaaaaaaaaaa") == mine[1:]
+
+
+def _plan(store, plan_id: str, investigation: str) -> None:
+    store.create(PlanRecord(plan_id=plan_id, investigation=investigation))
+
+
+def test_plan_columns_for_provenance_are_stored_and_updatable(store):
+    store.create(PlanRecord(plan_id="plan_aaaaaaaaaaaa", investigation="inv-a"))
+    got = store.get("plan_aaaaaaaaaaaa")
+    assert (got.investigation, got.session_id, got.approval_uuid, got.approved_by) == (
+        "inv-a",
+        None,
+        None,
+        None,
+    )
+    store.update("plan_aaaaaaaaaaaa", session_id="s-1", approval_uuid="ap-1", approved_by="kane")
+    got = store.get("plan_aaaaaaaaaaaa")
+    assert (got.session_id, got.approval_uuid, got.approved_by) == ("s-1", "ap-1", "kane")
+
+
+def test_a_plan_event_records_the_plans_investigation(store):
+    _plan(store, "plan_aaaaaaaaaaaa", "inv-a")
+    store.add_event("plan_aaaaaaaaaaaa", "queued", {})
+    (event,) = store.events("plan_aaaaaaaaaaaa")
+    assert event["investigation"] == "inv-a"
+    assert event["plan_id"] == "plan_aaaaaaaaaaaa"
+
+
+def test_an_explicit_investigation_overrides_the_plans(store):
+    _plan(store, "plan_aaaaaaaaaaaa", "inv-a")
+    store.add_event("plan_aaaaaaaaaaaa", "queued", {}, investigation="inv-b")
+    assert store.events("plan_aaaaaaaaaaaa")[0]["investigation"] == "inv-b"
+
+
+def test_an_event_without_a_plan_needs_an_investigation(store):
+    store.add_event(None, "investigation_created", {"slug": "inv-a"}, investigation="inv-a")
+    (event,) = store.events_after()
+    assert event["plan_id"] is None
+    assert event["investigation"] == "inv-a"
+    assert event["detail"] == {"slug": "inv-a"}
+    with pytest.raises(ValueError, match="investigation"):
+        store.add_event(None, "session_started", {})
+    assert len(store.events_after()) == 1
+
+
+def test_a_new_event_kind_is_accepted_and_an_unknown_plan_still_raises(store):
+    for kind in ("investigation_created", "investigation_updated", "session_started"):
+        store.add_event(None, kind, {}, investigation="inv-a")
+    store.add_event(None, "session_ended", {}, investigation="inv-a")
+    with pytest.raises(KeyError):
+        store.add_event("plan_missing00", "queued", {})
+    assert len(store.events_after()) == 4
+
+
+def test_events_after_filters_by_investigation_including_plan_less_events(store):
+    _plan(store, "plan_aaaaaaaaaaaa", "inv-a")
+    _plan(store, "plan_bbbbbbbbbbbb", "inv-b")
+    store.add_event(None, "investigation_created", {}, investigation="inv-a")
+    store.add_event("plan_aaaaaaaaaaaa", "queued", {})
+    store.add_event("plan_bbbbbbbbbbbb", "queued", {})
+    store.add_event(None, "session_started", {}, investigation="inv-b")
+    store.add_event("plan_aaaaaaaaaaaa", "paused", {})
+
+    mine = store.events_after(investigation="inv-a")
+    assert [e["kind"] for e in mine] == ["investigation_created", "queued", "paused"]
+    assert [e["kind"] for e in store.events_after(investigation="inv-b")] == [
+        "queued",
+        "session_started",
+    ]
+    assert store.events_after(after=mine[0]["seq"], limit=1, investigation="inv-a") == [mine[1]]
+    both = store.events_after(plan_id="plan_aaaaaaaaaaaa", investigation="inv-a")
+    assert [e["kind"] for e in both] == ["queued", "paused"]
+    assert store.events_after(investigation="inv-none") == []
+
+
+def test_the_schema_has_the_investigation_index_and_a_nullable_event_plan(store):
+    with store._connect() as conn:
+        indexes = {r["name"] for r in conn.execute("PRAGMA index_list(events)")}
+        columns = {r["name"]: r["notnull"] for r in conn.execute("PRAGMA table_info(events)")}
+    assert "events_by_investigation" in indexes
+    assert columns["plan_id"] == 0
+    assert "investigation" in columns
 
 
 def test_concurrent_updates_from_two_threads(store):

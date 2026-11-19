@@ -33,6 +33,7 @@ PauseCode = Literal[
     "fingerprint_changed",
     "step_blocked",
     "submit_failed",
+    "differs",
 ]
 EventKind = Literal[
     "proposed",
@@ -47,7 +48,14 @@ EventKind = Literal[
     "stop_requested",
     "kill_failed",
     "state_changed",
+    "investigation_created",
+    "investigation_updated",
+    "session_started",
+    "session_ended",
 ]
+InvestigationStatus = Literal["active", "paused", "done"]
+SessionState = Literal["open", "ended"]
+INVESTIGATION_SLUG_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 # Actions a client may be told to take next. Most are operation names (ops.py). `wait` is for
 # the service moving the plan on by itself; `share_approve_url` is for the person to open the link.
 NextActionName = Literal[
@@ -133,12 +141,15 @@ class StepSpec(Model):
     version: int  # explicit; nothing resolves to "latest"
     inputs: dict[str, Any] = Field(default_factory=dict)
     target: str | None = None  # None means the policy default
+    note: str | None = None  # why this step; recorded on the step, in no fingerprint
 
 
 class PlanSpec(Model):
     steps: list[StepSpec]
     correlation_id: str | None = None
     supersedes: str | None = None  # plan_id of an old plan, closed by this one
+    investigation: str = Field(pattern=INVESTIGATION_SLUG_PATTERN)
+    session_id: str | None = None
 
 
 class ResolvedStep(Model):
@@ -150,6 +161,8 @@ class ResolvedStep(Model):
     fingerprint: str  # task fingerprint at propose time; approve and advance compare against it
     predicted: dict[str, Any] = Field(default_factory=dict)  # quantities, shapes, structure
     warnings: list[Issue] = Field(default_factory=list)
+    transport: str | None = None  # transport type of the target's computer
+    options: dict[str, dict[str, Any]] = Field(default_factory=dict)  # role -> metadata options
 
 
 class ProposeResponse(Model):
@@ -161,6 +174,8 @@ class ProposeResponse(Model):
     policy: dict[str, Any] = Field(default_factory=dict)
     taskset_hash: str
     correlation_id: str
+    investigation: str
+    session_id: str | None = None
 
 
 # ---- envelopes and status ---------------------------------------------------
@@ -242,7 +257,8 @@ class PlanEvent(Model):
     `{from, to, steps: [{index, from, to}], delayed, pause_code, next_actions}`."""
 
     seq: int
-    plan_id: str
+    plan_id: str | None = None  # None for investigation and session events
+    investigation: str | None = None
     kind: EventKind
     at: str
     detail: dict[str, Any] = Field(default_factory=dict)
@@ -260,6 +276,94 @@ class ChainSummary(Model):
     task_ids: list[str]
     correlation_id: str
     superseded_by: str | None = None
+
+
+class WhatChanged(Model):
+    """Events of one investigation after a `seq`, in the shape of `EventsResponse`."""
+
+    investigation: str
+    events: list[PlanEvent]
+    next_after: int
+
+
+class ApprovalRecord(Model):
+    """Summary of one approval node. `steps` are the step indices it covers."""
+
+    approval_uuid: str
+    plan_id: str
+    approved_by: str
+    approved_via: str
+    at: str
+    steps: list[int]
+    supersedes_approval: str | None = None
+
+
+# ---- investigations and sessions ---------------------------------------------
+
+
+class InvestigationSpec(Model):
+    slug: str = Field(pattern=INVESTIGATION_SLUG_PATTERN)
+    goal: str = ""
+    session_id: str | None = None
+
+
+class InvestigationUpdate(Model):
+    goal: str | None = None
+    status: InvestigationStatus | None = None
+    session_id: str | None = None
+
+
+class Investigation(Model):
+    slug: str
+    uuid: str
+    pk: int
+    goal: str
+    status: InvestigationStatus
+    workspace: str
+    created_by_session: str | None = None
+    created: str
+
+
+class SessionStart(Model):
+    investigation: str
+    harness: str
+    harness_version: str = ""
+    model: str = ""
+    skills: dict[str, str] = Field(default_factory=dict)  # name -> version
+    mcp: dict[str, str] = Field(default_factory=dict)  # name -> version
+    goal: str | None = None
+
+
+class Session(Model):
+    session_id: str
+    investigation: str
+    harness: str
+    harness_version: str
+    model: str
+    skills: dict[str, str]
+    mcp: dict[str, str]
+    goal: str | None
+    started_at: str
+    state: SessionState
+    ended_at: str | None = None
+    ended_by: Literal["client", "timeout"] | None = None
+    last_seen: str | None = None
+    transcript_uuid: str | None = None
+
+
+class SessionEnd(Model):
+    """Body of `session_end` (the session id is in the route). `transcript` is JSONL, one
+    `{role, content, tool?}` per line, or plain text."""
+
+    transcript: str | None = None
+
+
+class Capabilities(Model):
+    workspace: str
+    policy_mode: Literal["locked", "open"]
+    actions: list[str]
+    approval: dict[str, str]  # transport type (or "*") -> rule ("plan" or "auto")
+    limits: dict[str, Any] = Field(default_factory=dict)  # policy summary
 
 
 class TaskInfo(Model):

@@ -6,8 +6,9 @@ from typing import Any
 import anyio
 from mcp import Client
 from starlette.testclient import TestClient
+from stubs import INVESTIGATION
 
-from aiida_tasks.auth import Tokens
+from aiida_tasks.auth import Tokens, hash_token
 from aiida_tasks.models import (
     PAUSE_CODES,
     ChainSummary,
@@ -26,7 +27,7 @@ from aiida_tasks.ops import agent_ops, approver_ops
 from aiida_tasks.transports.mcp import build_mcp, mounted_app
 
 PLAN_ID = "plan_0a1b2c3d4e5f"
-TOKENS = Tokens(agent="agent-secret-token", approver="approver-secret-token")
+TOKENS = Tokens(agent="agent-secret-token", approver_sha256=hash_token("approver-secret-token"))
 TOOL_NAMES = {op.mcp_name for op in agent_ops() if op.mcp_name is not None}
 
 
@@ -80,6 +81,7 @@ class FakeBackend:
             ],
             taskset_hash="abc",
             correlation_id=plan.correlation_id or "none",
+            investigation=plan.investigation,
         )
 
     def check(self, plan_id: str) -> CheckResponse:
@@ -101,6 +103,7 @@ class FakeBackend:
             steps=[],
             taskset_hash="abc",
             correlation_id="none",
+            investigation=INVESTIGATION,
         )
 
     def plan_events(self, plan_id: str, after: int = 0, limit: int = 100) -> EventsResponse:
@@ -144,6 +147,7 @@ def _event(plan_id: str) -> PlanEvent:
 
 def _plan_args() -> dict[str, Any]:
     return {
+        "investigation": INVESTIGATION,
         "steps": [
             {
                 "task_id": "mlip.md.v1",
@@ -265,6 +269,7 @@ def test_propose_run_round_trip():
     assert plan.steps[0].version == 1
     assert plan.steps[1].inputs["trajectory"] == {"step": 0, "output": "traj_output"}
     assert plan.correlation_id == "run-1"
+    assert plan.investigation == INVESTIGATION
 
 
 def test_propose_run_refuses_a_step_without_a_version():

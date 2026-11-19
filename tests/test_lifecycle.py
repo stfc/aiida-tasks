@@ -1,6 +1,7 @@
 """Plan state transitions as pure functions over PlanRecord: no AiiDA, no database."""
 
 import pytest
+from stubs import INVESTIGATION
 
 from aiida_tasks import lifecycle
 from aiida_tasks.models import PlanSpec, ResolvedStep, StepSpec, TaskError
@@ -20,6 +21,7 @@ def _step(index: int, fingerprint: str = "fp0") -> ResolvedStep:
 
 def _proposal(*, steps: int = 2, supersedes: str | None = None) -> PlanRecord:
     spec = PlanSpec(
+        investigation=INVESTIGATION,
         steps=[StepSpec(task_id=f"stub.t{i}.v1", version=1) for i in range(steps)],
         correlation_id="corr-1",
     )
@@ -55,6 +57,7 @@ def test_proposed_plan_awaits_approval_with_a_slot_per_step():
         "version": 1,
         "inputs": {},
         "target": None,
+        "note": None,
     }
     assert plan.resolved[1]["fingerprint"] == "fp0"
 

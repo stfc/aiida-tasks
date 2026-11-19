@@ -10,7 +10,9 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from aiida_tasks.auth import Tokens, load_tokens
+from stubs import INVESTIGATION
+
+from aiida_tasks.auth import Tokens, hash_token, load_tokens
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ChainSummary,
@@ -74,6 +76,7 @@ def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
         structure={"formula": "Cu4", "natoms": 4, "cell": [[3.6, 0, 0], [0, 3.6, 0], [0, 0, 3.6]]},
         taskset_hash="abc123",
         correlation_id="corr-1",
+        investigation=INVESTIGATION,
     )
 
 
@@ -230,18 +233,16 @@ class FakeApi:
 
 
 def make_tokens(tmp_path, agent: str = "agent-secret", approver: str = "approver-secret") -> Tokens:
-    """Write both token files at mode 0600 and load them through the real code path."""
+    """Write the agent token file at mode 0600 and load both through the real code path."""
     agent_file = tmp_path / "agent.token"
-    approver_file = tmp_path / "approver.token"
     agent_file.write_text(agent + "\n")
-    approver_file.write_text(approver + "\n")
-    for path in (agent_file, approver_file):
-        os.chmod(path, 0o600)
+    os.chmod(agent_file, 0o600)
     settings = Settings(
         profile="test",
+        workspace="test-workspace",
         plan_db=tmp_path / "plans.sqlite",
         policy_path=tmp_path / "policy.yaml",
         agent_token_file=agent_file,
-        approver_token_file=approver_file,
+        approver_token_sha256=hash_token(approver),
     )
     return load_tokens(settings)

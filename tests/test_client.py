@@ -1,6 +1,7 @@
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from stubs import INVESTIGATION
 from transport_fakes import (
     DATA_UUID,
     DONE_PLAN_ID,
@@ -55,7 +56,10 @@ def _asgi_transport(app, sent: list[tuple[str, str]] | None = None) -> httpx.Moc
 
 
 def _plan() -> PlanSpec:
-    return PlanSpec(steps=[StepSpec(task_id="mlip.md.v1", version=1, inputs={"steps": 100})])
+    return PlanSpec(
+        investigation=INVESTIGATION,
+        steps=[StepSpec(task_id="mlip.md.v1", version=1, inputs={"steps": 100})],
+    )
 
 
 SAMPLE_CALLS = {

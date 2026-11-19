@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, field_validator, model_validator
@@ -17,6 +18,7 @@ WORK_DIR_ENV = "AIIDA_TASKS_WORK_DIR"
 DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 class TargetConfig(Model):
@@ -33,6 +35,7 @@ class TargetConfig(Model):
     codes: dict[str, str] = Field(default_factory=dict)
     resources: dict[str, dict[str, Any]] = Field(default_factory=dict)
     max_concurrent: int | None = None
+    clean_workdir: bool = True  # remove the remote work directory after a step finishes
 
     @field_validator("max_concurrent")
     @classmethod
@@ -43,11 +46,20 @@ class TargetConfig(Model):
 
 
 class Settings(Model):
+    """`workspace` names this deployment in provenance stamps. `approver_token_sha256` is the hex
+    SHA-256 of the approver's bearer token; the token itself is never stored on the server.
+    `session_idle_timeout` (seconds) closes idle agent sessions, `transcript_max_tool_output`
+    (bytes) cuts long tool output in stored transcripts, and `environment_packages` lists extra
+    distributions for the environment record (None: the default list).
+    """
+
     profile: str
+    workspace: str = Field(min_length=1)
+    policy_mode: Literal["locked", "open"] = "locked"
     plan_db: Path
     policy_path: Path
     agent_token_file: Path
-    approver_token_file: Path
+    approver_token_sha256: str
     base_url: str = "http://127.0.0.1:8765"
     targets: dict[str, TargetConfig] = Field(default_factory=dict)
     mp_api_key_env: str = "MP_API_KEY"
@@ -56,12 +68,21 @@ class Settings(Model):
     # File the daemon touches while its worker runs. Set when the daemon is in another container, so
     # the local daemon client cannot see it. None: ask the local daemon client.
     daemon_heartbeat_file: Path | None = None
+    session_idle_timeout: int = Field(default=86400, ge=1)
+    transcript_max_tool_output: int = Field(default=4096, ge=1)
+    environment_packages: list[str] | None = None
+
+    @field_validator("approver_token_sha256")
+    @classmethod
+    def _sha256_hex(cls, value: str) -> str:
+        if not SHA256_HEX.fullmatch(value):
+            raise ValueError("approver_token_sha256 must be 64 lowercase hex characters")
+        return value
 
     @field_validator(
         "plan_db",
         "policy_path",
         "agent_token_file",
-        "approver_token_file",
         "work_dir",
         "daemon_heartbeat_file",
     )

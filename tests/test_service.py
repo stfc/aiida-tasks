@@ -11,6 +11,7 @@ from transport_fakes import FakeApi, make_tokens
 
 from aiida_tasks import service
 from aiida_tasks.api import AiidaTasks
+from aiida_tasks.auth import hash_token
 from aiida_tasks.config import Settings, TargetConfig
 from aiida_tasks.service import allowed_hosts_from_env, assemble_app, build_service
 
@@ -22,10 +23,11 @@ def _settings(tmp_path, policy: str = "tasks: {}\n", targets=None) -> Settings:
     (tmp_path / "policy.yaml").write_text(policy)
     return Settings(
         profile="test",
+        workspace="w",
         plan_db=tmp_path / "plans.sqlite",
         policy_path=tmp_path / "policy.yaml",
         agent_token_file=tmp_path / "agent.token",
-        approver_token_file=tmp_path / "approver.token",
+        approver_token_sha256=hash_token("approver-secret"),
         targets=targets if targets is not None else {"local": TargetConfig(computer="localhost")},
     )
 

@@ -178,6 +178,8 @@ class AiidaTasks:
             steps=[checked.pinned[i] for i in range(n)],
             correlation_id=correlation_id,
             supersedes=spec.supersedes,
+            investigation=spec.investigation,
+            session_id=spec.session_id,
         )
         self.plans.create(
             lifecycle.proposed(
@@ -211,6 +213,8 @@ class AiidaTasks:
             policy=self.policy.describe(),
             taskset_hash=plan.taskset_hash,
             correlation_id=plan.correlation_id,
+            investigation=plan.investigation,
+            session_id=plan.session_id,
         )
 
     def _approve(self, plan_id: str) -> CheckResponse:

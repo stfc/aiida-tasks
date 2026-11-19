@@ -45,10 +45,11 @@ def test_resolve_unknown_target_is_a_422_naming_the_known_targets():
 def test_resolve_target_with_no_targets_configured():
     settings = Settings(
         profile="p",
+        workspace="w",
         plan_db="a",
         policy_path="b",
         agent_token_file="c",
-        approver_token_file="d",
+        approver_token_sha256="a" * 64,
     )
     with pytest.raises(TaskError, match="unknown target"):
         resolve_target(settings, "local")

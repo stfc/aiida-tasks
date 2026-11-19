@@ -9,6 +9,7 @@ import pytest
 from aiida import orm
 from aiida.common.links import LinkType
 from stubs import (
+    INVESTIGATION,
     POLICY,
     ScaleInputs,
     StructureProducer,
@@ -127,7 +128,7 @@ def test_default_prediction_is_the_parent_when_there_is_no_derivation():
 
 def test_propose_predicts_on_the_derived_structure(harness_factory):
     harness = harness_factory([VolumeScaler], policy=_policy("stub.scale.v1"), mp=MP)
-    proposed = harness.api.propose_run(PlanSpec(steps=[_scale_step()]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[_scale_step()]))
 
     step = proposed.steps[0].predicted
     assert step["quantities"]["natoms"] == 8
@@ -140,7 +141,7 @@ def test_propose_predicts_on_the_derived_structure(harness_factory):
 
 def test_approve_stores_the_derived_structure_with_its_label_and_parameters(harness_factory):
     harness = harness_factory([VolumeScaler], policy=_policy("stub.scale.v1"), mp=MP)
-    proposed = harness.api.propose_run(PlanSpec(steps=[_scale_step()]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[_scale_step()]))
     harness.api.approve(proposed.plan_id)
     node_uuid = harness.plans.get(proposed.plan_id).structures["0"]["node_uuid"]
 
@@ -170,7 +171,9 @@ def test_a_derivation_of_none_stores_only_the_parent(harness_factory):
         [QuietScaler], policy=_policy("stub.quiet.v1"), mp=MP
     )
     inputs = {"structure": {"mp_id": "mp-1"}, "volume_factor": 1.0}
-    proposed = harness.api.propose_run(PlanSpec(steps=[_scale_step(inputs, "stub.quiet.v1")]))
+    proposed = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[_scale_step(inputs, "stub.quiet.v1")])
+    )
     assert proposed.structure["derivation"] is None
     harness.api.approve(proposed.plan_id)
     node_uuid = harness.plans.get(proposed.plan_id).structures["0"]["node_uuid"]
@@ -185,7 +188,9 @@ def test_a_derivation_of_none_stores_only_the_parent(harness_factory):
 def test_a_failing_derivation_is_a_structured_issue(harness_factory):
     harness = harness_factory([BrokenScaler], policy=_policy("stub.broken.v1"), mp=MP)
     with pytest.raises(TaskError) as exc:
-        harness.api.propose_run(PlanSpec(steps=[_scale_step(task_id="stub.broken.v1")]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[_scale_step(task_id="stub.broken.v1")])
+        )
     codes = [issue.code for issue in exc.value.issues]
     assert codes == ["derive_failed"]
     assert "RuntimeError" in exc.value.issues[0].message
@@ -199,6 +204,7 @@ def test_a_chained_prediction_without_a_hook_waits_for_advance(harness_factory):
     )
     proposed = harness.api.propose_run(
         PlanSpec(
+            investigation=INVESTIGATION,
             steps=[
                 StepSpec(
                     task_id="stub.structure.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
@@ -231,6 +237,7 @@ def test_a_chained_structure_is_derived_from_the_produced_output_at_advance(harn
     )
     proposed = harness.api.propose_run(
         PlanSpec(
+            investigation=INVESTIGATION,
             steps=[
                 StepSpec(
                     task_id="stub.structure.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}

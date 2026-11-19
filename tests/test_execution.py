@@ -8,6 +8,7 @@ import pytest
 from aiida import orm
 from aiida.engine import ProcessState
 from stubs import (
+    INVESTIGATION,
     PARTIAL_EXIT,
     POLICY,
     FlagsTask,
@@ -55,11 +56,12 @@ def noop(value: int = 1, **extra) -> StepSpec:
 
 
 def one_step(correlation_id: str | None = None) -> PlanSpec:
-    return PlanSpec(steps=[noop()], correlation_id=correlation_id)
+    return PlanSpec(investigation=INVESTIGATION, steps=[noop()], correlation_id=correlation_id)
 
 
 def two_steps() -> PlanSpec:
     return PlanSpec(
+        investigation=INVESTIGATION,
         steps=[
             noop(1),
             StepSpec(
@@ -67,7 +69,7 @@ def two_steps() -> PlanSpec:
                 version=1,
                 inputs={"value": 2, "reference": {"step": 0, "output": "result"}},
             ),
-        ]
+        ],
     )
 
 
@@ -249,7 +251,8 @@ def partial_chain(harness, **finish_kwargs):
     proposed, _ = propose_and_approve(
         harness,
         PlanSpec(
-            steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"value": 1}), noop(2)]
+            investigation=INVESTIGATION,
+            steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"value": 1}), noop(2)],
         ),
     )
     finish_step(harness, pid(harness, proposed.plan_id), exit_status=PARTIAL_EXIT, **finish_kwargs)
@@ -510,7 +513,7 @@ def test_a_superseded_plan_keeps_its_state_when_checked_again(harness_factory):
     finish_step(harness, pid(harness, old.plan_id))
     harness.api.check(old.plan_id)
     new = harness.api.propose_run(
-        PlanSpec(steps=[noop(4)], supersedes=old.plan_id),
+        PlanSpec(investigation=INVESTIGATION, steps=[noop(4)], supersedes=old.plan_id),
     )
     harness.api.approve(new.plan_id)
 
@@ -560,6 +563,7 @@ def produce_structure(harness, uuid: str) -> str:
 def test_a_structure_chained_from_an_earlier_step_runs_on_the_derived_supercell(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer])
     spec = PlanSpec(
+        investigation=INVESTIGATION,
         steps=[
             StepSpec(
                 task_id="stub.structure.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
@@ -569,7 +573,7 @@ def test_a_structure_chained_from_an_earlier_step_runs_on_the_derived_supercell(
                 version=1,
                 inputs={"structure": {"step": 0, "output": "structure"}, "supercell": [2, 1, 1]},
             ),
-        ]
+        ],
     )
     proposed, approved = propose_and_approve(harness, spec)
     assert states(approved) == ["waiting", "created"]
@@ -604,6 +608,7 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
     proposed, _ = propose_and_approve(
         harness,
         PlanSpec(
+            investigation=INVESTIGATION,
             steps=[
                 StepSpec(task_id="stub.trajectory.v1", version=1, inputs={"frames": 2}),
                 StepSpec(
@@ -611,7 +616,7 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
                     version=1,
                     inputs={"trajectory": {"step": 0, "output": "traj_output"}},
                 ),
-            ]
+            ],
         ),
     )
     assert harness.plans.get(proposed.plan_id).resolved[1]["predicted"]["quantities"] == {
@@ -635,6 +640,7 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
 def test_a_chained_structure_is_derived_once_across_repeated_advances(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer])
     spec = PlanSpec(
+        investigation=INVESTIGATION,
         steps=[
             StepSpec(
                 task_id="stub.structure.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
@@ -644,7 +650,7 @@ def test_a_chained_structure_is_derived_once_across_repeated_advances(harness_fa
                 version=1,
                 inputs={"structure": {"step": 0, "output": "structure"}, "supercell": [2, 1, 1]},
             ),
-        ]
+        ],
     )
     proposed, _ = propose_and_approve(harness, spec)
     produce_structure(harness, pid(harness, proposed.plan_id))

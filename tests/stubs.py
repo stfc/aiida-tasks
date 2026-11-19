@@ -20,6 +20,7 @@ from aiida.orm import CalcJobNode
 from ase.build import bulk
 
 from aiida_tasks.api import AiidaTasks
+from aiida_tasks.auth import hash_token
 from aiida_tasks.config import Settings
 from aiida_tasks.execution import Execution
 from aiida_tasks.models import (
@@ -45,6 +46,8 @@ from aiida_tasks.task import (
     Task,
 )
 from aiida_tasks.worker import AiiDAWorker
+
+INVESTIGATION = "test-investigation"
 
 PARTIAL_EXIT = 301
 
@@ -417,10 +420,11 @@ def make_registry(*classes: type[Task], dist_version: str = "1.0") -> Registry:
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "profile": "test",
+        "workspace": "test-workspace",
         "plan_db": tmp_path / "plans.sqlite",
         "policy_path": tmp_path / "policy.yaml",
         "agent_token_file": tmp_path / "agent.token",
-        "approver_token_file": tmp_path / "approver.token",
+        "approver_token_sha256": hash_token("approver-secret"),
         "base_url": "http://test.invalid",
         "targets": {
             "local": {

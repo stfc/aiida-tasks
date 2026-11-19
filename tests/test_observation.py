@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from aiida import orm
-from stubs import NoopTask, build_execution_harness, close_harness, finish
+from stubs import INVESTIGATION, NoopTask, build_execution_harness, close_harness, finish
 
 from aiida_tasks.models import PlanSpec, StepSpec, TaskError
 
@@ -28,6 +28,7 @@ def harness_factory(aiida_profile, tmp_path):
 def two_step_plan(harness) -> str:
     return harness.api.propose_run(
         PlanSpec(
+            investigation=INVESTIGATION,
             steps=[
                 StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1}),
                 StepSpec(
@@ -35,14 +36,17 @@ def two_step_plan(harness) -> str:
                     version=1,
                     inputs={"value": 2, "reference": {"step": 0, "output": "result"}},
                 ),
-            ]
+            ],
         )
     ).plan_id
 
 
 def one_step_plan(harness) -> str:
     return harness.api.propose_run(
-        PlanSpec(steps=[StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1})])
+        PlanSpec(
+            investigation=INVESTIGATION,
+            steps=[StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1})],
+        )
     ).plan_id
 
 

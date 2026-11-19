@@ -23,10 +23,11 @@ def _write(path: Path, text: str) -> Path:
 def _minimal_yaml() -> str:
     return (
         "profile: p\n"
+        "workspace: w\n"
         "plan_db: a.sqlite\n"
         "policy_path: policy.yaml\n"
         "agent_token_file: agent.token\n"
-        "approver_token_file: approver.token\n"
+        f"approver_token_sha256: {'a' * 64}\n"
     )
 
 
@@ -96,10 +97,11 @@ def test_explicit_path_and_user_expansion(tmp_path):
     path = _write(
         tmp_path / "config.yaml",
         "profile: p\n"
+        "workspace: w\n"
         "plan_db: ~/plans.sqlite\n"
         "policy_path: ~/policy.yaml\n"
         "agent_token_file: ~/agent.token\n"
-        "approver_token_file: ~/approver.token\n",
+        f"approver_token_sha256: {'a' * 64}\n",
     )
     settings = load_settings(path)
     assert settings.plan_db == Path("~/plans.sqlite").expanduser()
@@ -146,10 +148,11 @@ def test_settings_forbid_extra_fields():
     with pytest.raises(ValidationError):
         Settings(
             profile="p",
+            workspace="w",
             plan_db="a",
             policy_path="b",
             agent_token_file="c",
-            approver_token_file="d",
+            approver_token_sha256="a" * 64,
             nope=1,
         )
 
@@ -168,3 +171,73 @@ def test_work_dir_defaults_to_host_bind_path(monkeypatch):
     settings = load_settings(PRESET)
     assert settings.work_dir == DEFAULT_WORK_DIR == Path("/var/lib/aiida-tasks/work")
     assert settings.base_url == "http://127.0.0.1:8765"
+
+
+def test_provenance_settings_defaults(tmp_path):
+    settings = load_settings(_write(tmp_path / "c.yaml", _minimal_yaml()))
+    assert settings.workspace == "w"
+    assert settings.policy_mode == "locked"
+    assert settings.session_idle_timeout == 86400
+    assert settings.transcript_max_tool_output == 4096
+    assert settings.environment_packages is None
+
+
+def test_provenance_settings_are_read(tmp_path):
+    text = (
+        _minimal_yaml()
+        + "policy_mode: open\nsession_idle_timeout: 60\ntranscript_max_tool_output: 100\n"
+        + "environment_packages: [aiida-core, numpy]\n"
+    )
+    settings = load_settings(_write(tmp_path / "c.yaml", text))
+    assert settings.policy_mode == "open"
+    assert settings.session_idle_timeout == 60
+    assert settings.transcript_max_tool_output == 100
+    assert settings.environment_packages == ["aiida-core", "numpy"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "policy_mode: sandbox",
+        "session_idle_timeout: 0",
+        "transcript_max_tool_output: 0",
+    ],
+)
+def test_invalid_provenance_settings_are_rejected(tmp_path, line):
+    text = _minimal_yaml() + line + "\n"
+    with pytest.raises(ValidationError):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+def test_an_empty_workspace_is_rejected(tmp_path):
+    text = _minimal_yaml().replace("workspace: w", "workspace: ''")
+    with pytest.raises(ValidationError, match="workspace"):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+def test_workspace_is_required(tmp_path):
+    text = _minimal_yaml().replace("workspace: w\n", "")
+    with pytest.raises(ValidationError, match="workspace"):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+@pytest.mark.parametrize("digest", ["", "a" * 63, "a" * 65, "A" * 64, "g" * 64])
+def test_approver_hash_must_be_64_lowercase_hex(tmp_path, digest):
+    text = _minimal_yaml().replace("a" * 64, digest)
+    with pytest.raises(ValidationError, match="approver_token_sha256"):
+        load_settings(_write(tmp_path / "c.yaml", text))
+
+
+def test_the_approver_token_file_setting_is_gone(tmp_path):
+    with pytest.raises(ValidationError):
+        load_settings(_write(tmp_path / "c.yaml", _minimal_yaml() + "approver_token_file: x\n"))
+
+
+def test_clean_workdir_defaults_to_true_and_can_be_turned_off(tmp_path):
+    text = (
+        _minimal_yaml()
+        + "targets:\n  a:\n    computer: x\n  b:\n    computer: y\n    clean_workdir: false\n"
+    )
+    settings = load_settings(_write(tmp_path / "c.yaml", text))
+    assert settings.targets["a"].clean_workdir is True
+    assert settings.targets["b"].clean_workdir is False

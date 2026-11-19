@@ -11,6 +11,7 @@ from aiida import orm
 from pydantic import ValidationError
 from pymatgen.core import Lattice, Structure
 from stubs import (
+    INVESTIGATION,
     POLICY,
     FakeResults,
     FlagsTask,
@@ -101,7 +102,7 @@ def test_search_lists_loaded_tasks_with_fingerprints_and_unavailable_targets(har
 
 def test_propose_resolves_the_step_and_stores_the_plan(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    response = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    response = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
 
     assert response.state == "awaiting_approval"
     assert response.approve_url == f"http://test.invalid/approve/{response.plan_id}"
@@ -127,9 +128,35 @@ def test_propose_resolves_the_step_and_stores_the_plan(harness_factory):
     assert harness.mp_threads == [WORKER]
 
 
+def test_propose_carries_investigation_session_and_note_onto_the_plan(harness_factory):
+    harness = harness_factory([StructureProducer], mp=MP_OK)
+    step = PRODUCE.model_copy(update={"note": "why this one"})
+    response = harness.api.propose_run(
+        PlanSpec(investigation="si-study", session_id="sess-1", steps=[step])
+    )
+
+    assert (response.investigation, response.session_id) == ("si-study", "sess-1")
+    stored = harness.plans.get(response.plan_id)
+    assert (stored.investigation, stored.session_id) == ("si-study", "sess-1")
+    assert stored.spec["investigation"] == "si-study"
+    assert stored.spec["steps"][0]["note"] == "why this one"
+    (event,) = harness.plans.events(response.plan_id)
+    assert event["kind"] == "proposed"
+    assert event["investigation"] == "si-study"
+    assert harness.api.get_proposal(response.plan_id).investigation == "si-study"
+    assert harness.api.events(0, 10).events[0].investigation == "si-study"
+
+
+def test_propose_without_a_session_leaves_it_empty(harness_factory):
+    harness = harness_factory([StructureProducer], mp=MP_OK)
+    response = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
+    assert response.session_id is None
+    assert harness.plans.get(response.plan_id).session_id is None
+
+
 def test_get_proposal_rebuilds_the_view_in_any_state(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
 
     view = harness.api.get_proposal(proposed.plan_id)
     assert view == proposed
@@ -150,6 +177,7 @@ def test_supplied_correlation_id_is_kept(harness_factory):
     harness = harness_factory([NoopTask])
     response = harness.api.propose_run(
         PlanSpec(
+            investigation=INVESTIGATION,
             steps=[StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": 1})],
             correlation_id="corr-abc",
         )
@@ -160,7 +188,10 @@ def test_supplied_correlation_id_is_kept(harness_factory):
 def test_warnings_are_returned_with_the_step_and_do_not_reject_it(harness_factory):
     harness = harness_factory([FlagsTask])
     response = harness.api.propose_run(
-        PlanSpec(steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"value": 50})])
+        PlanSpec(
+            investigation=INVESTIGATION,
+            steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"value": 50})],
+        )
     )
     warning = response.steps[0].warnings[0]
     assert warning.code == "value_large"
@@ -176,7 +207,7 @@ def test_bad_input_is_refused_and_nothing_is_stored(harness_factory):
     bad = StepSpec(task_id="stub.noop.v1", version=1, inputs={"value": "many"})
 
     with pytest.raises(TaskError) as excinfo:
-        harness.api.propose_run(PlanSpec(steps=[bad]))
+        harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[bad]))
 
     assert excinfo.value.status == 422
     assert excinfo.value.issues[0].code == "invalid_input"
@@ -187,11 +218,17 @@ def test_bad_input_is_refused_and_nothing_is_stored(harness_factory):
 def test_unknown_task_and_version_are_refused(harness_factory):
     harness = harness_factory([NoopTask])
     with pytest.raises(TaskError) as unknown:
-        harness.api.propose_run(PlanSpec(steps=[StepSpec(task_id="nope.v1", version=1)]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[StepSpec(task_id="nope.v1", version=1)])
+        )
     assert _codes(unknown.value) == {"unknown_task"}
 
     with pytest.raises(TaskError) as version:
-        harness.api.propose_run(PlanSpec(steps=[StepSpec(task_id="stub.noop.v1", version=9)]))
+        harness.api.propose_run(
+            PlanSpec(
+                investigation=INVESTIGATION, steps=[StepSpec(task_id="stub.noop.v1", version=9)]
+            )
+        )
     assert _codes(version.value) == {"unknown_task_version"}
     assert "[1]" in version.value.issues[0].hint
 
@@ -205,7 +242,11 @@ def test_a_task_version_without_a_policy_entry_cannot_be_proposed(harness_factor
     policy = make_policy({"stub.noop.v1@1": {"targets": ["local"], "default_target": "local"}})
     harness = harness_factory([NoopTask, GatedTask], policy=policy)
     with pytest.raises(TaskError) as excinfo:
-        harness.api.propose_run(PlanSpec(steps=[StepSpec(task_id="stub.gated.v1", version=1)]))
+        harness.api.propose_run(
+            PlanSpec(
+                investigation=INVESTIGATION, steps=[StepSpec(task_id="stub.gated.v1", version=1)]
+            )
+        )
     assert _codes(excinfo.value) == {"task_not_in_policy"}
 
 
@@ -213,7 +254,10 @@ def test_unknown_target_is_refused(harness_factory):
     harness = harness_factory([NoopTask])
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
-            PlanSpec(steps=[StepSpec(task_id="stub.noop.v1", version=1, target="nowhere")])
+            PlanSpec(
+                investigation=INVESTIGATION,
+                steps=[StepSpec(task_id="stub.noop.v1", version=1, target="nowhere")],
+            )
         )
     assert _codes(excinfo.value) == {"unknown_target"}
 
@@ -223,6 +267,7 @@ def test_a_target_the_task_does_not_support_is_refused(harness_factory):
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
             PlanSpec(
+                investigation=INVESTIGATION,
                 steps=[
                     StepSpec(
                         task_id="stub.structure.v1",
@@ -230,7 +275,7 @@ def test_a_target_the_task_does_not_support_is_refused(harness_factory):
                         inputs={"structure": {"mp_id": "mp-1"}},
                         target="scarf",
                     )
-                ]
+                ],
             )
         )
     assert _codes(excinfo.value) == {"target_unsupported"}
@@ -240,7 +285,10 @@ def test_missing_code_for_a_required_role_names_the_target_and_role(harness_fact
     harness = harness_factory([GatedTask])
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
-            PlanSpec(steps=[StepSpec(task_id="stub.gated.v1", version=1, target="scarf")])
+            PlanSpec(
+                investigation=INVESTIGATION,
+                steps=[StepSpec(task_id="stub.gated.v1", version=1, target="scarf")],
+            )
         )
     assert _codes(excinfo.value) == {"missing_role_code"}
     message = excinfo.value.issues[0].message
@@ -260,7 +308,7 @@ def test_limit_exceeded_is_refused(harness_factory):
     )
     harness = harness_factory([StructureProducer], mp=MP_OK, policy=policy)
     with pytest.raises(TaskError) as excinfo:
-        harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+        harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     assert _codes(excinfo.value) == {"limit_exceeded"}
     assert excinfo.value.issues[0].field == "steps[0].natoms"
 
@@ -270,7 +318,8 @@ def test_allowlisted_field_must_be_on_the_policy_list(harness_factory):
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
             PlanSpec(
-                steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"model": "model-b"})]
+                investigation=INVESTIGATION,
+                steps=[StepSpec(task_id="stub.flags.v1", version=1, inputs={"model": "model-b"})],
             )
         )
     assert _codes(excinfo.value) == {"value_not_allowed"}
@@ -280,7 +329,11 @@ def test_allowlisted_field_must_be_on_the_policy_list(harness_factory):
 def test_an_unavailable_task_is_refused_with_the_preflight_reason(harness_factory):
     harness = harness_factory([GatedTask])
     with pytest.raises(TaskError) as excinfo:
-        harness.api.propose_run(PlanSpec(steps=[StepSpec(task_id="stub.gated.v1", version=1)]))
+        harness.api.propose_run(
+            PlanSpec(
+                investigation=INVESTIGATION, steps=[StepSpec(task_id="stub.gated.v1", version=1)]
+            )
+        )
     assert _codes(excinfo.value) == {"task_unavailable"}
     assert "janus 9.9" in excinfo.value.issues[0].message
 
@@ -290,7 +343,9 @@ def test_preflight_answers_are_cached_for_the_ttl(harness_factory):
     harness = harness_factory(
         [GatedTask], availability=Availability(clock=lambda: now[0], ttl_s=60.0)
     )
-    gated = PlanSpec(steps=[StepSpec(task_id="stub.gated.v1", version=1)])
+    gated = PlanSpec(
+        investigation=INVESTIGATION, steps=[StepSpec(task_id="stub.gated.v1", version=1)]
+    )
     for _ in range(2):
         with pytest.raises(TaskError):
             harness.api.propose_run(gated)
@@ -308,13 +363,14 @@ def test_partial_occupancy_is_refused(harness_factory):
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
             PlanSpec(
+                investigation=INVESTIGATION,
                 steps=[
                     StepSpec(
                         task_id="stub.structure.v1",
                         version=1,
                         inputs={"structure": {"mp_id": "mp-99"}},
                     )
-                ]
+                ],
             )
         )
     assert _codes(excinfo.value) == {"partial_occupancy"}
@@ -327,7 +383,7 @@ def test_node_references_are_checked_for_type(harness_factory):
 
     def with_reference(uuid: str) -> PlanSpec:
         step = StepSpec(task_id="stub.noop.v1", version=1, inputs={"reference": {"uuid": uuid}})
-        return PlanSpec(steps=[step])
+        return PlanSpec(investigation=INVESTIGATION, steps=[step])
 
     assert harness.api.propose_run(with_reference(int_uuid)).state == "awaiting_approval"
     with pytest.raises(TaskError) as wrong:
@@ -346,20 +402,28 @@ def test_step_reference_must_name_an_earlier_step_and_a_matching_port(harness_fa
         return StepSpec(task_id="stub.noop.v1", version=1, inputs={"reference": reference})
 
     with pytest.raises(TaskError) as forward:
-        harness.api.propose_run(PlanSpec(steps=[noop_referring(1, "result"), PRODUCE]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[noop_referring(1, "result"), PRODUCE])
+        )
     assert _codes(forward.value) == {"step_ref_not_earlier"}
 
     with pytest.raises(TaskError) as unknown_port:
-        harness.api.propose_run(PlanSpec(steps=[PRODUCE, noop_referring(0, "nope")]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, noop_referring(0, "nope")])
+        )
     assert _codes(unknown_port.value) == {"unknown_output_port"}
     assert "structure" in unknown_port.value.issues[0].hint
 
     with pytest.raises(TaskError) as wrong_type:
-        harness.api.propose_run(PlanSpec(steps=[PRODUCE, noop_referring(0, "structure")]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, noop_referring(0, "structure")])
+        )
     assert _codes(wrong_type.value) == {"wrong_output_type"}
     assert wrong_type.value.issues[0].field == "steps[1].inputs.reference"
 
-    ok = harness.api.propose_run(PlanSpec(steps=[PRODUCE, noop_referring(0, "result")]))
+    ok = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, noop_referring(0, "result")])
+    )
     assert ok.steps[1].task_id == "stub.noop.v1"
 
 
@@ -376,7 +440,9 @@ def _chained(output: str = "structure", step: int = 0, supercell=(2, 1, 1)) -> S
 
 def test_structure_chained_from_a_structure_output_is_accepted(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer], mp=MP_OK)
-    response = harness.api.propose_run(PlanSpec(steps=[PRODUCE, _chained()]))
+    response = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, _chained()])
+    )
 
     consumer = response.steps[1]
     assert consumer.predicted["quantities"]["natoms"] == 16.0
@@ -395,7 +461,10 @@ def test_structure_chained_from_a_non_structure_output_is_refused(harness_factor
     harness = harness_factory([NoopTask, StructureConsumer], mp=MP_OK)
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
-            PlanSpec(steps=[StepSpec(task_id="stub.noop.v1", version=1), _chained(output="result")])
+            PlanSpec(
+                investigation=INVESTIGATION,
+                steps=[StepSpec(task_id="stub.noop.v1", version=1), _chained(output="result")],
+            )
         )
     assert _codes(excinfo.value) == {"wrong_output_type"}
     assert excinfo.value.issues[0].field == "steps[1].inputs.structure"
@@ -404,11 +473,15 @@ def test_structure_chained_from_a_non_structure_output_is_refused(harness_factor
 def test_structure_chain_must_name_an_earlier_step_and_a_real_port(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer], mp=MP_OK)
     with pytest.raises(TaskError) as forward:
-        harness.api.propose_run(PlanSpec(steps=[_chained(step=1), PRODUCE]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[_chained(step=1), PRODUCE])
+        )
     assert _codes(forward.value) == {"step_ref_not_earlier"}
 
     with pytest.raises(TaskError) as port:
-        harness.api.propose_run(PlanSpec(steps=[PRODUCE, _chained(output="nope")]))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, _chained(output="nope")])
+        )
     assert _codes(port.value) == {"unknown_output_port"}
 
 
@@ -469,7 +542,9 @@ def test_structure_chained_from_a_structure_subclass_output_is_accepted(
     labelled = StepSpec(
         task_id="stub.labelled.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
     )
-    response = harness.api.propose_run(PlanSpec(steps=[labelled, _chained()]))
+    response = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[labelled, _chained()])
+    )
 
     assert response.steps[1].predicted["quantities"]["natoms"] == 16.0
 
@@ -480,7 +555,10 @@ def test_a_structure_output_does_not_satisfy_a_subclass_reference(
     harness = _subtype_harness(harness_factory, [StructureProducer, NeedsLabel])
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
-            PlanSpec(steps=[PRODUCE, _noop_reading("stub.needs-label.v1", "structure")])
+            PlanSpec(
+                investigation=INVESTIGATION,
+                steps=[PRODUCE, _noop_reading("stub.needs-label.v1", "structure")],
+            )
         )
     assert _codes(excinfo.value) == {"wrong_output_type"}
 
@@ -490,10 +568,11 @@ def test_an_unrelated_output_type_is_still_refused(harness_factory):
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
             PlanSpec(
+                investigation=INVESTIGATION,
                 steps=[
                     StepSpec(task_id="stub.xas.v1", version=1),
                     _noop_reading("stub.noop.v1", "result"),
-                ]
+                ],
             )
         )
     assert _codes(excinfo.value) == {"wrong_output_type"}
@@ -505,10 +584,11 @@ def test_an_output_type_name_that_is_not_a_data_class_is_reported_not_raised(har
     with pytest.raises(TaskError) as excinfo:
         harness.api.propose_run(
             PlanSpec(
+                investigation=INVESTIGATION,
                 steps=[
                     StepSpec(task_id="stub.unknown-type.v1", version=1),
                     _noop_reading("stub.noop.v1", "result"),
-                ]
+                ],
             )
         )
     assert _codes(excinfo.value) == {"unresolved_type"}
@@ -519,7 +599,7 @@ def test_an_output_type_name_that_is_not_a_data_class_is_reported_not_raised(har
 
 def test_approve_stores_the_structure_and_hands_the_plan_to_execution(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
 
     response = harness.api.approve(proposed.plan_id)
 
@@ -545,7 +625,7 @@ def test_supercell_is_a_derived_node_linked_to_its_parent(harness_factory):
         version=1,
         inputs={"structure": {"mp_id": "mp-1"}, "supercell": [2, 1, 1]},
     )
-    proposed = harness.api.propose_run(PlanSpec(steps=[step]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[step]))
     harness.api.approve(proposed.plan_id)
     node_uuid = harness.plans.get(proposed.plan_id).structures["0"]["node_uuid"]
 
@@ -563,14 +643,16 @@ def test_a_uuid_source_is_used_as_stored_when_not_supercelled(harness_factory):
     step = StepSpec(
         task_id="stub.structure.v1", version=1, inputs={"structure": {"uuid": stored_uuid}}
     )
-    proposed = harness.api.propose_run(PlanSpec(steps=[step]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[step]))
     harness.api.approve(proposed.plan_id)
     assert harness.plans.get(proposed.plan_id).structures["0"]["node_uuid"] == stored_uuid
 
 
 def test_a_chained_structure_is_resolved_at_advance_not_at_approval(harness_factory):
     harness = harness_factory([StructureProducer, StructureConsumer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE, _chained()]))
+    proposed = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE, _chained()])
+    )
     harness.api.approve(proposed.plan_id)
     plan = harness.plans.get(proposed.plan_id)
     assert plan.structures["0"]["node_uuid"] is not None
@@ -579,7 +661,7 @@ def test_a_chained_structure_is_resolved_at_advance_not_at_approval(harness_fact
 
 def test_approval_is_refused_when_a_task_changed_since_the_proposal(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     changed = AiidaTasks(
         harness.settings,
         make_registry(StructureProducer, dist_version="2.0"),
@@ -603,7 +685,7 @@ def test_approval_is_refused_when_a_task_changed_since_the_proposal(harness_fact
 
 def test_approval_is_refused_when_the_structure_source_changed(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     harness.mp["mp-1"] = si_cubic().repeat(2)
 
     with pytest.raises(TaskError) as excinfo:
@@ -615,7 +697,7 @@ def test_approval_is_refused_when_the_structure_source_changed(harness_factory):
 
 def test_an_approved_plan_cannot_be_approved_again(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    proposed = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    proposed = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     harness.api.approve(proposed.plan_id)
 
     with pytest.raises(TaskError) as excinfo:
@@ -638,9 +720,11 @@ def test_approving_an_unknown_plan_is_404(harness_factory):
 
 def test_approving_a_superseding_plan_closes_the_old_one(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    old = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    old = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     harness.api.approve(old.plan_id)
-    new = harness.api.propose_run(PlanSpec(steps=[PRODUCE], supersedes=old.plan_id))
+    new = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE], supersedes=old.plan_id)
+    )
 
     harness.api.approve(new.plan_id)
 
@@ -654,10 +738,12 @@ def test_approving_a_superseding_plan_closes_the_old_one(harness_factory):
 
 def test_supersession_is_refused_while_the_old_plan_has_live_steps(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
-    old = harness.api.propose_run(PlanSpec(steps=[PRODUCE]))
+    old = harness.api.propose_run(PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE]))
     harness.api.approve(old.plan_id)
     harness.execution.live.add(old.plan_id)
-    new = harness.api.propose_run(PlanSpec(steps=[PRODUCE], supersedes=old.plan_id))
+    new = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE], supersedes=old.plan_id)
+    )
 
     with pytest.raises(TaskError) as excinfo:
         harness.api.approve(new.plan_id)
@@ -670,5 +756,7 @@ def test_supersession_is_refused_while_the_old_plan_has_live_steps(harness_facto
 def test_supersedes_must_name_an_existing_plan(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
     with pytest.raises(TaskError) as excinfo:
-        harness.api.propose_run(PlanSpec(steps=[PRODUCE], supersedes="plan_000000000000"))
+        harness.api.propose_run(
+            PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE], supersedes="plan_000000000000")
+        )
     assert _codes(excinfo.value) == {"unknown_plan"}

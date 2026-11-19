@@ -24,12 +24,16 @@ CREATE TABLE IF NOT EXISTS plans (
     state TEXT NOT NULL,
     created TEXT NOT NULL,
     correlation_id TEXT,
+    investigation TEXT NOT NULL,
+    session_id TEXT,
     spec TEXT NOT NULL,
     resolved TEXT NOT NULL,
     structures TEXT NOT NULL,
     taskset_hash TEXT NOT NULL,
     step_refs TEXT NOT NULL,
     approved_at TEXT,
+    approval_uuid TEXT,
+    approved_by TEXT,
     approved_flags_overridden TEXT NOT NULL,
     stop_requested INTEGER NOT NULL,
     pause_reason TEXT,
@@ -40,12 +44,14 @@ CREATE TABLE IF NOT EXISTS plans (
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    plan_id TEXT NOT NULL REFERENCES plans(plan_id),
+    plan_id TEXT REFERENCES plans(plan_id),
+    investigation TEXT,
     at TEXT NOT NULL,
     kind TEXT NOT NULL,
     detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_plan ON events(plan_id, seq);
+CREATE INDEX IF NOT EXISTS events_by_investigation ON events(investigation, seq);
 """
 
 
@@ -70,6 +76,8 @@ class PlanRecord:
     `step_refs` holds the backend reference of each submitted step (an AiiDA process uuid today),
     None until the step is submitted. `supersedes` and `superseded_by`
     link plans; `pause_code` is the machine-readable reason behind `pause_reason`.
+    `investigation` is the slug the plan belongs to and `session_id` the agent session that
+    proposed it, if any. `approval_uuid` and `approved_by` are set at approval.
     `observed` is the last derived state the service recorded for the plan (see
     `lifecycle.observation`); None only for rows written before it existed.
     """
@@ -78,12 +86,16 @@ class PlanRecord:
     state: str = "awaiting_approval"
     created: str = field(default_factory=_now)  # ISO-8601 UTC, sorts lexicographically
     correlation_id: str | None = None
+    investigation: str = ""
+    session_id: str | None = None
     spec: dict[str, Any] = field(default_factory=dict)
     resolved: list[dict[str, Any]] = field(default_factory=list)
     structures: dict[str, dict[str, Any]] = field(default_factory=dict)
     taskset_hash: str = ""
     step_refs: list[str | None] = field(default_factory=list)
     approved_at: str | None = None
+    approval_uuid: str | None = None
+    approved_by: str | None = None
     approved_flags_overridden: list[dict[str, Any]] = field(default_factory=list)  # [{step, flag}]
     stop_requested: bool = False
     pause_reason: str | None = None
@@ -192,35 +204,59 @@ class PlanStore:
             ]
         return records
 
-    def add_event(self, plan_id: str, kind: str, detail: dict[str, Any]) -> None:
-        """Append an event. Raises KeyError if the plan does not exist, ValueError for an
-        unknown kind."""
+    def add_event(
+        self,
+        plan_id: str | None,
+        kind: str,
+        detail: dict[str, Any],
+        *,
+        investigation: str | None = None,
+    ) -> None:
+        """Append an event. With a `plan_id` and no `investigation`, the plan's investigation is
+        recorded. An event without a plan needs an `investigation`. Raises KeyError if the plan
+        does not exist, ValueError for an unknown kind or an event with neither."""
         if kind not in EVENT_KINDS:
             raise ValueError(f"unknown event kind {kind!r}")
-        try:
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO events (plan_id, at, kind, detail) VALUES (?, ?, ?, ?)",
-                    (plan_id, _now(), kind, json.dumps(detail)),
-                )
-        except sqlite3.IntegrityError as exc:
-            raise KeyError(plan_id) from exc
+        if plan_id is None:
+            if investigation is None:
+                raise ValueError("an event without a plan needs an investigation")
+            statement = "INSERT INTO events (plan_id, investigation, at, kind, detail) "
+            statement += "VALUES (NULL, ?, ?, ?, ?)"
+            params: tuple[Any, ...] = (investigation, _now(), kind, json.dumps(detail))
+        else:
+            statement = (
+                "INSERT INTO events (plan_id, investigation, at, kind, detail) "
+                "SELECT plan_id, COALESCE(?, investigation), ?, ?, ? FROM plans WHERE plan_id = ?"
+            )
+            params = (investigation, _now(), kind, json.dumps(detail), plan_id)
+        with self._connect() as conn:
+            cursor = conn.execute(statement, params)
+            if cursor.rowcount == 0:
+                raise KeyError(plan_id)
 
     def events(self, plan_id: str) -> list[dict[str, Any]]:
         """Events for one plan in insertion order."""
         return self.events_after(after=0, limit=None, plan_id=plan_id)
 
     def events_after(
-        self, after: int = 0, limit: int | None = None, plan_id: str | None = None
+        self,
+        after: int = 0,
+        limit: int | None = None,
+        plan_id: str | None = None,
+        investigation: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Events with `seq` above `after`, in seq order, across all plans or for one plan.
-        Each is `{seq, plan_id, kind, at, detail}`."""
+        """Events with `seq` above `after`, in seq order, across everything or filtered to one
+        plan and/or one investigation. Each is `{seq, plan_id, investigation, kind, at, detail}`."""
         clauses = ["seq > ?"]
         params: list[Any] = [after]
         if plan_id is not None:
             clauses.append("plan_id = ?")
             params.append(plan_id)
-        sql = f"SELECT seq, plan_id, kind, at, detail FROM events WHERE {' AND '.join(clauses)}"
+        if investigation is not None:
+            clauses.append("investigation = ?")
+            params.append(investigation)
+        sql = "SELECT seq, plan_id, investigation, kind, at, detail FROM events "
+        sql += f"WHERE {' AND '.join(clauses)}"
         sql += " ORDER BY seq"
         if limit is not None:
             sql += " LIMIT ?"
@@ -231,6 +267,7 @@ class PlanStore:
             {
                 "seq": r["seq"],
                 "plan_id": r["plan_id"],
+                "investigation": r["investigation"],
                 "kind": r["kind"],
                 "at": r["at"],
                 "detail": json.loads(r["detail"]),

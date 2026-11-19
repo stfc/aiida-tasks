@@ -1,10 +1,13 @@
 """Bearer-token authentication for the agent and approver principals.
 
-The approver token also satisfies agent operations; the agent token never satisfies approver ones.
+The agent token is read from a 0600 file. The approver token is never stored: the config holds
+its SHA-256 and the presented bearer token is hashed and compared. The approver token also
+satisfies agent operations; the agent token never satisfies approver ones.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 import stat
@@ -21,16 +24,20 @@ REQUIRED_MODE = 0o600
 @dataclass(frozen=True)
 class Tokens:
     agent: str = field(repr=False)
-    approver: str = field(repr=False)
+    approver_sha256: str = field(repr=False)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def load_tokens(settings: Settings) -> Tokens:
-    """Read both token files. Refuses files that are not mode 0600 or are empty."""
+    """Read the agent token file (refused unless mode 0600 and non-empty) and take the approver
+    hash from the settings. Refuses an agent token that is the approver's."""
     agent = _read_token(settings.agent_token_file)
-    approver = _read_token(settings.approver_token_file)
-    if hmac.compare_digest(agent.encode(), approver.encode()):
+    if hmac.compare_digest(hash_token(agent).encode(), settings.approver_token_sha256.encode()):
         raise ValueError("agent and approver tokens must differ")
-    return Tokens(agent=agent, approver=approver)
+    return Tokens(agent=agent, approver_sha256=settings.approver_token_sha256)
 
 
 def authenticate(authorization_header: str | None, tokens: Tokens) -> Principal | None:
@@ -41,9 +48,10 @@ def authenticate(authorization_header: str | None, tokens: Tokens) -> Principal 
     presented = presented.strip()
     if scheme.lower() != "bearer" or not presented:
         return None
-    presented_bytes = presented.encode()
-    is_approver = hmac.compare_digest(presented_bytes, tokens.approver.encode())
-    is_agent = hmac.compare_digest(presented_bytes, tokens.agent.encode())
+    is_approver = hmac.compare_digest(
+        hash_token(presented).encode(), tokens.approver_sha256.encode()
+    )
+    is_agent = hmac.compare_digest(presented.encode(), tokens.agent.encode())
     if is_approver:
         return "approver"
     if is_agent:

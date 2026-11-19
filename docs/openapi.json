@@ -122,7 +122,8 @@
                   "needs_attention",
                   "fingerprint_changed",
                   "step_blocked",
-                  "submit_failed"
+                  "submit_failed",
+                  "differs"
                 ],
                 "type": "string"
               },
@@ -482,6 +483,17 @@
             "title": "Detail",
             "type": "object"
           },
+          "investigation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigation"
+          },
           "kind": {
             "enum": [
               "proposed",
@@ -495,14 +507,25 @@
               "step_failed",
               "stop_requested",
               "kill_failed",
-              "state_changed"
+              "state_changed",
+              "investigation_created",
+              "investigation_updated",
+              "session_started",
+              "session_ended"
             ],
             "title": "Kind",
             "type": "string"
           },
           "plan_id": {
-            "title": "Plan Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
           },
           "seq": {
             "title": "Seq",
@@ -511,7 +534,6 @@
         },
         "required": [
           "seq",
-          "plan_id",
           "kind",
           "at"
         ],
@@ -531,6 +553,22 @@
               }
             ],
             "title": "Correlation Id"
+          },
+          "investigation": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "title": "Investigation",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
           },
           "steps": {
             "items": {
@@ -552,7 +590,8 @@
           }
         },
         "required": [
-          "steps"
+          "steps",
+          "investigation"
         ],
         "title": "PlanSpec",
         "type": "object"
@@ -568,6 +607,10 @@
             "title": "Correlation Id",
             "type": "string"
           },
+          "investigation": {
+            "title": "Investigation",
+            "type": "string"
+          },
           "plan_id": {
             "title": "Plan Id",
             "type": "string"
@@ -576,6 +619,17 @@
             "additionalProperties": true,
             "title": "Policy",
             "type": "object"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
           },
           "state": {
             "enum": [
@@ -620,7 +674,8 @@
           "state",
           "steps",
           "taskset_hash",
-          "correlation_id"
+          "correlation_id",
+          "investigation"
         ],
         "title": "ProposeResponse",
         "type": "object"
@@ -641,6 +696,14 @@
             "title": "Inputs",
             "type": "object"
           },
+          "options": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Options",
+            "type": "object"
+          },
           "predicted": {
             "additionalProperties": true,
             "title": "Predicted",
@@ -653,6 +716,17 @@
           "task_id": {
             "title": "Task Id",
             "type": "string"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transport"
           },
           "version": {
             "title": "Version",
@@ -684,6 +758,17 @@
             "additionalProperties": true,
             "title": "Inputs",
             "type": "object"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           },
           "target": {
             "anyOf": [

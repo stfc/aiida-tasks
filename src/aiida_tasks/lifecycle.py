@@ -45,6 +45,8 @@ def proposed(
         plan_id=plan_id,
         state="awaiting_approval",
         correlation_id=correlation_id,
+        investigation=spec.investigation,
+        session_id=spec.session_id,
         spec=spec.model_dump(mode="json"),
         resolved=[r.model_dump(mode="json") for r in resolved],
         structures=structures,

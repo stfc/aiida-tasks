@@ -1,16 +1,19 @@
 """`aiida-tasks` command line. Agent and approver commands call the HTTP API through `TasksClient`.
 
-`serve`, `token`, `init-config`, `compute`, `doctor`, `openapi` and `mcp` run in this process.
-Output is JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table).
-Errors are JSON on stderr with exit code 1.
+`serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi` and `mcp` run in
+this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt and
+refuse to run without one. Output is JSON on stdout for scripts (`--pretty` indents it;
+`doctor --pretty` prints a table). Errors are JSON on stderr with exit code 1.
 """
 
 from __future__ import annotations
 
+import getpass
 import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,7 +21,7 @@ import click
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from aiida_tasks.auth import Tokens, generate_token, load_tokens
+from aiida_tasks.auth import Tokens, generate_token, hash_token, load_tokens
 from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
@@ -199,7 +202,7 @@ def events(ctx: click.Context, plan_id: str | None, after: int, limit: int) -> N
 @click.argument("plan_id")
 @click.pass_context
 def approve(ctx: click.Context, plan_id: str) -> None:
-    """Approve a proposed plan (approver token)."""
+    """Approve a proposed plan (prompts for the approver token)."""
     _run(ctx, "approver", lambda client: client.approve(plan_id))
 
 
@@ -208,7 +211,7 @@ def approve(ctx: click.Context, plan_id: str) -> None:
 @click.option("--override", "override_flags", multiple=True, help="Flag to override (repeatable).")
 @click.pass_context
 def continue_plan(ctx: click.Context, plan_id: str, override_flags: tuple[str, ...]) -> None:
-    """Continue a plan paused on flags (approver token)."""
+    """Continue a plan paused on flags (prompts for the approver token)."""
     flags = list(override_flags) or None
     _run(ctx, "approver", lambda client: client.continue_(plan_id, override_flags=flags))
 
@@ -217,7 +220,7 @@ def continue_plan(ctx: click.Context, plan_id: str, override_flags: tuple[str, .
 @click.argument("plan_id")
 @click.pass_context
 def stop(ctx: click.Context, plan_id: str) -> None:
-    """Stop a plan and kill its running step (approver token)."""
+    """Stop a plan and kill its running step (prompts for the approver token)."""
     _run(ctx, "approver", lambda client: client.stop(plan_id))
 
 
@@ -234,22 +237,47 @@ def mcp(ctx: click.Context) -> None:
 
 @main.group()
 def token() -> None:
-    """Bearer token files."""
+    """The agent token file."""
 
 
 @token.command("generate")
-@click.option("--role", type=click.Choice(["agent", "approver"]), required=True)
 @click.option("--show", is_flag=True, help="Print the token. Never printed otherwise.")
 @click.pass_context
-def token_generate(ctx: click.Context, role: str, show: bool) -> None:
-    """Create the token file for a role at its configured path, if it is missing."""
+def token_generate(ctx: click.Context, show: bool) -> None:
+    """Create the agent token file at its configured path, if it is missing."""
     settings = _settings(ctx)
-    path = settings.agent_token_file if role == "agent" else settings.approver_token_file
+    path = settings.agent_token_file
     created = _write_token_file(path)
-    payload: dict[str, Any] = {"role": role, "path": str(path), "created": created}
+    payload: dict[str, Any] = {"path": str(path), "created": created}
     if show:
         payload["token"] = path.read_text().strip()
     _emit(ctx, payload)
+
+
+@main.command("approver-token")
+@click.option(
+    "--config",
+    "config_file",
+    type=click.Path(dir_okay=False, exists=True),
+    default=None,
+    help="Config YAML to update in place with the new approver_token_sha256.",
+)
+def approver_token(config_file: str | None) -> None:
+    """Create an approver token: print it once, with the SHA-256 line the config needs.
+
+    The server stores only the hash. Keep the token away from agents; it is typed at the
+    `approve`, `continue` and `stop` prompts and on the approval page. Replacing the hash in
+    the config revokes the old token (restart the service to apply it).
+    """
+    approver = generate_token()
+    digest = hash_token(approver)
+    if config_file is not None:
+        _set_config_key(Path(config_file), "approver_token_sha256", digest)
+        click.echo(f"updated approver_token_sha256 in {config_file}", err=True)
+    else:
+        click.echo("put the line below in the config as is; the token is shown only once", err=True)
+    click.echo(approver)
+    click.echo(f"approver_token_sha256: {digest}")
 
 
 @main.command("init-config")
@@ -263,7 +291,10 @@ def token_generate(ctx: click.Context, role: str, show: bool) -> None:
 @click.option("--force", is_flag=True, help="Overwrite an existing config.yaml and policy.yaml.")
 @click.pass_context
 def init_config(ctx: click.Context, config_dir: str, force: bool) -> None:
-    """Write config.yaml and policy.yaml into a directory, and create missing token files."""
+    """Write config.yaml and policy.yaml into a directory, and create a missing agent token file.
+
+    The config carries a placeholder approver hash; set a real one with `approver-token`.
+    """
     base = Path(config_dir).expanduser().absolute()
     base.mkdir(parents=True, exist_ok=True)
     config_path = base / "config.yaml"
@@ -276,13 +307,11 @@ def init_config(ctx: click.Context, config_dir: str, force: bool) -> None:
         policy_path.write_text(_preset_text("policy.example.yaml"))
         written.append(str(policy_path))
     settings = load_settings(config_path)
-    tokens = {
-        "agent": {"path": str(settings.agent_token_file)},
-        "approver": {"path": str(settings.approver_token_file)},
+    agent = {
+        "path": str(settings.agent_token_file),
+        "created": _write_token_file(settings.agent_token_file),
     }
-    tokens["agent"]["created"] = _write_token_file(settings.agent_token_file)
-    tokens["approver"]["created"] = _write_token_file(settings.approver_token_file)
-    _emit(ctx, {"config": str(config_path), "written": written, "tokens": tokens})
+    _emit(ctx, {"config": str(config_path), "written": written, "tokens": {"agent": agent}})
 
 
 @main.group()
@@ -395,11 +424,32 @@ def _tokens(settings: Settings) -> Tokens:
         raise click.ClickException(str(exc)) from exc
 
 
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _prompt_approver_token() -> str:
+    """Read the approver token from the terminal. Refuses when stdin is not a TTY, so a script or
+    an agent's shell cannot supply it through a pipe, a file or the environment."""
+    if not _stdin_is_tty():
+        raise click.ClickException(
+            "approve, continue and stop need an interactive terminal: the approver token is "
+            "typed at a prompt and is never read from a file, a pipe or the environment"
+        )
+    value = getpass.getpass("approver token: ").strip()
+    if not value:
+        raise click.ClickException("no approver token entered")
+    return value
+
+
 def _run(ctx: click.Context, principal: str, call: Callable[[Any], Any]) -> None:
     """Call the API with the principal's token, print the result, exit 1 on a TaskError."""
-    settings = _settings(ctx)
-    tokens = _tokens(settings)
-    token_value = tokens.approver if principal == "approver" else tokens.agent
+    if principal == "approver":
+        token_value = _prompt_approver_token()
+        settings = _settings(ctx)
+    else:
+        settings = _settings(ctx)
+        token_value = _tokens(settings).agent
     client = make_client(settings, token_value)
     try:
         result_value = call(client)
@@ -445,6 +495,16 @@ def _write_token_file(path: Path) -> bool:
     return True
 
 
+def _set_config_key(path: Path, key: str, value: str) -> None:
+    """Set a top-level scalar key in a YAML file in place, keeping the rest of the text."""
+    text = path.read_text()
+    line = f"{key}: {json.dumps(value)}"
+    text, count = re.subn(rf"^{key}:.*$", lambda _: line, text, flags=re.M)
+    if count == 0:
+        text = text.rstrip("\n") + f"\n{line}\n"
+    path.write_text(text)
+
+
 def _config_text(base: Path, profile: str) -> str:
     """The example config with profile, plan DB, policy and token paths set under `base`."""
     text = _preset_text("config.example.yaml")
@@ -453,7 +513,6 @@ def _config_text(base: Path, profile: str) -> str:
         "plan_db": str(base / "plans.sqlite"),
         "policy_path": str(base / "policy.yaml"),
         "agent_token_file": str(base / "agent.token"),
-        "approver_token_file": str(base / "approver.token"),
     }
     for key, value in values.items():
         text, count = re.subn(rf"^{key}:.*$", f"{key}: {json.dumps(value)}", text, flags=re.M)
@@ -488,8 +547,12 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
         return checks
     add("config", True, str(config_path or DEFAULT_CONFIG_PATH))
     try:
+        if set(settings.approver_token_sha256) == {"0"}:
+            raise ValueError(
+                "approver_token_sha256 is the placeholder; run aiida-tasks approver-token"
+            )
         load_tokens(settings)
-        add("tokens", True, "agent and approver token files are 0600 and non-empty")
+        add("tokens", True, "agent token file is 0600 and non-empty; approver hash is set")
     except (OSError, ValueError) as exc:
         add("tokens", False, str(exc))
     registry = Registry()

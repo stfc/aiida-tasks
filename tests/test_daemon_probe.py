@@ -13,10 +13,11 @@ from aiida_tasks.execution import DAEMON_HEARTBEAT_MAX_AGE_S, daemon_probe_for, 
 def _settings(tmp_path, heartbeat=None) -> Settings:
     return Settings(
         profile="test",
+        workspace="w",
         plan_db=tmp_path / "plans.sqlite",
         policy_path=tmp_path / "policy.yaml",
         agent_token_file=tmp_path / "agent.token",
-        approver_token_file=tmp_path / "approver.token",
+        approver_token_sha256="a" * 64,
         daemon_heartbeat_file=heartbeat,
     )
 
@@ -62,10 +63,11 @@ def test_heartbeat_env_overrides_the_config_file(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     config.write_text(
         "profile: p\n"
+        "workspace: w\n"
         "plan_db: a.sqlite\n"
         "policy_path: p.yaml\n"
         "agent_token_file: a.token\n"
-        "approver_token_file: b.token\n"
+        f"approver_token_sha256: {'a' * 64}\n"
         "daemon_heartbeat_file: /from/file\n"
     )
     assert load_settings(config).daemon_heartbeat_file.as_posix() == "/from/file"
@@ -76,6 +78,7 @@ def test_heartbeat_env_overrides_the_config_file(tmp_path, monkeypatch):
 def test_heartbeat_is_unset_by_default(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text(
-        "profile: p\nplan_db: a\npolicy_path: p\nagent_token_file: a\napprover_token_file: b\n"
+        f"profile: p\nworkspace: w\nplan_db: a\npolicy_path: p\nagent_token_file: a\n"
+        f"approver_token_sha256: {'a' * 64}\n"
     )
     assert load_settings(config).daemon_heartbeat_file is None
