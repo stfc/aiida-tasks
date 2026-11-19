@@ -201,9 +201,13 @@ class FakeBackend:
         return self._session("ended")
 
     def what_changed(
-        self, investigation: str, after_seq: int = 0, limit: int = 100
+        self,
+        investigation: str,
+        after_seq: int = 0,
+        limit: int = 100,
+        session_id: str | None = None,
     ) -> WhatChanged:
-        self.calls.append(("what_changed", (investigation, after_seq, limit)))
+        self.calls.append(("what_changed", (investigation, after_seq, limit, session_id)))
         return WhatChanged(
             investigation=investigation, events=[_event(PLAN_ID)], next_after=4
         )
@@ -538,7 +542,8 @@ def test_investigation_and_session_tools_build_the_wire_models():
         )
         await client.call_tool("session_end", {"session_id": SESSION_ID, "transcript": "log"})
         changed = await client.call_tool(
-            "what_changed", {"investigation": INVESTIGATION, "after_seq": 2, "limit": 10}
+            "what_changed",
+            {"investigation": INVESTIGATION, "after_seq": 2, "limit": 10, "session_id": SESSION_ID},
         )
         return started, changed
 
@@ -551,7 +556,7 @@ def test_investigation_and_session_tools_build_the_wire_models():
     assert calls["session_start"].skills == {"aiida-tasks": "1"}
     assert calls["session_start"].mcp == {}
     assert calls["session_end"] == (SESSION_ID, "log")
-    assert calls["what_changed"] == (INVESTIGATION, 2, 10)
+    assert calls["what_changed"] == (INVESTIGATION, 2, 10, SESSION_ID)
 
 
 def test_a_bad_slug_or_status_is_refused_before_the_backend():

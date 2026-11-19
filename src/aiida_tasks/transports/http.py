@@ -219,9 +219,12 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
 
     @route("what_changed", response_model=WhatChanged)
     def what_changed(
-        slug: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+        slug: str,
+        after_seq: int = 0,
+        limit: int = EVENTS_DEFAULT_LIMIT,
+        session_id: str | None = None,
     ) -> WhatChanged:
-        return core.what_changed(slug, after_seq=after_seq, limit=limit)
+        return core.what_changed(slug, after_seq=after_seq, limit=limit, session_id=session_id)
 
     @route("get_result", response_model=Envelope | NodeDescriptor)
     def get_result(uuid: str) -> Envelope | NodeDescriptor:

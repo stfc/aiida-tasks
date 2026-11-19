@@ -160,7 +160,11 @@ class TasksBackend(Protocol):
     def session_end(self, session_id: str, transcript: str | None = None) -> Session: ...
 
     def what_changed(
-        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+        self,
+        investigation: str,
+        after_seq: int = 0,
+        limit: int = EVENTS_DEFAULT_LIMIT,
+        session_id: str | None = None,
     ) -> WhatChanged: ...
 
 
@@ -264,13 +268,15 @@ SESSION_START_DESCRIPTION = (
 SESSION_END_DESCRIPTION = (
     "End a session. Optionally upload your transcript: JSONL with one {role, content, tool?} "
     "per line, or plain text. Long tool output is shortened and known secrets are removed "
-    "before it is stored. An ended session cannot be used again."
+    "before it is stored. An ended session cannot be used again. A session closed by the idle "
+    "timeout can still receive its transcript, once, through this call."
 )
 
 WHAT_CHANGED_DESCRIPTION = (
     "Read every event of one investigation after a cursor, in order: plan events and "
     "investigation and session events. Pass the next_after of a reply as after_seq to read what "
-    "follows; an empty page means you are up to date. Use it to poll an investigation."
+    "follows; an empty page means you are up to date. Use it to poll an investigation, and pass "
+    "your session_id: polling with it keeps your session from being closed as idle."
 )
 
 
@@ -457,8 +463,11 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         limit: Annotated[
             int, Field(ge=1, le=EVENTS_MAX_LIMIT, description="Most events to return.")
         ] = EVENTS_DEFAULT_LIMIT,
+        session_id: OptionalSessionId = None,
     ) -> WhatChanged:
-        return _guard(lambda: backend.what_changed(investigation, after_seq, limit))
+        return _guard(
+            lambda: backend.what_changed(investigation, after_seq, limit, session_id=session_id)
+        )
 
     return server
 

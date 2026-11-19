@@ -405,7 +405,17 @@ def test_what_changed_route_passes_the_cursor_and_limit(client, core):
     )
     assert response.status_code == 200
     assert response.json()["investigation"] == INVESTIGATION
-    assert core.calls[-1] == ("what_changed", (INVESTIGATION,), {"after_seq": 3, "limit": 5})
+    assert core.calls[-1] == (
+        "what_changed",
+        (INVESTIGATION,),
+        {"after_seq": 3, "limit": 5, "session_id": None},
+    )
+
+
+def test_what_changed_route_passes_the_session_id(client, core):
+    url = f"/investigations/{INVESTIGATION}/changes?session_id={SESSION_ID}"
+    assert client.get(url, headers=AGENT).status_code == 200
+    assert core.calls[-1][2]["session_id"] == SESSION_ID
 
 
 def test_session_start_and_capabilities_routes(client, core):

@@ -337,13 +337,23 @@ def session_end(ctx: click.Context, session_id: str, transcript_file: str | None
     type=click.IntRange(min=1, max=EVENTS_MAX_LIMIT),
     show_default=True,
 )
+@click.option(
+    "--session",
+    "session_id",
+    default=None,
+    help="Your session id; polling with it keeps the session from timing out.",
+)
 @click.pass_context
-def what_changed(ctx: click.Context, investigation: str, after_seq: int, limit: int) -> None:
+def what_changed(
+    ctx: click.Context, investigation: str, after_seq: int, limit: int, session_id: str | None
+) -> None:
     """List the events of one investigation in seq order."""
     _run(
         ctx,
         "agent",
-        lambda client: client.what_changed(investigation, after_seq=after_seq, limit=limit),
+        lambda client: client.what_changed(
+            investigation, after_seq=after_seq, limit=limit, session_id=session_id
+        ),
     )
 
 

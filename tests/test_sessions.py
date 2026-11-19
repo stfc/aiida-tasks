@@ -375,3 +375,86 @@ def test_an_ended_session_is_not_closed_again_by_the_sweep(harness):
     _set_extras(harness, session.session_id, last_seen=_ago(7200))
     assert harness.api.reconcile()["sessions_closed"] == []
     assert _extras(harness, session.session_id)["ended_by"] == "client"
+
+
+def _time_out(harness, session_id: str) -> None:
+    _set_extras(harness, session_id, last_seen=_ago(7200))
+    assert harness.api.reconcile()["sessions_closed"] == [session_id]
+
+
+def test_a_timed_out_session_can_still_receive_its_transcript_once(harness):
+    session = harness.api.session_start(START)
+    _time_out(harness, session.session_id)
+    before = _extras(harness, session.session_id)
+
+    ended = harness.api.session_end(session.session_id, "notes after the timeout\n")
+
+    assert ended.transcript_uuid is not None
+    assert (ended.state, ended.ended_by) == ("ended", "timeout")
+    extras = _extras(harness, session.session_id)
+    assert extras["transcript"] == ended.transcript_uuid
+    assert (extras["ended_at"], extras["last_seen"]) == (before["ended_at"], before["last_seen"])
+    assert ended.transcript_uuid in _members(harness)
+    event = harness.api.what_changed(INVESTIGATION).events[-1]
+    assert event.kind == "session_ended"
+    assert event.detail == {
+        "session_id": session.session_id,
+        "ended_by": "timeout",
+        "transcript": ended.transcript_uuid,
+    }
+
+    with pytest.raises(TaskError) as again:
+        harness.api.session_end(session.session_id, "a second transcript")
+    assert (again.value.status, _codes(again.value)) == (409, {"session_ended"})
+    assert _extras(harness, session.session_id)["transcript"] == ended.transcript_uuid
+
+
+def test_a_timed_out_session_without_a_transcript_stays_a_409(harness):
+    session = harness.api.session_start(START)
+    _time_out(harness, session.session_id)
+    with pytest.raises(TaskError) as caught:
+        harness.api.session_end(session.session_id)
+    assert (caught.value.status, _codes(caught.value)) == (409, {"session_ended"})
+    assert "transcript" not in _extras(harness, session.session_id)
+
+
+def test_a_client_ended_session_cannot_receive_a_late_transcript(harness):
+    session = harness.api.session_start(START)
+    harness.api.session_end(session.session_id)
+    with pytest.raises(TaskError) as caught:
+        harness.api.session_end(session.session_id, "late")
+    assert caught.value.status == 409
+
+
+def test_what_changed_with_a_session_id_keeps_the_session_alive(harness):
+    session = harness.api.session_start(START)
+    _set_extras(harness, session.session_id, last_seen=_ago(7200))
+    old = _extras(harness, session.session_id)["last_seen"]
+
+    harness.api.what_changed(INVESTIGATION, session_id=session.session_id)
+
+    assert _extras(harness, session.session_id)["last_seen"] > old
+    assert harness.api.reconcile()["sessions_closed"] == []
+    assert _extras(harness, session.session_id)["state"] == "open"
+
+
+def test_what_changed_without_a_session_id_leaves_last_seen_alone(harness):
+    session = harness.api.session_start(START)
+    harness.api.what_changed(INVESTIGATION)
+    assert _extras(harness, session.session_id)["last_seen"] == session.started_at
+
+
+def test_what_changed_refuses_a_session_of_another_investigation_or_an_ended_one(harness):
+    harness.api.create_investigation(InvestigationSpec(slug="other"))
+    foreign = harness.api.session_start(START.model_copy(update={"investigation": "other"}))
+    ended = harness.api.session_start(START)
+    harness.api.session_end(ended.session_id)
+    for session_id, code in (
+        (foreign.session_id, "session_wrong_investigation"),
+        (ended.session_id, "session_ended"),
+        ("00000000-0000-0000-0000-000000000000", "unknown_session"),
+    ):
+        with pytest.raises(TaskError) as caught:
+            harness.api.what_changed(INVESTIGATION, session_id=session_id)
+        assert _codes(caught.value) == {code}
+    assert _extras(harness, foreign.session_id)["last_seen"] == foreign.started_at

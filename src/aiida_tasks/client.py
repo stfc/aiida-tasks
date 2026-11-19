@@ -154,11 +154,15 @@ class TasksClient:
         return Session.model_validate(self._call("session_end", session_id=session_id, json=body))
 
     def what_changed(
-        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+        self,
+        investigation: str,
+        after_seq: int = 0,
+        limit: int = EVENTS_DEFAULT_LIMIT,
+        session_id: str | None = None,
     ) -> WhatChanged:
         data = self._call(
             "what_changed",
-            params={"after_seq": after_seq, "limit": limit},
+            params={"after_seq": after_seq, "limit": limit, "session_id": session_id},
             slug=investigation,
         )
         return WhatChanged.model_validate(data)

@@ -196,7 +196,16 @@ def test_what_changed_passes_the_cursor_and_limit(config, clients):
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["args"] == ["inv-1"]
-    assert payload["kwargs"] == {"after_seq": 4, "limit": 9}
+    assert payload["kwargs"] == {"after_seq": 4, "limit": 9, "session_id": None}
+
+
+def test_what_changed_passes_the_session_id(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main, ["--config", str(config_path), "what-changed", "inv-1", "--session", UUID]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["kwargs"]["session_id"] == UUID
 
 
 def test_events_pages_all_plans_or_one_plan_with_the_cursor(config, clients):

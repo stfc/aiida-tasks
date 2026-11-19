@@ -203,9 +203,15 @@ class AiidaTasks:
         return self.worker.run(self._session_end, session_id, transcript)
 
     def what_changed(
-        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+        self,
+        investigation: str,
+        after_seq: int = 0,
+        limit: int = EVENTS_DEFAULT_LIMIT,
+        session_id: str | None = None,
     ) -> WhatChanged:
-        return self.worker.run(self._what_changed, investigation, after_seq, limit)
+        """Events of one investigation after a cursor. A `session_id` of an open session of this
+        investigation counts as activity (`last_seen`), so a polling agent is not timed out."""
+        return self.worker.run(self._what_changed, investigation, after_seq, limit, session_id)
 
     # ---- results ----------------------------------------------------------------------
 
@@ -412,7 +418,7 @@ class AiidaTasks:
         return session
 
     def _session_end(self, session_id: str, transcript: str | None) -> Session:
-        node = sessions.require(session_id)
+        node, late = sessions.require_for_end(session_id, transcript is not None)
         slug = node.base.extras.get("investigation", None)
         transcript_uuid = None
         if transcript is not None:
@@ -430,21 +436,33 @@ class AiidaTasks:
                 group=investigations.get_group(slug),
             )
             transcript_uuid = stored.uuid
-        sessions.end(node, "client", transcript_uuid)
-        sessions.touch(node)
+        ended_by = "timeout" if late else "client"
+        if late:
+            assert transcript_uuid is not None
+            sessions.attach_transcript(node, transcript_uuid)
+        else:
+            sessions.end(node, "client", transcript_uuid)
+            sessions.touch(node)
         self.plans.add_event(
             None,
             "session_ended",
-            {"session_id": session_id, "ended_by": "client", "transcript": transcript_uuid},
+            {"session_id": session_id, "ended_by": ended_by, "transcript": transcript_uuid},
             investigation=slug,
         )
         return sessions.describe(node)
 
-    def _what_changed(self, investigation: str, after_seq: int, limit: int) -> WhatChanged:
+    def _what_changed(
+        self, investigation: str, after_seq: int, limit: int, session_id: str | None
+    ) -> WhatChanged:
         investigations.get_group(investigation)
+        session = None
+        if session_id is not None:
+            session = sessions.require(session_id, investigation)
         page = _events_page(
             self.plans, after_seq, limit, investigation=investigation, cursor="after_seq"
         )
+        if session is not None:
+            sessions.touch(session)
         return WhatChanged(
             investigation=investigation, events=page.events, next_after=page.next_after
         )

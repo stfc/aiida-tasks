@@ -317,9 +317,15 @@ class FakeApi:
         return session("ended")
 
     def what_changed(
-        self, investigation: str, after_seq: int = 0, limit: int = 100
+        self,
+        investigation: str,
+        after_seq: int = 0,
+        limit: int = 100,
+        session_id: str | None = None,
     ) -> WhatChanged:
-        self._record("what_changed", investigation, after_seq=after_seq, limit=limit)
+        self._record(
+            "what_changed", investigation, after_seq=after_seq, limit=limit, session_id=session_id
+        )
         return WhatChanged(investigation=investigation, events=[EVENT], next_after=EVENT.seq)
 
     def approver_calls(self) -> list[str]:

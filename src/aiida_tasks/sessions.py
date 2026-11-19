@@ -3,7 +3,8 @@
 Runs on the worker thread. The Dict holds what the client declared (harness, model, skills, MCP
 tools, goal) with `started_at`, `workspace` and `investigation`, and is a member of the
 investigation Group. The extras hold the state that changes: `state` (`open` or `ended`),
-`last_seen`, `ended_at`, `ended_by` (`client` or `timeout`) and `transcript` (a node uuid). The
+`last_seen`, `ended_at`, `ended_by` (`client` or `timeout`) and `transcript` (a node uuid; a
+session closed by the timeout can still receive its transcript, once). The
 extras `aiida_tasks_kind: "session"` and `investigation` find session nodes by query. The
 `session_id` handed to clients is the node uuid.
 """
@@ -120,6 +121,23 @@ def require(session_id: str, investigation: str | None = None) -> orm.Dict:
     return node
 
 
+def require_for_end(session_id: str, with_transcript: bool) -> tuple[orm.Dict, bool]:
+    """The session node to end, and whether this is a late transcript for a session that already
+    timed out. An open session may end. An ended session may still receive its transcript once
+    when it was closed by the timeout and has none yet, and only if `with_transcript`. Anything
+    else is `require`'s TaskError: 404 if unknown, 409 if ended."""
+    node, issue = check(session_id)
+    if issue is None:
+        assert node is not None
+        return node, False
+    if issue.code == "session_ended" and with_transcript:
+        ended = _find(session_id)
+        extras = ended.base.extras.all if ended is not None else {}
+        if ended is not None and extras.get("ended_by") == "timeout" and "transcript" not in extras:
+            return ended, True
+    raise TaskError([issue], status=PROBLEM_STATUS[issue.code])
+
+
 def touch(node: orm.Dict) -> None:
     node.base.extras.set("last_seen", now())
 
@@ -128,6 +146,11 @@ def end(node: orm.Dict, ended_by: str, transcript_uuid: str | None = None) -> No
     node.base.extras.set_many({"state": "ended", "ended_at": now(), "ended_by": ended_by})
     if transcript_uuid is not None:
         node.base.extras.set("transcript", transcript_uuid)
+
+
+def attach_transcript(node: orm.Dict, transcript_uuid: str) -> None:
+    """Record the transcript of an ended session. Nothing else about the session changes."""
+    node.base.extras.set("transcript", transcript_uuid)
 
 
 def idle(timeout_seconds: int, at: datetime) -> list[orm.Dict]:

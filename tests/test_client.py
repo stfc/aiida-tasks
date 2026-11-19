@@ -340,10 +340,14 @@ def test_investigation_and_session_methods_return_models_and_send_the_arguments(
     started = agent.session_start(SessionStart(investigation=INVESTIGATION, harness="h"))
     assert started.state == "open"
     assert agent.session_end(SESSION_ID, "log").state == "ended"
-    page = agent.what_changed(INVESTIGATION, after_seq=3, limit=5)
+    page = agent.what_changed(INVESTIGATION, after_seq=3, limit=5, session_id=SESSION_ID)
     assert page.next_after == 7
     assert agent.capabilities().policy_mode == "locked"
-    assert core.calls[-2] == ("what_changed", (INVESTIGATION,), {"after_seq": 3, "limit": 5})
+    assert core.calls[-2] == (
+        "what_changed",
+        (INVESTIGATION,),
+        {"after_seq": 3, "limit": 5, "session_id": SESSION_ID},
+    )
     assert ("session_end", (SESSION_ID, "log"), {}) in core.calls
 
 
