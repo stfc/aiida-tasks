@@ -108,9 +108,9 @@ def serve(
     settings = _settings(ctx)
     if settings.approver_token_sha256 == PLACEHOLDER_SHA256:
         log.warning(
-            "approver_token_sha256 is the placeholder: no approver token matches, so nothing can "
-            "be approved. Create one in a terminal with `aiida-tasks approver-token --config <file>` "
-            "and restart"
+            "approver_token_sha256 is the placeholder: no approver token matches, so nothing "
+            "can be approved. Create one in a terminal with "
+            "`aiida-tasks approver-token --config <file>`, then restart"
         )
     import uvicorn
 

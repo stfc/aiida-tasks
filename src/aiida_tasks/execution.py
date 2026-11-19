@@ -6,7 +6,9 @@ the one approved, its target has a free slot (`max_concurrent`), and its inputs 
 policy against the real upstream outputs. The extras are set before the broker sees a process, so
 a crash after submission is repaired by `_find_process` without a second submission. A submitted
 process carries the stamps of `provenance.stamps`, and it, the environment node and the approval
-node join the investigation Group; recovery repeats the join.
+node join the investigation Group. The process is recorded in the plan before it joins the
+Group, and every advance repeats the join for the latest process, so a failed join pauses the plan
+without orphaning or resubmitting the process.
 """
 
 from __future__ import annotations
@@ -255,6 +257,9 @@ class Execution:
             last = lifecycle.last_submitted(plan)
             if last is not None:
                 snap = self._snap(plan, last)
+                if not self._attach(plan, snap.node):
+                    self._sync(plan_id)
+                    return
                 verdict, reason = _verdict(snap)
                 if verdict == "wait":
                     self._sync(plan_id)
@@ -273,10 +278,8 @@ class Execution:
                 return
             found = self._find_process(plan_id, nxt)
             if found is not None:
-                if self._attach(plan, found):
-                    self._record_pid(plan_id, nxt, found, "recovered")
-                    continue
-                return
+                self._record_pid(plan_id, nxt, found, "recovered")
+                continue
             if self._gate(plan, nxt):
                 self._submit(plan, nxt)
             self._sync(plan_id)
@@ -529,7 +532,21 @@ class Execution:
 
     def _gate(self, plan: PlanRecord, index: int) -> bool:
         """True when step `index` may be submitted now. Otherwise the plan has been paused, or
-        the step is recorded as queued for a free slot."""
+        the step is recorded as queued for a free slot. A plan without an approval node never
+        submits."""
+        if plan.approval_uuid is None:
+            issue = Issue(
+                code="unapproved",
+                message=f"plan {plan.plan_id} has no approval node",
+                hint="steps run only under a stored approval; propose again and approve",
+            )
+            self._pause(
+                plan.plan_id,
+                f"step {index} cannot be submitted: {issue.message}",
+                PAUSE_BLOCKED,
+                {"issues": [issue.model_dump(mode="json")]},
+            )
+            return False
         stale = self._stale_issues(plan, index)
         if stale:
             issue = stale[0]
@@ -620,7 +637,7 @@ class Execution:
             self.settings,
             plan,
             index,
-            self._approval_uuid(plan),
+            plan.approval_uuid,
             self._environment_node_uuid(),
             task_record,
         )
@@ -630,12 +647,8 @@ class Execution:
             log.exception("submission of step %d of %s failed", index, plan.plan_id)
             self._pause(plan.plan_id, f"step {index} could not be submitted: {exc}", PAUSE_SUBMIT)
             return
-        if self._attach(plan, node):
-            self._record_pid(plan.plan_id, index, node, "submitted")
-
-    def _approval_uuid(self, plan: PlanRecord) -> str | None:
-        """The approval node stamped on the plan's processes."""
-        return plan.approval_uuid
+        self._record_pid(plan.plan_id, index, node, "submitted")
+        self._attach(plan, node)
 
     def _environment_node_uuid(self) -> str | None:
         if self._environment is None:
@@ -646,8 +659,9 @@ class Execution:
 
     def _attach(self, plan: PlanRecord, node: Any) -> bool:
         """Add `node`, its environment node and its approval node to the plan's investigation
-        Group (already members stay). False when the Group is missing: the plan is paused, and the
-        process is picked up again by `_find_process` after `continue`."""
+        Group (already members stay). False when the Group is missing: the plan is paused. The
+        process is already recorded in the plan, so it is never submitted twice, and the next
+        advance after `continue` joins it to the Group."""
         try:
             group = investigations.get_group(plan.investigation)
         except TaskError as exc:

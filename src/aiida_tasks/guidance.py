@@ -149,8 +149,8 @@ _PAUSED: dict[str, tuple[NextAction, ...]] = {
             action="check",
             description=(
                 "The next step would run differently from what the person approved: its target "
-                "transport, computer, code or scheduler options changed, a predicted quantity grew, "
-                "or a policy limit is now exceeded. The paused event lists each difference, "
+                "transport, computer, code or scheduler options changed, a predicted quantity "
+                "grew, or a policy limit is now exceeded. The paused event lists each difference, "
                 "approved against now. Tell the person; do not carry on yourself."
             ),
         ),

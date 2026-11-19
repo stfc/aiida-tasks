@@ -591,3 +591,52 @@ def test_a_recovered_process_rejoins_the_group(harness_factory, slug):
     assert len(harness.submitter.calls) == 1
     assert harness.plans.get(plan_id).step_refs == [uuid]
     assert members(harness, slug) == {uuid, env_uuid, approval}
+
+
+def test_a_group_lost_during_submission_pauses_the_plan_and_keeps_the_process(harness_factory):
+    harness = harness_factory([NoopTask], environment=ENVIRONMENT)
+    harness.run(ensure_investigation_group, "lost-group")
+    proposed = harness.api.propose_run(spec("lost-group", step()))
+    real = harness.execution._submitter
+
+    def submit_then_lose_the_group(builder, extras):
+        node = real(builder, extras)
+        orm.Group.collection.delete(get_group("lost-group").pk)
+        return node
+
+    harness.execution._submitter = submit_then_lose_the_group
+
+    harness.api.approve(proposed.plan_id)
+
+    plan = harness.plans.get(proposed.plan_id)
+    [call] = harness.submitter.calls
+    assert plan.step_refs == [call.uuid]
+    assert plan.pause_code == "step_blocked"
+    kinds = [e["kind"] for e in harness.plans.events(proposed.plan_id)]
+    assert kinds.index("submitted") < kinds.index("paused")
+
+    harness.run(ensure_investigation_group, "lost-group")
+    harness.api.continue_(proposed.plan_id)
+
+    assert len(harness.submitter.calls) == 1
+    approval = plan.approval_uuid
+    assert members(harness, "lost-group") == {
+        call.uuid,
+        extras_of(harness, call.uuid)["environment"],
+        approval,
+    }
+    assert harness.plans.get(proposed.plan_id).pause_code is None
+
+
+def test_a_plan_without_an_approval_node_never_submits(harness_factory, slug):
+    harness = harness_factory([NoopTask])
+    proposed = harness.api.propose_run(spec(slug, step()))
+    harness.plans.update(proposed.plan_id, state="running", approved_at="2026-11-19T10:00:00+00:00")
+
+    harness.api.advance(proposed.plan_id)
+
+    assert harness.submitter.calls == []
+    plan = harness.plans.get(proposed.plan_id)
+    assert plan.pause_code == "step_blocked"
+    paused = [e for e in harness.plans.events(proposed.plan_id) if e["kind"] == "paused"]
+    assert paused[-1]["detail"]["issues"][0]["code"] == "unapproved"
