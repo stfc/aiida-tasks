@@ -259,12 +259,35 @@ def test_the_source_hash_ignores_caches_and_version_control(world, settings, reg
     )
     before = packages(environment_record(settings, registry))["plugin"]
 
-    for name in (".git", ".venv", "__pycache__"):
+    for name in (".git", ".venv", "__pycache__", "build", "dist", "plugin.egg-info"):
         (source / name).mkdir()
         (source / name / "noise.py").write_text(name)
     (source / "mod.cpython-312.pyc").write_bytes(b"\0")
 
     assert packages(environment_record(settings, registry))["plugin"] == before
+
+
+def test_the_source_hash_covers_source_like_files_only(world, settings, registry, tmp_path):
+    source = tmp_path / "plugin-src"
+    source.mkdir()
+    (source / "mod.py").write_text("x = 1\n")
+    add(
+        world,
+        FakeDist("aiida-core", "2.9.0"),
+        FakeDist("aiida-tasks", "0.1", requires=("plugin",)),
+        FakeDist("plugin", "0.5", direct_url=editable(source)),
+    )
+    before = packages(environment_record(settings, registry))["plugin"]
+
+    for name in ("run.log", "mod.so", "notes.txt", "data.bin", "core.dump"):
+        (source / name).write_bytes(b"changing")
+    assert packages(environment_record(settings, registry))["plugin"] == before
+
+    for name in ("pyproject.toml", "a.yaml", "b.yml", "c.json", "d.cfg", "e.html", "README.md"):
+        (source / name).write_text(name)
+        changed = packages(environment_record(settings, registry))["plugin"]
+        assert changed != before, name
+        before = changed
 
 
 def test_a_non_editable_direct_url_has_no_source_hash(world, settings, registry, tmp_path):

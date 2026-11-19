@@ -39,8 +39,10 @@ TRUST_REGISTERED = "registered"
 CORE_PACKAGES = ("aiida-core", "aiida-tasks")
 PLUGIN_GROUP_PREFIX = "aiida."
 SKIPPED_DIRS = frozenset(
-    {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+    {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "build", "dist"}
 )
+SKIPPED_DIR_SUFFIX = ".egg-info"
+SOURCE_SUFFIXES = (".py", ".toml", ".yaml", ".yml", ".json", ".cfg", ".html", ".md")
 
 
 # ---- the environment record --------------------------------------------------------------
@@ -132,9 +134,9 @@ def _editable_source(dist: Distribution) -> Path | None:
 
 
 def _tree_sha256(root: Path) -> str | None:
-    """sha256 over the relative path and content hash of every file below `root`, sorted by path,
-    skipping version-control, environment and cache directories and compiled files. None when the
-    tree cannot be read."""
+    """sha256 over the relative path and content hash of every source-like file below `root`
+    (`SOURCE_SUFFIXES`), sorted by path, skipping version-control, environment, cache and build
+    directories (`build`, `dist`, `*.egg-info`). None when the tree cannot be read."""
     digest = hashlib.sha256()
     try:
         for path in sorted(_source_files(root)):
@@ -148,9 +150,9 @@ def _tree_sha256(root: Path) -> str | None:
 
 def _source_files(root: Path) -> Iterator[Path]:
     for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.endswith(SKIPPED_DIR_SUFFIX)]
         for name in files:
-            if not name.endswith(".pyc"):
+            if name.endswith(SOURCE_SUFFIXES):
                 yield Path(current, name)
 
 
