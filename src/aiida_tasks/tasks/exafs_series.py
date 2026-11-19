@@ -28,6 +28,17 @@ _SECTIONS_BY_VIEW = {
     "sites": ("sites",),
     "frames": ("frames",),
 }
+#: Stamped on the view's description and output: its chi(R) is computed on request.
+DISPLAY_ONLY = {
+    "applies_to": ["chi_r"],
+    "stored": False,
+    "citable": False,
+    "note": (
+        "chi(R) here is computed for display and is not stored: do not cite it. Cite the stored "
+        "`chir` output of the exafs.ensemble.v1 step (exafs.chir.v1 stores a transform with other "
+        "Fourier parameters)."
+    ),
+}
 _FT_FIELDS = ("kmin", "kmax", "dk", "window", "kweight", "rmax")
 
 
@@ -48,7 +59,8 @@ class ExafsSeriesView(View):
     name: ClassVar[str] = "series"
     description: ClassVar[str] = (
         "Plot-ready chi(k) and chi(R) series of an EXAFS ensemble archive, or one Vega-Lite spec "
-        "(view chi_k, chi_r, sites or frames)."
+        "(view chi_k, chi_r, sites or frames). Display only: its chi(R) is not stored and must "
+        "not be cited; the stored chi(R) is the `chir` output of exafs.ensemble.v1."
     )
     params_model: ClassVar[type[BaseModel]] = SeriesParams
 
@@ -60,8 +72,9 @@ class ExafsSeriesView(View):
         return _is_ensemble(archive)
 
     def describe(self, node: Any) -> dict[str, Any]:
-        """Frame and site counts and overall-average array shapes of the archive. An unreadable
-        file is reported in `error`, not raised."""
+        """Frame and site counts and overall-average array shapes of the archive, and
+        `display_only` (see `DISPLAY_ONLY`). An unreadable file is reported in `error`, not
+        raised."""
         archive = _archive_node(node)
         try:
             with archive.reader() as reader:
@@ -71,9 +84,10 @@ class ExafsSeriesView(View):
                     "n_frames": len(reader.frame_indices),
                     "n_sites": len(reader.site_indices),
                     "overall_arrays": {name: list(arr.shape) for name, arr in overall.items()},
+                    "display_only": DISPLAY_ONLY,
                 }
         except (OSError, KeyError, ValueError) as exc:
-            return {"error": f"archive not readable: {exc}"}
+            return {"error": f"archive not readable: {exc}", "display_only": DISPLAY_ONLY}
 
     def render(self, node: Any, params: BaseModel | None) -> dict[str, Any]:
         from md_exafs import InvalidFtParamsError, archive_series, series_to_vega_lite
@@ -104,6 +118,10 @@ class ExafsSeriesView(View):
                     path, ft_params=ft_params or None, include=include, **limits
                 )
             result = series if fmt == "series" else series_to_vega_lite(series, view=view)
+            if fmt == "series":
+                result["display_only"] = DISPLAY_ONLY
+            else:
+                result.setdefault("usermeta", {})["display_only"] = DISPLAY_ONLY
         except InvalidFtParamsError as exc:
             raise TaskError(_ft_issues(exc.problems), status=422) from exc
         except ViewUnavailableError as exc:

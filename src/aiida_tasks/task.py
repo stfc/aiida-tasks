@@ -73,9 +73,10 @@ class StepContext:
     upstream: dict[int, Prediction] = field(default_factory=dict)
 
 
-#: What `BuildContext.record` accepts: the protocol a task built from (None when it has none) and
-#: the overrides it applied on top of it. See `provenance.stamps` for their shapes.
-RECORDED = ("protocol", "overrides")
+#: What `BuildContext.record` accepts: the protocol a task built from (None when it has none), the
+#: overrides it applied on top of it, and whether the process cleans its remote work directory.
+#: See `provenance.stamps` for their shapes.
+RECORDED = ("protocol", "overrides", "clean_workdir")
 
 
 @dataclass

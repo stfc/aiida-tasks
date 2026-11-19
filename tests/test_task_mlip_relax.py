@@ -243,7 +243,7 @@ def test_converged_run_within_fmax_reports_the_headlines(aiida_profile):
 
     assert env.status == "finished"
     assert env.warnings == []
-    cite = f"mlip.relax.v1 pk={node.pk}"
+    cite = f"mlip.relax.v1 [[aiida:{node.uuid}]] (pk={node.pk})"
     assert env.headline["total_energy"] == {"value": ENERGY, "unit": "eV", "cite": cite}
     assert env.headline["volume"]["value"] == pytest.approx(5.43**3)
     assert env.headline["volume"]["unit"] == "Å^3"

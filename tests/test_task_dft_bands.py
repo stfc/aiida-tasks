@@ -257,7 +257,7 @@ def test_finished_run_envelope_reports_fermi_energy_and_gap(clean_db):
     assert envelope.headline["fermi_energy"] == {
         "value": 5.2,
         "unit": "eV",
-        "cite": f"dft.bands.v1 pk={node.pk}",
+        "cite": f"dft.bands.v1 [[aiida:{node.uuid}]] (pk={node.pk})",
     }
     assert envelope.headline["band_gap"]["unit"] == "eV"
     assert {"band_structure", "scf_parameters"} <= set(envelope.outputs)

@@ -188,6 +188,7 @@ class WorkChainTask(Task):
     def build_inputs(self, inputs: BaseModel, ctx: BuildContext) -> Any:
         builder = self.make_builder(inputs, ctx)
         check_pinned(self.id, builder, self.pinned)
+        apply_clean_workdir(self.process_class(), builder, ctx)
         for role, paths in self.options_paths.items():
             if role not in ctx.codes:
                 continue
@@ -234,7 +235,7 @@ class WorkChainTask(Task):
         return []
 
     def summarise(self, node: Any) -> Envelope:
-        cite = f"{self.id} pk={node.pk}"
+        cite = citation(self.id, node)
         headline: dict[str, dict[str, Any]] = {}
         for name, spec in self.headlines.items():
             value = spec(node) if callable(spec) else _output_value(node, spec)
@@ -262,6 +263,23 @@ class WorkChainTask(Task):
             warnings=self.envelope_warnings(node),
             extra=self.envelope_extra(node),
         )
+
+
+def apply_clean_workdir(process_class: type, builder: Any, ctx: BuildContext) -> None:
+    """Set the builder's `clean_workdir` input from the target config, when the process has that
+    input, and record the value in `ctx.provenance`. A process without it records "unsupported" and
+    its builder is left alone. Only the operator's target config decides: no task input can."""
+    if "clean_workdir" in process_class.spec().inputs:
+        builder.clean_workdir = orm.Bool(ctx.target.clean_workdir)
+        ctx.record(clean_workdir=ctx.target.clean_workdir)
+    else:
+        ctx.record(clean_workdir="unsupported")
+
+
+def citation(task_id: str, node: Any) -> str:
+    """The `cite` string of a headline value: the task, the node's UUID as a `[[aiida:...]]`
+    reference and its pk."""
+    return f"{task_id} [[aiida:{node.uuid}]] (pk={node.pk})"
 
 
 @contextmanager

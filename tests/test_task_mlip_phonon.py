@@ -250,7 +250,7 @@ def test_stable_run_reports_minimum_frequency_and_no_imaginary_modes(aiida_profi
     assert env.headline["imaginary_modes"] == {
         "value": 0,
         "unit": "modes",
-        "cite": f"mlip.phonon.v1 pk={node.pk}",
+        "cite": f"mlip.phonon.v1 [[aiida:{node.uuid}]] (pk={node.pk})",
     }
     assert env.headline["min_frequency"]["value"] == pytest.approx(-0.01)
     assert env.headline["min_frequency"]["unit"] == "THz"

@@ -8,6 +8,7 @@ import json
 import numpy as np
 import pytest
 from aiida import orm
+from aiida.common.links import LinkType
 from aiida.engine import ProcessState
 from aiida.plugins import WorkflowFactory
 from pydantic import ValidationError
@@ -168,6 +169,11 @@ class TestValidateStepRef:
             ({"absorber": "Xx"}, ["Fe", "Fe"]),
             ({"absorber": 4}, ["Fe", "Fe"]),
             ({"absorber": [0, 1]}, ["Fe", "O"]),
+            ({"absorber": -1}, ["Fe", "Fe"]),
+            ({"absorber": [0, -1]}, ["Fe", "Fe"]),
+            ({"absorber": "Fe:-1"}, ["Fe", "Fe"]),
+            ({"absorber": "Fe:"}, ["Fe", "Fe"]),
+            ({"absorber": []}, ["Fe", "Fe"]),
         ],
     )
     def test_bad_absorber_is_an_error(self, overrides, symbols):
@@ -297,6 +303,7 @@ class TestBuildInputs:
         assert ctx.provenance == {
             "protocol": "fast",
             "overrides": {"parameters": {}, "workchain": {}},
+            "clean_workdir": "unsupported",
         }
         assert builder.parameters.get_dict()["absorbing_atom"] == 2
         assert builder.parameters.get_dict()["edge"] == "K"
@@ -394,6 +401,8 @@ class TestRegistration:
         assert ExafsEnsembleTask.units["chir_first_peak_r_uncorrected"] == "Å"
         assert ExafsEnsembleTask.output_types == {
             "averaged_xas": "XasData",
+            "averaged_xas__all": "XasData",
+            "chir": "ArrayData",
             "archive": "ExafsArchiveData",
             "n_failed": "Int",
             "path_contributions": "PathContributionsData",
@@ -454,7 +463,6 @@ class TestSummarise:
         assert envelope.flags["archive_present"] is False
 
     def test_archive_output_is_listed_in_outputs(self, tmp_path):
-        from aiida.common.links import LinkType
         from aiida_feff.data.archive import ExafsArchiveData
         from md_exafs import EnsembleWriter
 
@@ -471,6 +479,26 @@ class TestSummarise:
 
         envelope = ExafsEnsembleTask().summarise(node)
         assert envelope.outputs["archive"] == archive.uuid
+
+    def test_the_stored_chir_is_listed_with_its_fourier_parameters(self):
+        node = _workchain(ProcessState.FINISHED, exit_status=0)
+        calc = orm.CalcFunctionNode().store()
+        chir = orm.ArrayData()
+        chir.set_array("r", np.linspace(0, 8, 5))
+        chir.base.attributes.set("fourier_params", {"kmin": 3.0, "kweight": 2})
+        chir.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
+        chir.store()
+        chir.base.links.add_incoming(node, link_type=LinkType.RETURN, link_label="chir")
+
+        envelope = ExafsEnsembleTask().summarise(node)
+
+        assert envelope.outputs["chir"] == chir.uuid
+        assert envelope.extra["chir_fourier_params"] == {"kmin": 3.0, "kweight": 2}
+
+    def test_a_run_without_chir_lists_none(self):
+        envelope = ExafsEnsembleTask().summarise(_workchain(ProcessState.FINISHED, exit_status=0))
+        assert "chir" not in envelope.outputs
+        assert "chir_fourier_params" not in envelope.extra
 
     def test_envelope_serialises_to_json(self):
         node = _workchain(ProcessState.FINISHED, exit_status=300)
@@ -526,7 +554,7 @@ class TestSummarise:
         monkeypatch.setattr(exafs_ensemble.feff_summary, "summarise", with_peak)
         node = _workchain(ProcessState.FINISHED, exit_status=0)
         headline = ExafsEnsembleTask().summarise(node).headline
-        cite = f"exafs.ensemble.v1 pk={node.pk}"
+        cite = f"exafs.ensemble.v1 [[aiida:{node.uuid}]] (pk={node.pk})"
         assert headline == {
             "chir_first_peak_r_uncorrected": {"value": 2.1, "unit": "Å", "cite": cite},
             "chir_first_peak_amplitude": {"value": 0.4, "unit": "Å^-2", "cite": cite},

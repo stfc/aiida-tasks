@@ -457,7 +457,7 @@ def test_finished_run_envelope_carries_energy(clean_db):
     assert envelope.headline["total_energy"] == {
         "value": -65.1,
         "unit": "eV",
-        "cite": f"dft.scf.v1 pk={node.pk}",
+        "cite": f"dft.scf.v1 [[aiida:{node.uuid}]] (pk={node.pk})",
     }
     assert envelope.headline["fermi_energy"]["unit"] == "eV"
     assert envelope.flags == {"completed": True}

@@ -65,7 +65,10 @@ To add or change a task over a WorkChain or CalcJob, use the `add-workchain-task
   (it is not delisted). `classify(node)` returns `finished`, `partial` (pauses the plan, can be
   overridden) or `failed`; the kernel reads no exit codes.
 - `units` are authoritative. A headline value is `{"value","unit","cite"}` with
-  `cite = "<task_id> pk=<pk>"`.
+  `cite = "<task_id> [[aiida:<uuid>]] (pk=<pk>)"` (`workchain.citation` builds it).
+- `clean_workdir` comes from the operator's target config only: `WorkChainTask.build_inputs` sets the
+  process's `clean_workdir` input when its spec has one and records the value (`"unsupported"` when
+  not). A task that does not subclass `WorkChainTask` calls `workchain.apply_clean_workdir` itself.
 - Every task reports `calcjobs` in its prediction and in `quantities`. Operator limits name the other
   `Prediction.quantities` entries.
 - `usage` and `examples` document the task for clients and stay out of the fingerprint, so editing them

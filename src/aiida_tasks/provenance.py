@@ -200,7 +200,7 @@ class TaskRecord:
     """What the kernel knows about the task behind a step when it submits it.
 
     `pins` are the task's declared pins. `recorded` is what the task recorded while building
-    (`BuildContext.provenance`: `protocol`, `overrides`).
+    (`BuildContext.provenance`: `protocol`, `overrides`, `clean_workdir`).
     """
 
     task_id: str
@@ -224,12 +224,15 @@ def stamps(
     Keys: `workspace`, `investigation`, `session` (the proposing session id), `plan_id`, `step`,
     `correlation_id`, `task_id`, `task_version`, `fingerprint`, `approval` (uuid of the approval
     node), `policy_mode`, `trust` (always "registered" in Phase 1), `note` (the step's note),
-    `protocol`, `overrides`, `pins` and `environment` (uuid of the environment node).
+    `protocol`, `overrides`, `clean_workdir`, `pins` and `environment` (uuid of the environment
+    node).
 
     `protocol` is the protocol name the task built from, None for a task that has none.
     `overrides` is what the task applied on top of the protocol, as a dict (AiiDA nodes appear as
     `{"uuid": ...}`). A task without a protocol records the values it chose itself there instead,
-    for example the integrator settings it defaulted. Crash recovery finds a process by its
+    for example the integrator settings it defaulted. `clean_workdir` is what the target config
+    set on the process (True or False), "unsupported" when the process has no such input, and None
+    when the task did not record it. Crash recovery finds a process by its
     `plan_id` and `step` extras, so those two keep their meaning.
     """
     spec = plan.spec["steps"][step]
@@ -250,6 +253,7 @@ def stamps(
         "note": spec.get("note"),
         "protocol": recorded.get("protocol"),
         "overrides": _plain(recorded.get("overrides")),
+        "clean_workdir": recorded.get("clean_workdir"),
         "pins": _plain(task_record.pins),
         "environment": env_uuid,
     }

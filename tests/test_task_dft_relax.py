@@ -273,7 +273,8 @@ def test_finished_run_envelope_reports_the_last_frame(clean_db):
         "max_force": (pytest.approx(0.05), "eV/Å"),
         "pressure": (pytest.approx(2.0), "GPa"),
     }
-    assert envelope.headline["total_energy"]["cite"] == f"dft.relax.v1 pk={node.pk}"
+    cite = f"dft.relax.v1 [[aiida:{node.uuid}]] (pk={node.pk})"
+    assert envelope.headline["total_energy"]["cite"] == cite
     assert {"output_structure", "output_parameters"} <= set(envelope.outputs)
     assert envelope.extra["parameters"]["CONTROL"]["calculation"] == "vc-relax"
     assert envelope.extra["pseudo_family"] == PSEUDO_FAMILY
