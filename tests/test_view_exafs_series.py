@@ -307,7 +307,7 @@ def test_describe_reports_an_unreadable_archive(aiida_profile, tmp_path):
     with h5py.File(foreign, "w") as f:
         f.create_dataset("x", data=[1, 2, 3])
     _, archive = store_workchain(foreign)
-    assert list(VIEW.describe(archive)) == ["error"]
+    assert set(VIEW.describe(archive)) == {"error", "display_only"}
 
 
 def test_render_does_not_store_anything(workchain):
@@ -411,3 +411,13 @@ def test_default_series_for_a_large_archive(aiida_profile, tmp_path):
     assert len(series["sites"]["spectra"]) == 25
     assert len(series["frames"]["spectra"]) == 10
     assert len(json.dumps(series, separators=(",", ":"))) < exafs_series.MAX_SERIES_BYTES
+
+
+def test_chir_is_marked_display_only_in_every_output(workchain):
+    marker = exafs_series.DISPLAY_ONLY
+    assert (marker["stored"], marker["citable"]) == (False, False)
+    assert VIEW.describe(workchain)["display_only"] == marker
+    assert render(workchain)["display_only"] == marker
+    for view in ("chi_k", "chi_r", "sites", "frames"):
+        spec = render(workchain, format="vega-lite", view=view)
+        assert spec["usermeta"]["display_only"] == marker
