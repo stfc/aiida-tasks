@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, a service that plans, approves and runs AiiDA task chains
 
-Status: the kernel, nine tasks, the EXAFS `series` view, and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, and `docs/openapi.json` is the HTTP contract.
+Status: the kernel, ten tasks, the EXAFS `series` view, the provenance layer (investigations, sessions, approval nodes, stamps, the environment record), and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `exafs.chir.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, `docs/openapi.json` is the HTTP contract, and `docs/provenance.md` describes what is recorded about a run.
 
 Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all the tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
 
@@ -23,7 +23,7 @@ The service is called `aiida-tasks` for now. The name is free on PyPI. goldilock
 
 In the MVP:
 
-- Six tasks, with chains sequenced by the service: MD to `feff.ensemble`, MD to a `dft.*` task, and `dft.relax.v1` to `dft.bands.v1`.
+- Ten tasks, with chains sequenced by the service: MD to `feff.ensemble`, MD to a `dft.*` task, and `dft.relax.v1` to `dft.bands.v1`.
 - One approval per plan, with deterministic pauses on flags between steps.
 - Structure input from a Materials Project ID, CIF text, an existing `StructureData` UUID, or an earlier step's output.
 - Three transports over one API: HTTP, MCP and a CLI.
@@ -31,6 +31,8 @@ In the MVP:
 - Local and SCARF compute targets in the model. Only `local` runs tasks today (section 16).
 - Listing and fetching past plans and results, with derived status.
 - An event feed with a cursor, so a client can follow every plan without polling `check`.
+- Investigations, agent sessions with stored transcripts, an approval node for every approval, and stamps and an environment record on every process (section 4.4, `docs/provenance.md`).
+- A `locked` policy mode: registered tasks only, and every plan approved by a person.
 
 Not in the MVP:
 
@@ -45,6 +47,7 @@ Not in the MVP:
 - Relax-then-EOS and other tasks beyond the four. `WorkChainTask` is the route for the next ones (section 6.6).
 - A backend abstraction. Tasks are written over AiiDA directly. Custom scripts go through `script.shell.v1`.
 - A goldilocks settings panel for compute credentials.
+- An `open` policy mode (agent-written code, automatic approval on local computers), the investigation notebook, WorkGraph composition and multiple workspaces. They are later phases (`docs/provenance.md`, "Not in Phase 1").
 - goldilocks loading users' own skills or MCP servers. That is a separate goldilocks feature and does not affect this service.
 
 ## 3. Architecture
@@ -72,7 +75,7 @@ goldilocks-agent        other MCP clients        skills, scripts
 
 A client owns the conversation (if it has one), the approval step it shows to the person, and any presentation. goldilocks-agent owns the LLM calls, the approval interrupt card, the Results panel and a background reader of the event feed. It stores the thread ID, plan ID and correlation ID for each plan it started, plus the event cursor and pending deliveries. It does not store job status, and it never imports `aiida`.
 
-aiida-tasks owns the task registry, plans, approval, policy, sequencing, submission, status derivation and the event log. It holds the AiiDA profile and runs on the machine whose SSH setup reaches the compute targets.
+aiida-tasks owns the task registry, plans, approval and its evidence, investigations and sessions, policy, sequencing, submission, status derivation, the stamps on each process and the event log. It holds the AiiDA profile and runs on the machine whose SSH setup reaches the compute targets.
 
 AiiDA owns process state, provenance and data. It is the only source of truth for status and results.
 
@@ -82,7 +85,7 @@ The kernel is every module except `tasks/`, `transports/` and `presets/`. It nam
 
 ### 3.2 Code boundaries
 
-The daemon environment installs aiida-core, aiida-mlip without its `[mace]` extra, aiida-feff with its dependencies (md-exafs, xraylarch, h5py, pymatgen), aiida-quantumespresso and aiida-shell. The rule is that nothing in this environment imports MLIP runtime code: no torch, no mace, no janus calculators. aiida-feff's scientific stack is allowed. The pure kernel modules (`models`, `task`, `resolved`, `config`, `policy`, `registry`, `lifecycle`, `plans`, `guidance`) import without AiiDA, so a client that never loads a profile can use them; `tests/test_import_isolation.py` checks this. Only `execution`, `planning`, `results`, `structure`, `compute` and the tasks import `aiida`.
+The daemon environment installs aiida-core, aiida-mlip without its `[mace]` extra, aiida-feff with its dependencies (md-exafs, xraylarch, h5py, pymatgen), aiida-quantumespresso and aiida-shell. The rule is that nothing in this environment imports MLIP runtime code: no torch, no mace, no janus calculators. aiida-feff's scientific stack is allowed. The pure kernel modules (`models`, `task`, `resolved`, `config`, `policy`, `registry`, `lifecycle`, `plans`, `guidance`) import without AiiDA, so a client that never loads a profile can use them; `tests/test_import_isolation.py` checks this. Only `execution`, `planning`, `results`, `structure`, `compute`, `provenance`, `approvals`, `investigations`, `sessions`, `transcripts`, `capabilities`, `worker` and the tasks import `aiida`.
 
 MACE runs in its own container, registered as an AiiDA `Code` that runs the janus CLI. The container pins `janus-core[mace]` to the same version range as the aiida-mlip release, because `md_kwargs` become janus CLI flags and a mismatch only shows up at runtime. The `mlip.*` tasks' `preflight` runs `janus --version` in the container. On a mismatch the task is `unavailable` for that target, and `search_tasks` says why.
 
@@ -114,6 +117,8 @@ The released aiida-mlip cannot run on aiida-core 2.9. Two releases are therefore
 
 Until they land, the images are built from local checkouts (`make build`, `deploy/README.md`). After that, pin aiida-core 2.9.x.
 
+`uv.lock` is the single source of truth for installed versions. Both images install from it (`uv sync --locked`), keep a copy at `/etc/aiida-tasks/uv.lock` and point `AIIDA_TASKS_LOCK_PATH` at it, and the environment record (section 4.4) stores its hash. aiida-feff, aiida-mlip and md-exafs are interim path sources in `[tool.uv.sources]` (`/opt/aiida-feff`, `/opt/aiida-mlip`, `/opt/md-exafs`, copied in by the Dockerfiles), because they exist only as local checkouts. The lock therefore names no version or revision for them, and the environment record covers their editable source with a content hash. Each becomes a version or a `git` revision once released, and the lock is regenerated (`deploy/README.md`, "The lock and the image digest").
+
 aiida-core 3.x comes later, once aiida-mlip and aiida-feff support it. Write a drain runbook for active processes before upgrading. The ZeroMQ broker arrives with 3.x.
 
 ## 4. Operations and transports
@@ -123,24 +128,32 @@ The API is a Python facade (`api.py`, `AiidaTasks`). HTTP (FastAPI, generated Op
 | Operation | Credential | HTTP | Purpose |
 |---|---|---|---|
 | `search_tasks(query)` | agent | `POST /search_tasks` | Find tasks: id, version, fingerprint, targets, `unavailable` per target, input schema, outputs, and the task's `usage` and `examples`. |
-| `propose_run(plan)` | agent | `POST /propose_run` | Validate and resolve every step, apply policy, store the plan, return `plan_id` and `approve_url`. Submits nothing and creates no nodes. |
+| `propose_run(plan)` | agent | `POST /propose_run` | Validate and resolve every step, apply policy, store the plan under an existing investigation (optionally with the proposing `session_id`), return `plan_id` and `approve_url`. Submits nothing and creates no nodes. |
 | `get_proposal(plan_id)` | agent | `GET /plans/{id}/proposal` | The proposal as returned by `propose_run`, for a card that was lost. |
 | `check(plan_id)` | agent | `GET /plans/{id}` | Derived status per step and per plan, envelopes for finished steps, and `next_actions`. Read-only. |
 | `advance(plan_id)` | agent | `POST /plans/{id}/advance` | Submit what is due, then observe the plan. Idempotent. HTTP and CLI only: it is not an MCP tool. |
 | `plan_events(plan_id, after, limit)` | agent | `GET /plans/{id}/events` | One plan's event log from a cursor. |
-| `events(after, limit)` | agent | `GET /events` | Every plan's events, in `seq` order, from a cursor. |
+| `events(after, limit)` | agent | `GET /events` | Every event, in `seq` order, from a cursor. |
+| `what_changed(investigation, after_seq, limit)` | agent | `GET /investigations/{slug}/changes` | Every event of one investigation (plan, investigation and session events), in `seq` order, from a cursor. |
 | `list_chains(filters)` | agent | `GET /plans` | Past plans by task, date and derived status. |
 | `get_result(uuid)` | agent | `GET /results/{uuid}` | One envelope or node descriptor, each with its `views`. |
-| `get_view(uuid, name, params)` | agent | `GET /results/{uuid}/views/{name}` | One read-only view of a result, for example the EXAFS `series`. |
-| `approve(plan_id)` | approver | `POST /plans/{id}/approve` | Approve a proposed plan. |
-| `continue(plan_id)` | approver | `POST /plans/{id}/continue` | Continue a plan paused on flags. |
+| `get_view(uuid, name, params)` | agent | `GET /results/{uuid}/views/{name}` | One read-only view of a result, for example the EXAFS `series`. A view is for display and is not citable. |
+| `capabilities()` | agent | `GET /capabilities` | The workspace, the policy mode, the allowed action kinds, the approval rule per transport type and the policy limits. Read-only. |
+| `create_investigation(spec)` | agent | `POST /investigations` | Create the investigation Group `investigation/<slug>` with a goal. |
+| `list_investigations()` | agent | `GET /investigations` | Every investigation, oldest first. |
+| `get_investigation(slug)` | agent | `GET /investigations/{slug}` | One investigation: goal, status, workspace, creator, creation time. |
+| `update_investigation(slug, update)` | agent | `PATCH /investigations/{slug}` | Change the goal and/or the status (`active`, `paused`, `done`). |
+| `session_start(start)` | agent | `POST /sessions` | Store a session (harness, model, skills, MCP tools, goal) in an investigation and return its `session_id`. |
+| `session_end(session_id, transcript)` | agent | `POST /sessions/{id}/end` | End a session and store its redacted transcript, if given. |
+| `approve(plan_id)` | approver | `POST /plans/{id}/approve` | Approve a proposed plan. Stores the approval node. Takes an optional `approver_name`. |
+| `continue(plan_id)` | approver | `POST /plans/{id}/continue` | Continue a paused plan. On a `differs` pause it also approves the next step again. Takes `override_flags` and an optional `approver_name`. |
 | `stop(plan_id)` | approver | `POST /plans/{id}/stop` | Stop a plan and kill its running step. |
 
-Also served: `GET /health`, `GET /approve/{plan_id}` (the approval page; no auth to load, the approver token is pasted into it) and `GET /openapi.json`. Auth is a bearer token, and errors are `ErrorResponse`. MCP exposes the agent operations that name a tool (`search_tasks`, `propose_run`, `get_proposal`, `check`, `plan_events`, `events`, `list_chains`, `get_result`, `get_view`) and the `aiida_tasks_guide` prompt, and never an approver operation.
+Also served: `GET /health`, `GET /approve/{plan_id}` (the approval page; no auth to load, the approver token is pasted into it) and `GET /openapi.json`. Auth is a bearer token, and errors are `ErrorResponse`. MCP exposes the agent operations that name a tool (`search_tasks`, `propose_run`, `get_proposal`, `check`, `plan_events`, `events`, `list_chains`, `get_result`, `get_view`, `capabilities`, `create_investigation`, `list_investigations`, `get_investigation`, `update_investigation`, `session_start`, `session_end`, `what_changed`) and the `aiida_tasks_guide` prompt, and never an approver operation. The CLI has a command for each operation named in `ops.py` (`create-investigation`, `what-changed`, ...), plus `aiida-tasks skill`, which prints or installs the runtime skill (section 4.6).
 
 Rules:
 
-- A plan is `PlanSpec{steps, correlation_id, supersedes}`. Each step is `StepSpec{task_id, version, inputs, target}`. `version` is required and nothing resolves to "latest". `target` defaults to the policy's `default_target`.
+- A plan is `PlanSpec{steps, correlation_id, supersedes, investigation, session_id}`. `investigation` is required and must exist; `session_id`, when given, must be an open session of that investigation. Each step is `StepSpec{task_id, version, inputs, target, note}`. `version` is required and nothing resolves to "latest". `target` defaults to the policy's `default_target`. `note` is the why note: optional, stored on the step and on its process, and in no fingerprint. The runtime skill always asks for one.
 - A step refers to an earlier step's output symbolically, `{"step": 0, "output": "traj_output"}` (`StepRef`). `propose_run` checks the reference against the output port's `valid_type`, and a producer whose port holds a subclass of the expected type is accepted. When the reference is a structure, the producer must predict one. `advance` resolves it to the real node when it submits the step.
 - A step may also refer to an existing node by `{"uuid": ...}` (`NodeRef`, for non-structure inputs), or a structure by `{"uuid": ...}`.
 - Errors are structured (`Issue{code, message, field, hint, severity}`) and say what to change, so a model can correct its own input.
@@ -149,32 +162,50 @@ Rules:
 
 The wire models are in `models.py`. The enums are `Literal` types (`PlanState`, `StepState`, `PauseCode`, `EventKind`, `StepOutcome`, `Severity`, `NextActionName`). The tuples (`PLAN_STATES`, `STEP_STATES`, `PAUSE_CODES`, `EVENT_KINDS`) are derived with `get_args`, so `docs/openapi.json` lists them as enums.
 
-- **Propose.** `ProposeResponse{plan_id, approve_url, state, steps: ResolvedStep[], structure, policy, taskset_hash, correlation_id}`. Each `ResolvedStep` carries its `fingerprint` and `predicted` (`quantities`, `shapes`, `structure`). The top-level `structure` is the summary of the first resolved structure, with the `step` that resolved it.
+- **Propose.** `ProposeResponse{plan_id, approve_url, state, steps: ResolvedStep[], structure, policy, taskset_hash, correlation_id, investigation, session_id}`. Each `ResolvedStep` carries its `fingerprint`, `predicted` (`quantities`, `shapes`, `structure`), and the `transport` type of its target's computer and the scheduler `options` per code role as resolved at propose time. Approval and the `differs` check compare against these. The top-level `structure` is the summary of the first resolved structure, with the `step` that resolved it.
 - **Check.** `CheckResponse{plan_id, state, steps: StepStatus[], delayed, pause_reason, pause_code, queued, queued_reason, next_actions, taskset_hash, correlation_id}`. Check never submits, records a process, or writes the plan store. A step that finished shows as `finished` at once, but the next step is only submitted by `advance`. `queued` and `delayed` are computed live, so they need no advance.
-- **Pause codes.** `flags` (a false flag, or a `partial` outcome), `needs_attention` (a paused process), `fingerprint_changed` (the task changed after approval: propose again), `step_blocked` (a step cannot be built, for example its code is missing on the target) and `submit_failed`.
-- **Events.** `PlanEvent{seq, plan_id, kind, at, detail}` and `EventsResponse{events, next_after}`. `seq` is one increasing integer across all plans. `kind` is one of `proposed`, `approved`, `superseded`, `submitted`, `recovered`, `queued`, `paused`, `continued`, `step_failed`, `stop_requested`, `kill_failed` and `state_changed`. A client keeps the last `next_after` and passes it as `after`; `limit` is 1 to 500, default 100. `GET /events` covers every plan and `GET /plans/{id}/events` one plan, with the same cursor.
+- **Pause codes.** `flags` (a false flag, or a `partial` outcome), `needs_attention` (a paused process), `fingerprint_changed` (the task changed after approval: propose again), `step_blocked` (a step cannot be built, for example its code is missing on the target), `submit_failed`, and `differs` (a step would run differently from what was approved, section 4.2).
+- **Events.** `PlanEvent{seq, plan_id, investigation, kind, at, detail}` and `EventsResponse{events, next_after}`. `seq` is one increasing integer across all events. `plan_id` is null for the events that belong to no plan. `kind` is one of `proposed`, `approved`, `superseded`, `submitted`, `recovered`, `queued`, `paused`, `continued`, `step_failed`, `stop_requested`, `kill_failed`, `state_changed`, and the plan-less `investigation_created`, `investigation_updated`, `session_started` and `session_ended`. A client keeps the last `next_after` and passes it as `after`; `limit` is 1 to 500, default 100. `GET /events` covers everything, `GET /plans/{id}/events` one plan, and `GET /investigations/{slug}/changes` (`what_changed`, with `after_seq`; `WhatChanged{investigation, events, next_after}`) one investigation, all with the same cursor. The `approved` and `continued` events carry the approval uuid and `approved_by`.
 - **`state_changed`.** Plan and step states are derived from AiiDA, so the kernel does not write their transitions as they happen. Each plan keeps its last observed derived snapshot (`PlanRecord.observed`: state, step states, `delayed`, `pause_code`). `Execution.observe` compares the live snapshot with it and, when it differs, writes one `state_changed` event with `detail {from, to, steps: [{index, from, to}], delayed, pause_code, next_actions}` and stores the new snapshot. `advance` observes at its end, so `approve`, `continue`, `stop`, `advance` and every reconcile pass record a transition at once. The first snapshot is set at propose, and a plan stops being observed once it reaches a terminal state, after that transition is recorded. A stopped plan's steps are reported as they were at the stop; the kill is seen by a step query, not as an event.
 - **Next actions.** `CheckResponse.next_actions` is a list of `NextAction{action, description}`, computed in `guidance.py` from the plan state, `pause_code`, `delayed` and `queued`. `action` is an operation name (`check`, `propose_run`, `continue_`, `stop`, `get_result`) or one of two that are not operations: `wait` (the service moves the plan on by itself, or a daemon or slot is awaited) and `share_approve_url` (a person opens the link). The description says who may act. The text is engine-neutral and is the only copy of the pause-code and lifecycle guidance.
 - **Guide prompt.** The MCP server registers `aiida_tasks_guide`: `guidance.render_guide` over `search_tasks`, with the lifecycle, the next actions for each state and pause code, and the task catalogue with each task's usage and examples. A client that builds its system prompt from it needs no copy of the catalogue or the pause advice.
 - **Results.** `Envelope` (section 6.4), `NodeDescriptor{uuid, pk, type, label, producer, summary, views}` for a node no task produced, and `ViewRef{name, description, url, params_schema}`.
 - **Search.** `TaskInfo{id, version, description, usage, examples, fingerprint, targets, unavailable: {target: reason}, input_schema, outputs}`.
+- **Investigations and sessions.** `InvestigationSpec{slug, goal, session_id}`, `InvestigationUpdate{goal, status, session_id}`, `Investigation{slug, uuid, pk, goal, status, workspace, created_by_session, created}`, `SessionStart{investigation, harness, harness_version, model, skills, mcp, goal}`, `Session{session_id, investigation, harness, harness_version, model, skills, mcp, goal, started_at, state, ended_at, ended_by, last_seen, transcript_uuid}` and `SessionEnd{transcript}`. A slug matches `^[a-z0-9][a-z0-9._-]{0,63}$`. `skills` and `mcp` map a name (no `.`) to a version.
+- **Capabilities.** `Capabilities{workspace, policy_mode, actions, approval, limits}`. `actions` is `["propose_registered_tasks"]` in Phase 1. `approval` maps a transport type (and `*`) to `plan` (a person approves the plan first) or `auto`. In `locked` mode every entry is `plan`.
+- **Approval record.** `ApprovalRecord{approval_uuid, plan_id, approved_by, approved_via, at, steps, supersedes_approval}` summarises one approval node.
 - **OpenAPI snapshot.** `aiida-tasks openapi --output docs/openapi.json` (`make openapi`) writes the HTTP schema with sorted keys and needs no profile or config. `tests/test_openapi.py` fails when the committed file has drifted. Clients generate their types from it. Commit it with every route or model change.
 
 ### 4.2 Approval
 
 Only a person approves. The service enforces this with credentials, whichever client is in use.
 
-Each deployment has two bearer tokens. The agent token is kept in a `0600` file and covers every agent operation: search, propose, check, advance, events, list, results and views. The approver token is never stored on the server: the config holds `approver_token_sha256`, and the server hashes the presented token and compares in constant time (`aiida-tasks approver-token` makes one). It covers approve, continue and stop, and also satisfies agent operations. The CLI prompts for it with `getpass` and refuses without a TTY. It never appears in a tool schema and is never passed as an agent-supplied argument.
+Each deployment has two bearer tokens. The agent token is kept in a `0600` file and covers every agent operation: search, propose, check, advance, events, list, results, views, capabilities, investigations, sessions and `what_changed`. The approver token is never stored on the server: the config holds `approver_token_sha256`, and the server hashes the presented token and compares in constant time. It covers approve, continue and stop, and also satisfies agent operations. It never appears in a tool schema and is never an agent-supplied argument. A server whose config carries the all-zero placeholder hash accepts no approver token.
+
+`aiida-tasks approver-token [--config FILE]` makes a token: it prints the token once, with the `approver_token_sha256` line for the config, and with `--config` writes the hash into that file. Replacing the hash revokes the old token (restart the service). `init` in the compose stack does this on the first run (`deploy/README.md`, "Tokens").
 
 There are three ways to approve:
 
-1. The approval page served by aiida-tasks at `approve_url`. This works with any client: the agent shows the link and the person clicks it.
+1. The approval page served by aiida-tasks at `approve_url`. This works with any client: the agent shows the link and the person clicks it. The person pastes the approver token and may type a name.
 2. A trusted client that holds the approver credential and shows its own human-only interrupt. goldilocks does this with its existing interrupt card.
-3. `aiida-tasks approve <plan_id>`, run by the person in their own shell. It reads the approver credential from config.
+3. `aiida-tasks approve <plan_id>`, run by the person in their own shell. `approve`, `continue` and `stop` read the token with `getpass` and refuse to run when stdin is not a terminal: no file, no pipe and no environment variable supplies it. `approve` and `continue` then ask for the approver's name.
 
 MCP elicitation may be added later as a convenience. It cannot be the guarantee, because client support varies.
 
 Approval is refused when any step's fingerprint has changed since proposal (409), and `advance` pauses with `fingerprint_changed` in the same case.
+
+**The approval node.** `approve` first checks the plan (fingerprints, supersession), creates the structure nodes, and stores an immutable `orm.Dict` approval node in the investigation Group (`approvals.store`). Only then does it mark the plan approved and write `approval_uuid` and `approved_by` to it. If storing fails, the approval fails and the plan stays proposed. The node holds the approved `spec`, the `resolved` steps (with transport and options), the task `fingerprints`, `taskset_hash`, the structure node uuids, the operator policy as it stood (`policy.describe()`) and `policy_mode`, `approved_by`, `approved_via`, the time, and `supersedes_approval`. Its extras are `aiida_tasks_kind: "approval"`, `plan_id`, `investigation` and, for a re-approval, `supersedes_approval`. Every process it covers has its uuid in the `approval` extra.
+
+**Who approved.** `approver_name` (free text, 1 to 100 characters, default `approver`) is stored as `approved_by`. `approved_via` is `cli`, `approve_page` or `http`, taken from the `X-Aiida-Tasks-Client` request header, which the CLI client and the approval page set and any other caller omits; a missing or unknown value counts as `http`. It labels the record and is not an authentication: the token is. Real accounts come later.
+
+**Re-approval when a step differs.** `advance` evaluates step *n* again just before submitting it, against the real outputs of the earlier steps. The plan pauses with `pause_code: differs` (event `paused`, `detail.differences`, each `{field, approved, now}`) when:
+
+- the transport type of the target's computer differs from the approved one (`transport`);
+- the scheduler options of any code role differ (`options`);
+- a predicted quantity is larger than the approved one (`predicted.<name>`; a smaller value, or a quantity the approval did not have, is not a difference);
+- a policy limit is now exceeded (`limit.<name>`).
+
+Resolving a step reference to the real node is not a difference. `continue` on that pause evaluates the step again and stores a new approval node for the remaining steps, with `supersedes_approval` naming the old one. It takes `approver_name` and `approved_via` as `approve` does. The plan then holds the values the approver saw, and the processes of the remaining steps carry the new uuid. An exceeded limit cannot be approved: `continue` is refused (409) and the plan must be proposed again. A `continue` on any other pause stores no approval.
 
 ### 4.3 Deployment and auth
 
@@ -186,13 +217,44 @@ goldilocks may use the AiiDA tool only in local mode. In its shared-deployment m
 
 Security rule for the containers: the service container should mount the config read-only. It does not yet (section 16, config mount).
 
+### 4.4 Provenance: investigations, sessions, stamps
+
+`docs/provenance.md` is the page for this. In short:
+
+- **Investigations** (`investigations.py`). One AiiDA Group per investigation, labelled `investigation/<slug>`, with the extras `goal`, `status`, `workspace`, `created_by_session` and `created`. The status is a cache for clients, not provenance. Sessions, transcripts, approval nodes, the environment node and the processes of the plans are Group members, so `verdi archive create --groups investigation/<slug>` exports a whole investigation. A plan needs an existing investigation, and a step is paused (`step_blocked`) if its Group has gone.
+- **Sessions** (`sessions.py`). `session_start` stores an immutable `orm.Dict` of what the client declared, with `started_at`, `workspace` and `investigation`, and returns its uuid as the `session_id`. The extras `aiida_tasks_kind: "session"`, `investigation`, `state` (`open` or `ended`), `last_seen`, `ended_at`, `ended_by` (`client` or `timeout`) and `transcript` hold the mutable part. `last_seen` is updated by `propose_run`, `create_investigation` and `update_investigation` calls that carry the `session_id`, and by `session_end`. The reconciler ends a session idle for longer than `session_idle_timeout` (`ended_by: timeout`, with a `session_ended` event). A call that names an ended or unknown session fails (`session_ended` 409, `unknown_session` 404).
+- **Transcripts** (`transcripts.py`). `session_end` takes JSONL (`{role, content, tool?}` per line) or plain text. Redaction cuts tool output over `transcript_max_tool_output` bytes to its first and last five lines plus `[truncated, N bytes]`, and replaces the agent token and the values of environment variables named `*_TOKEN`, `*_KEY`, `*_SECRET` or containing `PASSWORD` with `[REDACTED:<name>]` (values under 8 characters are skipped). The result is stored as a `SinglefileData` in the Group, with the extras `session`, `investigation`, `aiida_tasks_kind: "transcript"` and `stored_at`, and its uuid goes into the session's `transcript` extra.
+- **Stamps** (`provenance.py`). Every submitted process carries these extras before the broker sees it: `workspace`, `investigation`, `session`, `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`, `fingerprint`, `approval`, `policy_mode`, `trust`, `note`, `protocol`, `overrides`, `clean_workdir`, `pins` and `environment`. `trust` is always `registered` in Phase 1. A task reports `protocol`, `overrides` and `clean_workdir` while it builds, through `BuildContext.record(...)`; the kernel adds `pins`. `overrides` is what the task applied on top of the protocol (for a task without one, the values it chose itself, such as the MD ensemble, timestep and trajectory interval). Process, environment node and approval node join the investigation Group at submit; crash recovery repeats the join.
+- **The environment record** (`provenance.environment_record`, once at service start). `python_version`, `packages` (installed version of aiida-core, aiida-tasks, every distribution that provides an `aiida_tasks.tasks` entry point, `environment_packages`, their direct requirements and the requirements of those that are AiiDA plugins; an editable install also gets `editable` and a `source_sha256` of its tree), `lock_sha256` (the file at `$AIIDA_TASKS_LOCK_PATH`), `image_digest` (`$AIIDA_TASKS_IMAGE_DIGEST`, null with a logged warning when unset) and `taskset_hash`. `environment_node` stores one `orm.Dict` per distinct record, found again by its `env_hash` extra (the sha256 of the canonical JSON), and every process points at it through `environment`.
+- **Polling.** `what_changed(investigation, after_seq)` returns every event of the investigation after the cursor (section 4.1). Investigation and session events have no plan, and `events` carries an `investigation` column for this (section 13).
+
+### 4.5 Configuration
+
+`config.yaml` (`presets/config.example.yaml` shows every key; `config.py` validates it). Beyond the plan database, policy and token paths, the targets and the base URL:
+
+| Key | Meaning |
+|---|---|
+| `workspace` | Required. Names this deployment in the `workspace` stamp and in investigation extras. |
+| `policy_mode` | `locked` (default) or `open`. Phase 1 enforces the `locked` rule in both: every plan is approved. `open` changes only what `capabilities` reports and what is stamped. |
+| `approver_token_sha256` | Required. Hex SHA-256 of the approver token (section 4.2). The placeholder of all zeros matches no token. |
+| `session_idle_timeout` | Seconds before the reconciler ends an idle session. Default 86400. |
+| `transcript_max_tool_output` | Bytes of one tool output kept in a stored transcript. Default 4096. |
+| `environment_packages` | Extra distributions for the environment record. Unset: the default list. |
+| `targets.<name>.clean_workdir` | Default true. Whether the remote work directory is removed after a step finishes. Only the operator sets it. `WorkChainTask` sets the process's `clean_workdir` input when its spec has one, and stamps `clean_workdir` as `true`, `false` or `"unsupported"` (a CalcJob such as the MD one has no such input). |
+
+The agent token file (`agent_token_file`) stays. `approver_token_file` is gone: no plaintext approver token exists on the server.
+
+### 4.6 The runtime skill
+
+`src/aiida_tasks/skills/aiida-tasks/SKILL.md` teaches an agent the workflow: `capabilities`, an investigation, `session_start`, `search_tasks`, `propose_run` with a why note on every step, a human approval (the agent shares `approve_url` and never approves), `what_changed`, `get_result`, and `session_end` with the transcript. It also holds the citation rules (`[[aiida:<uuid>]]`; views are display only) and how to depart from a protocol. It ships in the package (`[tool.setuptools.package-data]`), separate from the developer skills in `.agents/skills/`. `aiida-tasks skill` prints it, and `aiida-tasks skill --install DIR` writes `DIR/aiida-tasks/SKILL.md` for a harness skills directory (for example `~/.agents/skills`). The skill names the CLI command and the MCP tool of every call. The MCP server's instructions and the `aiida_tasks_guide` prompt carry the same advice for clients that load no skill.
+
 ## 5. Sequencing, flags and plan lifecycle
 
 1. The agent calls `propose_run`. The service returns every resolved input, the policy result, predicted sizes, and an `approve_url`.
-2. The person approves. Structure nodes are created now, not at propose time, and `approve` advances the plan, which submits step 1 when its target has a free slot.
+2. The person approves. Structure nodes are created now, not at propose time, and the approval node is stored (section 4.2). `approve` then advances the plan, which submits step 1 when its target has a free slot.
 3. After that, two things move the plan: `advance` (an explicit operation) and the reconciler's pass, every 30 s. `continue` also advances.
-4. When a step finishes, `advance` reads its flags from the task's summary. If any flag is false, the plan pauses. Otherwise `advance` re-checks the next step's limits against the real outputs and submits it.
-5. A paused plan waits for the person. Continue records which flags were overridden and calls `advance`. Stop ends the plan. Changing inputs creates a new plan.
+4. When a step finishes, `advance` reads its flags from the task's summary. If any flag is false, the plan pauses. Otherwise `advance` evaluates the next step again against the real outputs. If its transport or options changed, a predicted quantity grew, or a limit is exceeded, the plan pauses with `differs`. Otherwise `advance` submits it, stamped (section 4.4).
+5. A paused plan waits for the person. Continue records which flags were overridden (on a `differs` pause it also stores a new approval) and calls `advance`. Stop ends the plan. Changing inputs creates a new plan.
 
 `advance` is idempotent. Only four things submit or pause: `approve`, `continue`, `advance` and the reconciler. `check` and the other reads never write, so a client that only calls `check` sees progress up to 30 s late, and sees the submission only after the reconciler or an `advance` has made it. A chain keeps moving when nobody has a client open, because the reconciler runs in the service.
 
@@ -248,7 +310,8 @@ Shared rules:
 - A role is optional by declaration (`optional_code_roles`): `role_issues` skips it and `load_codes` leaves it out of `BuildContext.codes`. The kernel hard-codes no role. `exafs.ensemble.v1` marks `python` optional.
 - A chained output type matches by class inheritance. `output_types` and `ref_fields` name AiiDA data classes, found in `aiida.orm` or an `aiida.data` entry point; a name that resolves to neither is reported as `unresolved_type`.
 - `preflight` is called by the planner through `Availability`, a 60 s cache per (task, target), and shown in `search_tasks` as `unavailable`. `doctor` runs it too. A failing preflight never delists a task, and the service emits no event for it.
-- Process extras written at submit: `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`. Results use `task_version` to find the task version of a process.
+- Process extras written at submit are the stamp set of section 4.4 (`provenance.stamps`). Results use `task_version` to find the task version of a process, and crash recovery finds a process by `plan_id` and `step`.
+- A task reports what it chose through `BuildContext.record(protocol=..., overrides=..., clean_workdir=...)` while it builds; those three names are the only ones accepted. `WorkChainTask.protocol_builder` records the protocol and overrides it passes. A task with no protocol records `protocol=None` and the values it applied itself. The kernel adds `pins`.
 
 ### 6.2 Views
 
@@ -274,7 +337,7 @@ To predict a chained derivation before its parent exists, a task overrides `deri
   "status": "finished",
   "exit": {"code": 0, "message": null},
   "headline": {
-    "T_mean": {"value": 301.2, "unit": "K", "cite": "mlip.md.v1 pk=1234"}
+    "T_mean": {"value": 301.2, "unit": "K", "cite": "mlip.md.v1 [[aiida:<uuid>]] (pk=1234)"}
   },
   "flags": {"completed": true, "n_frames_ok": true},
   "outputs": {"traj_output": "uuid"},
@@ -284,7 +347,7 @@ To predict a chained derivation before its parent exists, a task overrides `deri
 }
 ```
 
-Every headline value is `{"value", "unit", "cite"}` with `cite = "<task_id> pk=<pk>"`. `views` lists the read-only views of the node, each with its `name`, `description`, `url` and `params_schema`. The EXAFS workchain lists `series`.
+Every headline value is `{"value", "unit", "cite"}` with `cite = "<task_id> [[aiida:<uuid>]] (pk=<pk>)"` (`workchain.citation` builds it). The `[[aiida:<uuid>]]` link is the citation: the uuid is the one the node keeps in an archive, and the pk is a convenience. `views` lists the read-only views of the node, each with its `name`, `description`, `url` and `params_schema`. The EXAFS workchain lists `series`.
 
 ### 6.5 The tasks
 
@@ -319,7 +382,10 @@ The four MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and
 - `trajectory`: a step reference or UUID (`ref_fields`, a `TrajectoryData`).
 - absorber and edge, with no defaults, as in aiida-feff.
 - `step_ids`, `sample_interval`, and `skip_frames` for dropping the start of the run. The first frame is the unthermalised input structure, so the agent should skip some frames. A time-based equilibration default belongs in aiida-feff's protocols later.
-- Its results have the `series` view (6.7).
+- Outputs include `chir`: the grand average's chi(R), stored by aiida-feff's `feff.ensemble` at the default Fourier parameters, which are recorded on it as `fourier_params`. The envelope lists it in `outputs` and its parameters in `extra.chir_fourier_params`.
+- Its results have the `series` view (6.7), which is for display only.
+
+**`exafs.chir.v1`** (`exafs_chir.py`). A stored chi(R) with chosen Fourier parameters, through aiida-feff's `feff.chir` workchain, which runs a calcfunction in the daemon. No CalcJob is launched (`calcjobs` is 0). Target `local` only, with no code role. Inputs: `xas_data` (a step reference `{step, output: averaged_xas__all}` or a `{uuid}` of a stored `XasData`, for example an `averaged_xas.all` or `averaged_xas.site_NNNN` output) and the optional `kmin`, `kmax`, `kweight`, `dk`, `rmax` and `window`; an unset one takes the plugin's default. The task validates that `kmin < kmax` and that the node is an `XasData` with `k` and `chi_k`, and computes nothing itself. Output `chir` (`ArrayData` with `r`, `chir_mag`, `chir_re`, `chir_im`; units Å^-(kweight+1)), with the parameters used recorded as `fourier_params`. The process records the parameters given as `overrides`. There is no headline: cite the `chir` node. Use it only for parameters other than the ones `exafs.ensemble.v1` already stored.
 
 Known gaps in the hand-over between the two steps:
 
@@ -337,6 +403,8 @@ Known gaps in the hand-over between the two steps:
 ### 6.6 `WorkChainTask`, `qe_common` and `janus_common`
 
 `tasks/workchain.py` is the shared base for tasks over an AiiDA WorkChain (or one CalcJob), and `tasks/qe_common.py` holds the Quantum ESPRESSO pieces (the SSSP family `PSEUDO_FAMILY`, `pseudo_inputs` for pseudos and cutoffs, `pw_overrides`, `structure_issues` and `symbol_issues`, `preflight_issues`, `PW_BASE_PINS`, and `PwInputs` and `PwTask`, the base of the tasks that run `pw.x` on one structure: structure validation and prediction, the parallel settings and the `pw_builder` wrapper). `dft.scf.v1`, `dft.relax.v1` and `dft.bands.v1` are built on `PwTask`, and `script.shell.v1` on `WorkChainTask`. `tasks/janus_common.py` is the MLIP counterpart: `MODEL_REGISTRY`, the janus image check against aiida-mlip's pin (`janus_check`, run by `preflight`), the `results_dict` readers (`total_energy`, `max_atomic_force`, `pressure`), and `MlipInputs` and `MlipTask`, the base of the `mlip.*` tasks: the `janus` role with `options_paths = {"janus": ("",)}`, the model allowlist, `janus_builder` for the fields every aiida-mlip CalcJob shares, and `run_flags`, the flags beyond `completed` that are null until the run finishes OK. `WorkChainTask` itself provides `structure_prediction` and `structure_source_issues` (`structure_unresolved`, `upstream_structure_missing`), which both families use, and an `envelope_warnings` hook. The base was written for the plugins that will follow (aiida-hubbard, aiida-muon, common-workflows, `PwRelax`), which share codes by role, scheduler options at one or more builder paths, a protocol, a structure, overrides and headline outputs.
+
+`build_inputs` also sets the process's `clean_workdir` input from `TargetConfig.clean_workdir` when the workchain's spec has one, and records the value (`"unsupported"` for a process without the port, such as a CalcJob). A task that does not subclass `WorkChainTask` calls `workchain.apply_clean_workdir` itself.
 
 A subclass implements `process_class`, `validate_inputs`, `predict` (reporting `calcjobs`) and `make_builder`, and declares:
 
@@ -357,6 +425,8 @@ The `series` view (`tasks/exafs_series.py`, `SeriesParams`) is served at `GET /r
 - `max_frames` (1 to 50) and `max_sites` (1 to 100). A response over 8 MiB is 413 `series_too_large`.
 - `kmin`, `kmax`, `dk`, `rmax`, `window`, `kweight`: Fourier-transform parameters. Omitted, the archive's stored values apply.
 - Errors are structured: 422 for bad parameters (`invalid_ft_params`, `invalid_view`, `invalid_max_frames`, ...), 409 when the view does not apply or the archive cannot be plotted, and 404 for an unknown UUID.
+
+**The view is for display only.** Its chi(R) is computed on request and stored nowhere, so it is not citable and no step may build on it. `ExafsSeriesView.describe()` and the view's output say so (`display_only`: `stored: false`, `citable: false`, with a note). The citable chi(R) is the stored `chir` output of `exafs.ensemble.v1`, or of `exafs.chir.v1` for other Fourier parameters. The interactive route to store a transform that was explored in the view is later work.
 
 md-exafs owns the rendering (`archive_series` and the Vega-Lite builders). aiida-tasks only calls it. The plot-ready data is the contract, the Vega-Lite spec is a view of it, and no convergence statistic is derived. See "Views" in `deploy/README.md`.
 
@@ -418,7 +488,7 @@ tasks:
 
 The EXAFS cap counts FEFF jobs, which is selected frames times absorber sites. Capping snapshots alone would let 200 frames with 40 Fe sites start 8000 FEFF runs. Absorber sites are resolved against the input structure at propose time, so `"Fe"` turns into a concrete count before approval.
 
-For a chained step, `propose_run` computes the quantities from the earlier step's `predict()` and shows them on the approval card. `advance` recomputes them from the real outputs before submitting. If a real quantity exceeds the approved value or the cap, the plan pauses (`step_blocked`).
+For a chained step, `propose_run` computes the quantities from the earlier step's `predict()` and shows them on the approval card. `advance` recomputes them from the real outputs before submitting. If a real quantity exceeds the approved value, or a limit is now exceeded, the plan pauses with `differs`. A person can approve a larger value that is within the limits (`continue`, section 4.2) but not one over a limit. A step that no longer validates, or whose code is missing, pauses with `step_blocked`.
 
 Limits and allowlists are hard gates, and a rejected plan says why. Scientific warnings from plugin validation are advisory and appear on the approval card.
 
@@ -439,7 +509,7 @@ goldilocks reads uploaded CIFs in the browser, so it passes the text in the `cif
 
 ## 10. Results and presentation
 
-Result numbers come from envelopes only. Every envelope says which task version produced it, so any client can show it faithfully. Each headline value carries a `cite` string, and the guidance tells the model to quote values with their PK. This works with every client. A client asks `get_result` for an envelope's `views`, then calls `get_view` by name; it never assumes a URL.
+Result numbers come from envelopes only. Every envelope says which task version produced it, so any client can show it faithfully. Each headline value carries a `cite` string of the form `<task_id> [[aiida:<uuid>]] (pk=<pk>)`, and the guidance tells the model to quote values with it. A view is for display and is not citable: a value an agent reports must come from an envelope or a stored node, and the envelope's `outputs` give the uuid of each stored output to cite. This works with every client. A client asks `get_result` for an envelope's `views`, then calls `get_view` by name; it never assumes a URL.
 
 `get_result` takes the task from the process's `task_id` and `task_version` extras. When `task_version` is missing, it uses the only loaded version of that task, if there is exactly one. A node no task produced gets a `NodeDescriptor` with its producer (found by walking up callers to the nearest process with a `task_id` extra), a generic summary and the views of that producer.
 
@@ -450,6 +520,8 @@ A grounding check on chat text is deferred. goldilocks does not have one today. 
 Any HTTP or MCP client can drive the service. It is the only AiiDA boundary: a client never imports `aiida` and never touches the profile. `deploy/README.md` ("Connecting a client") says how to connect.
 
 A client that wants to follow plans reads the event feed from a cursor: `GET /events?after=<next_after>`. It keeps the last `next_after`, so a restart neither loses nor repeats an event. Each `state_changed` event carries the transition and the `next_actions` for the new state. It can read one plan with `check`, which is read-only. It does not need to call `advance`, because the reconciler does.
+
+A client that works in investigations follows one with `GET /investigations/{slug}/changes?after_seq=<next_after>` (`what_changed`), which returns every event of that investigation, including the session and investigation events that belong to no plan. It starts a session with `session_start` before its first call, passes the `session_id` to `propose_run`, and ends it with `session_end` and its transcript. goldilocks does not do this yet (section 17).
 
 goldilocks talks to aiida-tasks over HTTP with the agent token. In local mode it also holds the approver credential and uses its interrupt card for approve, continue and stop. As built (in its own repository, branch `aiida-tasks-refactor-g` of the checkout `/Users/jks/orca/goldilocks-agent-aiida-tasks`):
 
@@ -473,7 +545,8 @@ The eval tests the tool surface, not goldilocks. A small harness gives the aiida
 - resolving inputs: supercell, absorber, frame selection;
 - writing correct step references;
 - reading a flag-pause envelope and telling the user, rather than trying to carry on;
-- citing PKs.
+- citing results with `[[aiida:<uuid>]]`, and not citing a view;
+- giving every step a why note.
 
 A cloud model (for example Claude Sonnet) gates. goldilocks's default local model (qwen3.8 through Ollama) runs the same cases as advisory. If it does badly, goldilocks should hide the AiiDA tool when no cloud model is configured.
 
@@ -483,11 +556,11 @@ A cloud model (for example Claude Sonnet) gates. goldilocks's default local mode
 
 Status is derived from AiiDA `process_state` and `exit_status` at query time. It is never stored. The one derived value the service keeps is each plan's last observed snapshot, which exists to detect transitions (section 4.1).
 
-Plan state lives in one sqlite file owned by aiida-tasks (stdlib `sqlite3`, WAL, single writer; `plan_db` in the config, `plans.sqlite` under the config directory by default). `PlanStore` has two tables, plans and events. A plan holds its spec, resolved steps (with fingerprints), the kernel-owned structure nodes per step (`structures`: source, summary, `node_uuid`), taskset hash, `step_refs` (the backend reference of each submitted step, an AiiDA process uuid today), approval time and overridden flags, `stop_requested`, pause reason and code, `supersedes` and `superseded_by`, and the `observed` snapshot. Events carry one global autoincrement `seq`, `plan_id`, `kind`, `at` and a JSON `detail`. Plan IDs are `plan_` plus 12 hex digits. All plan writes run on the single AiiDA worker thread, so approve and `advance` are serialised and a step cannot be submitted twice. Row locks are only needed if the service ever runs as more than one process. The schema has no migrations: a database made before `observed`, `events.at` or `step_refs` must be removed or recreated.
+Plan state lives in one sqlite file owned by aiida-tasks (stdlib `sqlite3`, WAL, single writer; `plan_db` in the config, `plans.sqlite` under the config directory by default). `PlanStore` has two tables, plans and events. A plan holds its `investigation` and proposing `session_id`, its spec, resolved steps (with fingerprints, transport and options), the kernel-owned structure nodes per step (`structures`: source, summary, `node_uuid`), taskset hash, `step_refs` (the backend reference of each submitted step, an AiiDA process uuid today), approval time, `approval_uuid` (the current approval node) and `approved_by`, overridden flags, `stop_requested`, pause reason and code, `supersedes` and `superseded_by`, and the `observed` snapshot. Events carry one global autoincrement `seq`, a nullable `plan_id`, an `investigation` (indexed with `seq`, for `what_changed`), `kind`, `at` and a JSON `detail`. `plans.sqlite` is the working log; what an archive needs is on AiiDA nodes (`docs/provenance.md`). Plan IDs are `plan_` plus 12 hex digits. All plan writes run on the single AiiDA worker thread, so approve and `advance` are serialised and a step cannot be submitted twice. Row locks are only needed if the service ever runs as more than one process. The schema has no migrations: a database made before `observed`, `events.at`, `step_refs`, or the investigation, session and approval columns must be removed or recreated.
 
-Every submitted process gets the extras `plan_id`, `step`, `correlation_id`, `task_id` and `task_version` before it reaches the broker. If the service crashes between submit and recording the UUID, the reconciler finds the process by its extras instead of submitting again. AiiDA stays self-describing even if the plan table is lost.
+Every submitted process gets the stamps of section 4.4 before it reaches the broker. If the service crashes between submit and recording the UUID, the reconciler finds the process by its `plan_id` and `step` extras instead of submitting again, and adds it to the investigation Group. AiiDA stays self-describing even if the plan table is lost.
 
-The reconciler runs every 30 s. Per pass it calls `advance` on active plans (which also observes them), reports "delayed" for plans with live processes while the daemon is down, and revives processes whose broker tasks were lost (older than an hour, only while the daemon runs). A stopped daemon leaves processes non-terminal with no error; the service checks daemon health (a heartbeat file written by the daemon container, or the local daemon client) and reports "delayed".
+The reconciler runs every 30 s. Per pass it calls `advance` on active plans (which also observes them), ends sessions idle for longer than `session_idle_timeout` (a `session_ended` event with `ended_by: timeout`), reports "delayed" for plans with live processes while the daemon is down, and revives processes whose broker tasks were lost (older than an hour, only while the daemon runs). A stopped daemon leaves processes non-terminal with no error; the service checks daemon health (a heartbeat file written by the daemon container, or the local daemon client) and reports "delayed".
 
 Database: PostgreSQL (`core.psql_dos`). Broker: RabbitMQ, the only broker aiida-core 2.x ships.
 
@@ -503,9 +576,9 @@ Compute targets:
 
 QE on the local target. `PwCalculation` runs with MPI, so AiiDA wraps the engine command as `mpirun -np N ...`. The daemon image has no MPI, and a host-side launcher would start N separate containers. The daemon and service images therefore install `deploy/mpirun-docker.sh` as `/usr/local/bin/mpirun`. It takes `-np N`, passes N to `deploy/qe-docker.sh` as `QE_MPI_PROCS`, and runs the command once. `qe-docker.sh` starts the ranks with the container's own `mpirun -np $QE_MPI_PROCS`. Neither the task, the kernel nor the SCARF target changes (a real cluster `mpirun` still works there). The NVIDIA NGC `quantum_espresso:qe-7.3.1` image is a GPU build (NVHPC, cuFFT) and aborts without a GPU (`mp` module, error 9035), so `deploy/qe/Dockerfile` builds a CPU image (QE 7.4.1, MPICH, OpenMP, ScaLAPACK, ELPA, GIPAW), tagged `aiida-tasks-qe:7.4.1` by the build-only compose service `qe-image`. The preset points `pw@localhost` at it. Neither problem shows in unit tests, which never start a container. Checked on the VM by running the failed calculation's own input through the daemon (shim, `qe-docker`, container `mpirun`): 1 and 2 ranks both converge in 9 iterations to the same energy (-128.63263895 Ry for the 2-atom NaCl cell).
 
-Retention: none in the MVP. AiiDA keeps everything. The approval card shows the estimated stored size from `predict()`. aiida-mlip stores the trajectory twice (`traj_file` and `traj_output`); raise that upstream.
+Retention: none in the MVP. AiiDA keeps everything. A target's `clean_workdir` (default true) removes the remote work directory after a step, for the processes that have the input. The approval card shows the estimated stored size from `predict()`. aiida-mlip stores the trajectory twice (`traj_file` and `traj_output`); raise that upstream.
 
-Observability: one correlation ID runs from the chat turn through the plan to each PK. Every operation is logged. The event log records what happened to each plan.
+Observability: one correlation ID runs from the chat turn through the plan to each process. Every operation is logged. The event log records what happened to each plan.
 
 ## 14. Testing
 
@@ -516,13 +589,16 @@ Structural, on every change:
 - Schemas are valid; dry-run builds work; units are declared. `tests/test_conformance.py` runs this for every loaded task (6.8).
 - Nothing in the daemon environment imports torch, mace or janus calculators (the `mlip.*` tasks only build aiida-mlip inputs; no test enforces this beyond the package's dependencies). The pure kernel modules import without AiiDA (`test_import_isolation.py`), and the kernel names no engine or role (`test_kernel_names.py`).
 - A step reference to an output port of the wrong type is rejected at propose time.
-- The MCP tool set and the HTTP routes match `ops.py`, and approver routes are absent from MCP. `docs/openapi.json` matches the app.
+- The MCP tool set, the HTTP routes and the CLI commands match `ops.py`, and approver routes are absent from MCP. The runtime skill names every agent command and tool and ships as package data. `docs/openapi.json` matches the app.
 
 Service:
 
 - `propose_run` rejects bad inputs, policy violations, partial occupancy and zero cells.
 - An agent token calling approve, continue or stop gets 403.
 - Approval is refused for a plan whose task fingerprint changed.
+- Approval stores an approval node in the investigation Group with the documented content. A step whose transport or options changed, whose predicted quantity grew, or that breaks a limit pauses with `differs`, and filling in a reference does not. `continue` on that pause stores a superseding approval, and later steps are stamped with it. The approver token is checked against `approver_token_sha256`, and the CLI refuses without a terminal.
+- Every stamp is on a submitted process, and the process, environment node and approval node are Group members.
+- Investigation, session and idle-timeout lifecycle; transcript redaction and truncation; `what_changed` order and paging.
 - Two concurrent `advance` calls submit a step once.
 - A crash between submit and recording the UUID is recovered by the reconciler without a second submission.
 - `check` writes nothing. A transition is recorded as one `state_changed` event, whichever of approve, advance or the reconciler sees it first.
@@ -563,6 +639,10 @@ Not blocking:
 10. **`script.shell.v1`.** It requires a structure input. Its arguments are bounded in the task (shape only), not by a policy allowlist. `ShellJob` fails the step (exit 410) when the script writes to stderr, so a script that logs there fails. `script@localhost` is a `/bin/echo` placeholder.
 11. **goldilocks system prompt is static.** It is a fixed string in goldilocks's `tool.py` and does not fetch `aiida_tasks_guide`.
 12. **The compose overlay is untested with docker on the VM** since it moved to the goldilocks repository.
+13. **`open` mode is not built.** `policy_mode: open` is accepted, stamped and reported by `capabilities` (`core.local` as `auto`), but every plan still needs approval. Agents propose registered tasks only, and `trust` is always `registered`.
+14. **The goldilocks approver token.** goldilocks keeps reading its approver token from its own file. The service stores only the hash, so the server holds no plaintext token, but an agent running as the same OS user as goldilocks could read that file. Revisit before any hosted or shared use, for example by having the approval card ask the person for the token and keep it in browser memory.
+15. **Session `last_seen`** is updated only by calls that carry a `session_id` (`propose_run`, `create_investigation`, `update_investigation`, `session_end`). A long run that makes none of these can reach `session_idle_timeout` and be ended by the reconciler; the agent then starts a new session.
+16. **The interim path sources** for aiida-feff, aiida-mlip and md-exafs in `pyproject.toml` (section 3.3).
 
 Resolved:
 
@@ -589,6 +669,7 @@ Done, as read in the checkout `/Users/jks/orca/goldilocks-agent-aiida-tasks` (br
 Still open:
 
 - The system prompt is a static string (section 16, item 11).
+- It was written before investigations, sessions, why notes and `[[aiida:<uuid>]]` citations. It does not yet create an investigation per project, start a session per thread, upload transcripts, or poll `what_changed`.
 - The overlay on the VM (section 16, item 12).
 
 ## 18. Relevant code
@@ -627,3 +708,4 @@ The design above is the result of these stages. Each is in the sections named; t
 9. **Conformance and scripts.** The conformance suite, and `script.shell.v1` over aiida-shell.
 10. **Views.** The `series` view replaced the fixed series route, `NodeDescriptor.series_url` and `Envelope.extra["series_url"]` and the EXAFS code in the kernel. The earlier `docs/results-series-handoff.md` was folded into section 6.7 and deleted.
 11. **Local QE.** An MPI shim and a CPU QE image (section 13).
+12. **Provenance, Phase 1.** Investigations, sessions with redacted transcripts, `what_changed` and `capabilities`; the stamp set and the environment record on every process; approval nodes, re-approval when a step differs, approver identity, and the hash-only, terminal-only approver token; UUID citations; `clean_workdir` from the target; `exafs.chir.v1` and the stored `chir` output; `uv.lock` (sections 4.2 to 4.6, `docs/provenance.md`).

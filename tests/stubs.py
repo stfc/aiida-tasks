@@ -88,7 +88,13 @@ def stub_envelope(task: Task, node) -> Envelope:
         exit={"code": node.exit_status, "message": node.exit_message},
         flags=task.flags(node),
         outputs={link.link_label: link.node.uuid for link in node.base.links.get_outgoing().all()},
-        headline={"n": {"value": 1, "unit": "1", "cite": f"{task.id} pk={node.pk}"}},
+        headline={
+            "n": {
+                "value": 1,
+                "unit": "1",
+                "cite": f"{task.id} [[aiida:{node.uuid}]] (pk={node.pk})",
+            }
+        },
     )
 
 

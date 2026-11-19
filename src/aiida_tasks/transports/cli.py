@@ -1,8 +1,8 @@
 """`aiida-tasks` command line. Agent and approver commands call the HTTP API through `TasksClient`.
 
-`serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi` and `mcp` run in
-this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt and
-refuse to run without one; `approve` and `continue` then ask for the approver's name. Output is
+`serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi`, `skill` and `mcp`
+run in this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt
+and refuse to run without one; `approve` and `continue` then ask for the approver's name. Output is
 JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table). Errors are
 JSON on stderr with exit code 1.
 """
@@ -44,6 +44,7 @@ from aiida_tasks.targets import role_issues
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 CONTAINER_BIND_ENV = "AIIDA_TASKS_ALLOW_CONTAINER_BIND"
 PRESET_DIR = Path(__file__).parent.parent / "presets"
+SKILL_FILE = Path(__file__).parent.parent / "skills" / "aiida-tasks" / "SKILL.md"
 PROFILE_ENV = "AIIDA_TASKS_PROFILE"
 DEFAULT_PROFILE = "aiida-tasks"
 
@@ -560,6 +561,29 @@ def openapi(output_path: str | None) -> None:
         click.echo(text, nl=False)
     else:
         Path(output_path).write_text(text, encoding="utf-8")
+
+
+@main.command()
+@click.option(
+    "--install",
+    "install_dir",
+    type=click.Path(file_okay=False),
+    default=None,
+    help="Write <DIR>/aiida-tasks/SKILL.md, for a skills directory such as ~/.agents/skills.",
+)
+def skill(install_dir: str | None) -> None:
+    """Print the runtime skill that teaches an agent to use aiida-tasks, or install it.
+
+    Needs no config or profile.
+    """
+    text = SKILL_FILE.read_text(encoding="utf-8")
+    if install_dir is None:
+        click.echo(text, nl=False)
+        return
+    target = Path(install_dir).expanduser() / SKILL_FILE.parent.name / SKILL_FILE.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    click.echo(str(target))
 
 
 def _settings(ctx: click.Context) -> Settings:
