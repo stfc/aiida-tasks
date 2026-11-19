@@ -615,6 +615,10 @@ def test_an_exceeded_policy_limit_pauses_and_an_approver_cannot_lift_it(harness_
     assert approval_nodes(harness) == [harness.plans.get(proposed.plan_id).approval_uuid]
 
     harness.policy.tasks["stub.jobs.v1@1"].limits["jobs"] = 10
+    with pytest.raises(TaskError) as changed:
+        harness.api.continue_(proposed.plan_id, approver_name="Ada")
+    assert changed.value.issues[0].code == "differences_changed"
+    assert "limit.jobs" not in differences_of(harness, proposed.plan_id)
     resumed = harness.api.continue_(proposed.plan_id, approver_name="Ada")
     assert resumed.pause_code is None
     assert len(harness.submitter.calls) == 2
@@ -700,22 +704,86 @@ def test_later_steps_are_stamped_with_the_new_approval(harness_factory):
     assert {plan.step_refs[1], second} <= group_members(harness)
 
 
-def test_the_steps_after_the_difference_run_without_pausing_again(harness_factory):
+def test_a_later_step_that_differs_pauses_on_its_own_when_it_is_due(harness_factory):
     harness = harness_factory([OptionsTask])
     proposed, _ = propose_and_approve(harness, options_chain(harness))
     local_resources(harness, num_machines=2, num_mpiprocs_per_machine=4)
     paused_differs(harness, proposed.plan_id, 1)
-    harness.api.continue_(proposed.plan_id)
+    harness.api.continue_(proposed.plan_id, approver_name="Ada")
+    second = harness.plans.get(proposed.plan_id).approval_uuid
     finish_step(harness, pid(harness, proposed.plan_id, 1), outputs=int_output)
 
     advanced = harness.api.advance(proposed.plan_id)
 
-    assert advanced.pause_code is None
+    assert advanced.pause_code == "differs"
+    assert len(harness.submitter.calls) == 2
+    plan = harness.plans.get(proposed.plan_id)
+    assert plan.resolved[2]["options"]["janus"]["resources"]["num_machines"] == 1
+    assert plan.resolved[1]["options"]["janus"]["resources"]["num_machines"] == 2
+    found = differences_of(harness, proposed.plan_id)
+    assert found["options"]["approved"]["janus"]["resources"]["num_machines"] == 1
+    assert found["options"]["now"]["janus"]["resources"]["num_machines"] == 2
+    assert events(harness, proposed.plan_id, "paused")[-1]["detail"]["step"] == 2
+
+    harness.api.continue_(proposed.plan_id, approver_name="Grace")
+
     plan = harness.plans.get(proposed.plan_id)
     assert len(harness.submitter.calls) == 3
+    assert plan.approval_uuid != second
+    assert node_content(harness, plan.approval_uuid)["supersedes_approval"] == second
+    assert node_content(harness, plan.approval_uuid)["steps"] == [2]
     assert plan.resolved[2]["options"]["janus"]["resources"]["num_machines"] == 2
     assert node_extras(harness, plan.step_refs[2])["approval"] == plan.approval_uuid
-    assert len(events(harness, proposed.plan_id, "paused")) == 1
+    assert len(events(harness, proposed.plan_id, "paused")) == 2
+
+
+def test_continue_refuses_when_the_differences_are_not_the_ones_the_approver_saw(harness_factory):
+    harness = harness_factory([OptionsTask])
+    proposed, _ = propose_and_approve(harness, options_chain(harness))
+    first = harness.plans.get(proposed.plan_id).approval_uuid
+    local_resources(harness, num_machines=2, num_mpiprocs_per_machine=4)
+    paused_differs(harness, proposed.plan_id, 1)
+    local_resources(harness, num_machines=9, num_mpiprocs_per_machine=4)
+
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.continue_(proposed.plan_id, approver_name="Ada")
+
+    assert excinfo.value.status == 409
+    assert excinfo.value.issues[0].code == "differences_changed"
+    assert "check" in excinfo.value.issues[0].hint
+    plan = harness.plans.get(proposed.plan_id)
+    assert plan.pause_code == "differs"
+    assert plan.approval_uuid == first
+    assert approval_nodes(harness) == [first]
+    assert len(harness.submitter.calls) == 1
+    shown = harness.api.check(proposed.plan_id)
+    assert "num_machines" in shown.pause_reason
+    assert differences_of(harness, proposed.plan_id)["options"]["now"]["janus"]["resources"][
+        "num_machines"
+    ] == 9
+    assert len(events(harness, proposed.plan_id, "paused")) == 2
+
+    resumed = harness.api.continue_(proposed.plan_id, approver_name="Ada")
+
+    assert resumed.pause_code is None
+    assert len(harness.submitter.calls) == 2
+    plan = harness.plans.get(proposed.plan_id)
+    assert plan.resolved[1]["options"]["janus"]["resources"]["num_machines"] == 9
+    assert plan.approval_uuid != first
+
+
+def test_continue_refuses_when_the_differences_have_gone(harness_factory):
+    harness = harness_factory([OptionsTask])
+    proposed, _ = propose_and_approve(harness, options_chain(harness))
+    local_resources(harness, num_machines=2, num_mpiprocs_per_machine=4)
+    paused_differs(harness, proposed.plan_id, 1)
+    local_resources(harness, num_machines=1, num_mpiprocs_per_machine=1)
+
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.continue_(proposed.plan_id)
+
+    assert excinfo.value.issues[0].code == "differences_changed"
+    assert harness.plans.get(proposed.plan_id).pause_code == "differs"
 
 
 def test_a_grown_prediction_continues_with_the_values_the_approver_saw(harness_factory):

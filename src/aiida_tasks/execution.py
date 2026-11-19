@@ -289,9 +289,11 @@ class Execution:
         approver_name: str = DEFAULT_APPROVER_NAME,
         approved_via: str = APPROVED_VIA_HTTP,
     ) -> CheckResponse:
-        """Resume a paused plan. A pause with code `differs` is also a re-approval: the next step
-        is evaluated again, a new approval node covers it and the steps after it, and the plan
-        holds the values the approver saw. Other pauses store no approval."""
+        """Resume a paused plan. A pause with code `differs` is also a re-approval of the paused
+        step: it is evaluated again, and only when its differences are still the ones the last
+        `paused` event showed does a new approval node cover it (and the steps after it, as they
+        were approved). Later steps keep their approved values, so each pauses again when due if it
+        differs. Other pauses store no approval."""
         plan = self._plan(plan_id)
         steps = self._snapshot(plan)
         lifecycle.check_continuable(plan, self._derived(plan, steps))
@@ -324,10 +326,11 @@ class Execution:
     ) -> tuple[ApprovalRecord, list[dict[str, Any]]]:
         """Store the approval that supersedes the plan's current one for steps `index` onward.
 
-        Step `index` takes the transport, options and prediction it would run with now. Each later
-        step takes its transport and options as they stand now, which need no upstream output, and
-        keeps its approved prediction. Raises TaskError 409 when step `index` cannot be evaluated
-        or breaks a policy limit: an approver cannot lift a limit.
+        Step `index` takes the transport, computer, codes, options and prediction it would run with
+        now; later steps keep what was approved. Raises TaskError 409 when step `index` cannot be
+        evaluated or breaks a policy limit (an approver cannot lift a limit), and
+        `differences_changed` when its differences are no longer the ones the approver was shown:
+        the plan is paused again with the new ones, and the approver checks and continues again.
         """
         try:
             evaluation = self._evaluate(plan, index)
@@ -336,6 +339,26 @@ class Execution:
             raise TaskError(issues, status=409) from blocked
         if evaluation.limit_issues:
             raise TaskError(evaluation.limit_issues, status=409)
+        found = jsonable(self._differences(evaluation))
+        if found != self._shown_differences(plan.plan_id):
+            self._pause(
+                plan.plan_id,
+                f"step {index} differs from what was approved: "
+                f"{approvals.describe_differences(found) or 'nothing now'}",
+                PAUSE_DIFFERS,
+                {"step": index, "differences": found},
+            )
+            raise TaskError(
+                [
+                    Issue(
+                        code="differences_changed",
+                        message=f"step {index} differs from what was approved in a different way "
+                        "than the approver was shown",
+                        hint="check the plan to read the current differences, then continue again",
+                    )
+                ],
+                status=409,
+            )
         resolved = list(plan.resolved)
         resolved[index] = evaluation.resolved.model_copy(
             update={
@@ -346,8 +369,6 @@ class Execution:
                 "predicted": jsonable(asdict(evaluation.prediction)),
             }
         ).model_dump(mode="json")
-        for later in range(index + 1, len(resolved)):
-            resolved[later] = self._with_current_resources(plan, later)
         approval = approvals.store(
             self.settings,
             self.policy,
@@ -360,23 +381,11 @@ class Execution:
         )
         return approval, resolved
 
-    def _with_current_resources(self, plan: PlanRecord, index: int) -> dict[str, Any]:
-        """The resolved step `index` with its transport and options looked up now. A step whose
-        target or options cannot be looked up keeps its approved ones, and pauses when it is due."""
-        resolved = ResolvedStep.model_validate(plan.resolved[index])
-        try:
-            task = self._task(plan, index)
-            model = task.input_model.model_validate(resolved.inputs)
-            target = resolve_target(self.settings, resolved.target)
-            resolved = resolved.model_copy(
-                update={
-                    "transport": load_computer(target).transport_type,
-                    "options": step_options(task, model, target),
-                }
-            )
-        except (TaskError, ValidationError):
-            pass
-        return resolved.model_dump(mode="json")
+    def _shown_differences(self, plan_id: str) -> list[dict[str, Any]] | None:
+        """The differences of the plan's latest `paused` event, which is what an approver was
+        shown; None when that pause recorded none."""
+        paused = [e for e in self.plans.events(plan_id) if e["kind"] == "paused"]
+        return paused[-1]["detail"].get("differences") if paused else None
 
     def stop(self, plan_id: str) -> CheckResponse:
         plan = self._plan(plan_id)
@@ -670,15 +679,7 @@ class Execution:
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
         ev = self._evaluate(plan, index)
-        found = approvals.differences(
-            ev.resolved,
-            transport=ev.transport,
-            computer=ev.computer,
-            codes=ev.code_uuids,
-            options=ev.options,
-            quantities=ev.prediction.quantities,
-            limit_issues=ev.limit_issues,
-        )
+        found = self._differences(ev)
         if found:
             raise _Differs(found)
 
@@ -699,6 +700,18 @@ class Execution:
             recorded=build.provenance,
         )
         return builder, record
+
+    @staticmethod
+    def _differences(ev: _Evaluation) -> list[dict[str, Any]]:
+        return approvals.differences(
+            ev.resolved,
+            transport=ev.transport,
+            computer=ev.computer,
+            codes=ev.code_uuids,
+            options=ev.options,
+            quantities=ev.prediction.quantities,
+            limit_issues=ev.limit_issues,
+        )
 
     def _evaluate(self, plan: PlanRecord, index: int) -> _Evaluation:
         """Step `index` as it would run now, against the real upstream outputs: references
