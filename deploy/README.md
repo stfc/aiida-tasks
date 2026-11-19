@@ -240,7 +240,7 @@ the paused step as it now stands; if what differs changed since you looked, it i
 ## Archive an investigation
 
 ```bash
-docker compose -f deploy/docker-compose.yml exec service verdi -p aiida-tasks archive create --groups investigation/<slug> /tmp/<slug>.aiida
+docker compose -f deploy/docker-compose.yml exec service verdi -p aiida-tasks archive create /tmp/<slug>.aiida --groups investigation/<slug>
 docker compose -f deploy/docker-compose.yml cp service:/tmp/<slug>.aiida .
 ```
 
@@ -259,7 +259,7 @@ still running is not sealed, and the export refuses.
 ## Smoke test
 
 1. `curl -fsS http://127.0.0.1:8765/health` returns OK.
-2. `docker compose -f deploy/docker-compose.yml exec service aiida-tasks doctor --pretty` reports the config, tokens,
+2. `docker compose -f deploy/docker-compose.yml exec service aiida-tasks --pretty doctor` reports the config, tokens,
    tasks, policy, profile, daemon, broker, every target code, and each task on each target it may run on. Exit 1
    when any check fails.
 3. `docker compose -f deploy/docker-compose.yml exec service verdi status` shows PostgreSQL and RabbitMQ.

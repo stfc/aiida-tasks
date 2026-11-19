@@ -202,7 +202,7 @@ parameters it was given as `overrides`, and its output records them as `fourier_
 All the records of an investigation are in its Group, so one command exports them:
 
 ```bash
-verdi archive create --groups investigation/<slug> investigation.aiida
+verdi archive create investigation.aiida --groups investigation/<slug>
 ```
 
 The archive then holds the group and its extras, the stamped processes with their inputs and outputs (AiiDA's
