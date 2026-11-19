@@ -46,7 +46,7 @@ from aiida_tasks.structure import (
     materialise_structure,
     resolve_structure,
 )
-from aiida_tasks.targets import resolve_target, role_issues
+from aiida_tasks.targets import resolve_target, role_issues, step_options, transport_type
 from aiida_tasks.task import PredictedStructure, Prediction, StepContext, Task
 
 log = logging.getLogger(__name__)
@@ -247,6 +247,11 @@ class Planner:
             out.issues += scoped_issues(missing, index)
             return
         try:
+            transport = transport_type(target)
+        except TaskError as exc:
+            out.issues += scoped_issues(exc.issues, index)
+            return
+        try:
             model = task.input_model.model_validate(step.inputs)
         except ValidationError as exc:
             out.issues += scoped_issues(validation_issues(exc), index)
@@ -275,6 +280,11 @@ class Planner:
         out.issues += scoped_issues(issues, index)
         if prediction is None or any(i.severity == "error" for i in issues):
             return
+        try:
+            options = step_options(task, model, target)
+        except TaskError as exc:
+            out.issues += scoped_issues(exc.issues, index)
+            return
         out.predictions[index] = prediction
         out.resolved[index] = ResolvedStep(
             index=index,
@@ -285,6 +295,8 @@ class Planner:
             fingerprint=self.registry.fingerprint(task),
             predicted=jsonable(asdict(prediction)),
             warnings=scoped_issues([i for i in issues if i.severity == "warning"], index),
+            transport=transport,
+            options=options,
         )
 
     def _check_refs(self, out: Checked, index: int, task: Task, model: Any) -> bool:

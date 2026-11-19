@@ -15,6 +15,7 @@ from transport_fakes import (
 
 from aiida_tasks.client import TasksClient
 from aiida_tasks.models import (
+    APPROVED_VIA_CLI,
     ChainSummary,
     CheckResponse,
     Envelope,
@@ -248,10 +249,30 @@ def test_approver_client_runs_the_approval_lifecycle(approver, core):
     core.states[PLAN_ID] = "paused"
     continued = approver.continue_(PLAN_ID, override_flags=["converged"])
     assert continued.state == "running"
-    assert core.calls[-1][2] == {"override_flags": ["converged"]}
+    assert core.calls[-1][2] == {
+        "override_flags": ["converged"],
+        "approver_name": "approver",
+        "approved_via": "http",
+    }
 
     stopped = approver.stop(PLAN_ID)
     assert stopped.state == "stopped"
+
+
+def test_approver_name_is_sent_in_the_body(approver, core):
+    approver.approve(PLAN_ID, approver_name="Ada")
+    assert core.calls[-1][2]["approver_name"] == "Ada"
+    core.states[PLAN_ID] = "paused"
+    approver.continue_(PLAN_ID, approver_name="Grace")
+    assert core.calls[-1][2]["approver_name"] == "Grace"
+
+
+def test_a_client_made_with_via_labels_its_approvals(app, core):
+    with TasksClient(
+        "http://testserver", APPROVER_TOKEN, transport=_asgi_transport(app), via=APPROVED_VIA_CLI
+    ) as client:
+        client.approve(PLAN_ID)
+    assert core.calls[-1][2]["approved_via"] == "cli"
 
 
 def test_agent_client_is_refused_approval_with_403(agent, core):

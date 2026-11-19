@@ -240,8 +240,10 @@ class FakeApi:
             )
         return {"view": name, "params": params or {}, "data": {"k": [1.0], "chi": [0.5]}}
 
-    def approve(self, plan_id: str) -> CheckResponse:
-        self._record("approve", plan_id)
+    def approve(
+        self, plan_id: str, approver_name: str = "approver", approved_via: str = "http"
+    ) -> CheckResponse:
+        self._record("approve", plan_id, approver_name=approver_name, approved_via=approved_via)
         state = self._plan_state(plan_id)
         if state != "awaiting_approval":
             raise TaskError(
@@ -251,8 +253,20 @@ class FakeApi:
         self.states[plan_id] = "running"
         return self._check(plan_id)
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
-        self._record("continue_", plan_id, override_flags=override_flags)
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None = None,
+        approver_name: str = "approver",
+        approved_via: str = "http",
+    ) -> CheckResponse:
+        self._record(
+            "continue_",
+            plan_id,
+            override_flags=override_flags,
+            approver_name=approver_name,
+            approved_via=approved_via,
+        )
         if self._plan_state(plan_id) != "paused":
             raise TaskError([Issue(code="not_paused", message="plan is not paused")], status=409)
         self.states[plan_id] = "running"

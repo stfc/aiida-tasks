@@ -18,6 +18,7 @@ from stubs import (
     build_execution_harness,
     close_harness,
     ensure_investigation_group,
+    finish,
     make_policy,
     make_registry,
     make_settings,
@@ -465,10 +466,6 @@ def spec(slug: str, *steps: StepSpec) -> PlanSpec:
     return PlanSpec(investigation=slug, steps=list(steps), correlation_id="corr")
 
 
-def make_approval(harness) -> str:
-    return harness.run(lambda: orm.Dict({"approved_by": "tester"}).store().uuid)
-
-
 def members(harness, slug: str) -> set[str]:
     return harness.run(lambda: {n.uuid for n in orm.load_group(label=group_label(slug)).nodes})
 
@@ -478,21 +475,20 @@ def extras_of(harness, uuid: str) -> dict:
     return {k: v for k, v in stored.items() if not k.startswith("_aiida")}
 
 
-def submit(harness, plan_spec: PlanSpec, approval_uuid: str | None = None) -> tuple[str, str]:
+def submit(harness, plan_spec: PlanSpec) -> tuple[str, str]:
     proposed = harness.api.propose_run(plan_spec)
-    if approval_uuid is not None:
-        harness.plans.update(proposed.plan_id, approval_uuid=approval_uuid)
     harness.api.approve(proposed.plan_id)
     return proposed.plan_id, harness.submitter.calls[-1].uuid
 
 
 def test_a_submitted_process_carries_every_stamp(harness_factory, slug):
     harness = harness_factory([ProtocolTask], environment=ENVIRONMENT, policy=POLICY_WITH_PROTOCOL)
-    approval = make_approval(harness)
     plan_id, uuid = submit(
-        harness, spec(slug, step("stub.protocol.v1", note="checking the protocol")), approval
+        harness, spec(slug, step("stub.protocol.v1", note="checking the protocol"))
     )
     plan = harness.plans.get(plan_id)
+    approval = plan.approval_uuid
+    assert approval is not None
 
     extras = extras_of(harness, uuid)
     env_uuid = extras["environment"]
@@ -526,10 +522,11 @@ def test_the_process_the_environment_and_the_approval_join_the_investigation_gro
     harness_factory, slug
 ):
     harness = harness_factory([NoopTask], environment=ENVIRONMENT)
-    approval = make_approval(harness)
-    _, uuid = submit(harness, spec(slug, step()), approval)
+    plan_id, uuid = submit(harness, spec(slug, step()))
 
     env_uuid = extras_of(harness, uuid)["environment"]
+    approval = harness.plans.get(plan_id).approval_uuid
+    assert extras_of(harness, uuid)["approval"] == approval
     assert members(harness, slug) == {uuid, env_uuid, approval}
 
 
@@ -539,30 +536,36 @@ def test_one_environment_node_serves_every_process(harness_factory, slug):
     _, second = submit(harness, spec(slug, step()))
 
     assert extras_of(harness, first)["environment"] == extras_of(harness, second)["environment"]
-    assert len(members(harness, slug)) == 3
+    assert len(members(harness, slug)) == 5
 
 
-def test_a_plan_without_approval_or_environment_stamps_none_and_adds_only_the_process(
+def test_a_service_without_an_environment_stamps_none_and_adds_the_process_and_approval(
     harness_factory, slug
 ):
     harness = harness_factory([NoopTask])
-    _, uuid = submit(harness, spec(slug, step()))
+    plan_id, uuid = submit(harness, spec(slug, step()))
 
     extras = extras_of(harness, uuid)
-    assert extras["approval"] is None
     assert extras["environment"] is None
     assert extras["protocol"] is None
-    assert members(harness, slug) == {uuid}
+    assert members(harness, slug) == {uuid, harness.plans.get(plan_id).approval_uuid}
 
 
 def test_a_missing_investigation_group_pauses_the_step_without_submitting(harness_factory):
     harness = harness_factory([NoopTask], environment=ENVIRONMENT)
     harness.run(ensure_investigation_group, "deleted-group")
-    proposed = harness.api.propose_run(spec("deleted-group", step()))
-    harness.run(lambda: orm.Group.collection.delete(get_group("deleted-group").pk))
+    second = StepSpec(
+        task_id="stub.noop.v1", version=1, inputs={"reference": {"step": 0, "output": "result"}}
+    )
+    proposed = harness.api.propose_run(spec("deleted-group", step(), second))
     harness.api.approve(proposed.plan_id)
+    first = harness.plans.get(proposed.plan_id).step_refs[0]
+    harness.run(lambda: orm.Group.collection.delete(get_group("deleted-group").pk))
+    harness.run(lambda: finish(orm.load_node(uuid=first), outputs={"result": orm.Int(2)}))
 
-    assert harness.submitter.calls == []
+    harness.api.advance(proposed.plan_id)
+
+    assert len(harness.submitter.calls) == 1
     plan = harness.plans.get(proposed.plan_id)
     assert plan.pause_code == "step_blocked"
     paused = [e for e in harness.plans.events(proposed.plan_id) if e["kind"] == "paused"]
@@ -571,8 +574,8 @@ def test_a_missing_investigation_group_pauses_the_step_without_submitting(harnes
 
 def test_a_recovered_process_rejoins_the_group(harness_factory, slug):
     harness = harness_factory([NoopTask], environment=ENVIRONMENT)
-    approval = make_approval(harness)
-    plan_id, uuid = submit(harness, spec(slug, step()), approval)
+    plan_id, uuid = submit(harness, spec(slug, step()))
+    approval = harness.plans.get(plan_id).approval_uuid
     env_uuid = extras_of(harness, uuid)["environment"]
 
     def crash():

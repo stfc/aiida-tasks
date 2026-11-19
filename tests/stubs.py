@@ -42,6 +42,7 @@ from aiida_tasks.registry import Registry, ViewRegistry
 from aiida_tasks.resolved import Derivation
 from aiida_tasks.results import Results
 from aiida_tasks.status import derive_status
+from aiida_tasks.targets import metadata_options
 from aiida_tasks.task import (
     BuildContext,
     PredictedStructure,
@@ -240,6 +241,17 @@ class NoopTask(StubTask):
         return builder
 
 
+class OptionsTask(NoopTask):
+    """A noop with scheduler options for the `janus` role, from the target config: the wallclock
+    is `value` minutes, so the step's inputs reach its options."""
+
+    id: ClassVar[str] = "stub.options.v1"
+    description: ClassVar[str] = "Adds one, with scheduler options (stub)."
+
+    def scheduler_options(self, inputs, target) -> dict[str, dict[str, Any]]:
+        return {"janus": metadata_options(target, "janus", max_wallclock_seconds=inputs.value * 60)}
+
+
 class FlagsInputs(Model):
     value: int = 1
     model: str = "model-a"
@@ -384,6 +396,7 @@ POLICY = {
             "limits": {"natoms": 200},
         },
         "stub.noop.v1@1": {"targets": ["local"], "default_target": "local"},
+        "stub.options.v1@1": {"targets": ["local"], "default_target": "local"},
         "stub.flags.v1@1": {
             "targets": ["local"],
             "default_target": "local",
@@ -479,6 +492,7 @@ class FakeExecution:
         self.live: set[str] = set(live)
         self.advanced: list[str] = []
         self.continued: list[tuple[str, list[str] | None]] = []
+        self.continue_calls: list[tuple[str, str, str]] = []
         self.stopped: list[str] = []
 
     def advance(self, plan_id: str) -> None:
@@ -492,8 +506,15 @@ class FakeExecution:
             plan_id=plan_id, state="running", steps=[], taskset_hash="", correlation_id=""
         )
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse:
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None,
+        approver_name: str,
+        approved_via: str,
+    ) -> CheckResponse:
         self.continued.append((plan_id, override_flags))
+        self.continue_calls.append((plan_id, approver_name, approved_via))
         return self.check(plan_id)
 
     def stop(self, plan_id: str) -> CheckResponse:
@@ -584,6 +605,7 @@ def build_harness(
     settings = make_settings(tmp_path, **(settings_overrides or {}))
     worker = AiiDAWorker()
     worker.run(_reset_default_user)
+    worker.run(ensure_computers)
     worker.run(ensure_investigation, INVESTIGATION)
     mp = {} if mp is None else mp
     mp_threads: list[str] = []
@@ -640,6 +662,7 @@ def build_execution_harness(
     settings = make_settings(tmp_path, **(settings_overrides or {}))
     worker = AiiDAWorker()
     worker.run(_reset_default_user)
+    worker.run(ensure_computers)
     worker.run(ensure_investigation, INVESTIGATION)
     mp = {} if mp is None else mp
     mp_threads: list[str] = []
@@ -690,6 +713,19 @@ def build_execution_harness(
         mp_threads=mp_threads,
         killed=killed,
     )
+
+
+def ensure_computers() -> None:
+    """The computers the stub targets name: `localhost` (local transport) and `scarf` (ssh)."""
+    for label, transport in (("localhost", "core.local"), ("scarf", "core.ssh")):
+        if not orm.Computer.collection.find(filters={"label": label}):
+            orm.Computer(
+                label=label,
+                hostname=label,
+                transport_type=transport,
+                scheduler_type="core.direct",
+                workdir="/tmp/aiida-tasks-test",
+            ).store()
 
 
 def ensure_investigation(slug: str = INVESTIGATION, workspace: str = "test-workspace") -> None:

@@ -9,7 +9,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from aiida_tasks.models import Issue, PlanSpec, PlanState, ResolvedStep, TaskError
+from aiida_tasks.models import (
+    ApprovalRecord,
+    Issue,
+    PlanSpec,
+    PlanState,
+    ResolvedStep,
+    TaskError,
+)
 from aiida_tasks.plans import PlanRecord
 from aiida_tasks.status import derive_plan_state
 
@@ -138,13 +145,36 @@ def check_supersedable(supersedes: str, old: PlanRecord | None, *, live: bool) -
         )
 
 
-def approved_updates(plan: PlanRecord, *, at: str, node_uuids: dict[str, str]) -> dict[str, Any]:
-    """Approval sets the time and state, and records the uuids of the structures stored for it."""
+def approved_updates(
+    plan: PlanRecord, *, at: str, node_uuids: dict[str, str], approval: ApprovalRecord
+) -> dict[str, Any]:
+    """Approval sets the time and state, records the uuids of the structures stored for it, and
+    the approval node and the approver."""
     structures = {
         key: {**entry, "node_uuid": node_uuids.get(key, entry["node_uuid"])}
         for key, entry in plan.structures.items()
     }
-    return {"state": "running", "approved_at": at, "structures": structures}
+    return {
+        "state": "running",
+        "approved_at": at,
+        "structures": structures,
+        "approval_uuid": approval.approval_uuid,
+        "approved_by": approval.approved_by,
+    }
+
+
+def reapproved_updates(
+    plan: PlanRecord, resolved: list[dict[str, Any]], approval: ApprovalRecord
+) -> dict[str, Any]:
+    """A re-approval replaces the resolved steps it covers and the current approval node and
+    approver. The plan resumes."""
+    return {
+        "resolved": resolved,
+        "approval_uuid": approval.approval_uuid,
+        "approved_by": approval.approved_by,
+        "pause_reason": None,
+        "pause_code": None,
+    }
 
 
 def structure_node_updates(plan: PlanRecord, index: int, node_uuid: str) -> dict[str, Any]:
@@ -181,12 +211,14 @@ def derived_state(plan: PlanRecord, step_states: list[str]) -> str:
 
 
 def check_continuable(plan: PlanRecord, state: str) -> None:
+    """A paused plan can continue. Without a submitted step it can only when it paused because its
+    first step differs from what was approved."""
     if state != "paused":
         raise _conflict(
             f"plan {plan.plan_id} is {state}, not paused",
             hint="continue only applies to a paused plan; check reports the pause reason",
         )
-    if last_submitted(plan) is None:
+    if last_submitted(plan) is None and plan.pause_code != "differs":
         raise _conflict(f"plan {plan.plan_id} has no submitted step to continue from")
 
 

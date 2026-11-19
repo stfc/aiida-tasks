@@ -26,6 +26,7 @@ from typing import Any, ClassVar
 from aiida import orm
 from pydantic import BaseModel
 
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import Envelope, Issue, StepOutcome, StepRef, TaskError
 from aiida_tasks.status import derive_status
 from aiida_tasks.targets import metadata_options
@@ -85,6 +86,21 @@ class WorkChainTask(Task):
     def omp_threads(self, inputs: BaseModel, role: str) -> int | None:
         """OpenMP threads per rank for `role` (becomes OMP_NUM_THREADS). Default: not set."""
         return None
+
+    def scheduler_options(
+        self, inputs: BaseModel, target: TargetConfig
+    ) -> dict[str, dict[str, Any]]:
+        """The options `build_inputs` applies, per role of `options_paths` mapped on `target`."""
+        return {
+            role: metadata_options(
+                target,
+                role,
+                omp_threads=self.omp_threads(inputs, role),
+                **self.scheduler_overrides(inputs, role),
+            )
+            for role in self.options_paths
+            if role in target.codes
+        }
 
     def require_structure(self, ctx: BuildContext) -> Any:
         if ctx.structure is None:
@@ -189,15 +205,11 @@ class WorkChainTask(Task):
         builder = self.make_builder(inputs, ctx)
         check_pinned(self.id, builder, self.pinned)
         apply_clean_workdir(self.process_class(), builder, ctx)
+        resolved = self.scheduler_options(inputs, ctx.target)
         for role, paths in self.options_paths.items():
             if role not in ctx.codes:
                 continue
-            options = metadata_options(
-                ctx.target,
-                role,
-                omp_threads=self.omp_threads(inputs, role),
-                **self.scheduler_overrides(inputs, role),
-            )
+            options = resolved[role]
             for path in paths:
                 owner = _options_namespace(builder, path)
                 if owner is None:

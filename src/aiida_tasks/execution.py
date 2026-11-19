@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -27,10 +27,13 @@ from aiida.engine.utils import instantiate_process
 from aiida.manage import manager
 from pydantic import ValidationError
 
-from aiida_tasks import guidance, investigations, lifecycle, provenance
-from aiida_tasks.config import Settings
+from aiida_tasks import approvals, guidance, investigations, lifecycle, provenance
+from aiida_tasks.config import Settings, TargetConfig
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
+    APPROVED_VIA_HTTP,
+    DEFAULT_APPROVER_NAME,
+    ApprovalRecord,
     CheckResponse,
     Issue,
     NodeRef,
@@ -42,9 +45,9 @@ from aiida_tasks.models import (
     StepStatus,
     TaskError,
 )
-from aiida_tasks.planning import evaluate_step, prediction_from_json, validation_issues
+from aiida_tasks.planning import evaluate_step, jsonable, prediction_from_json, validation_issues
 from aiida_tasks.plans import PlanRecord, PlanStore
-from aiida_tasks.policy import Policy
+from aiida_tasks.policy import LIMIT_EXCEEDED, Policy
 from aiida_tasks.provenance import TaskRecord
 from aiida_tasks.registry import Registry
 from aiida_tasks.results import Results
@@ -55,7 +58,7 @@ from aiida_tasks.structure import (
     resolve_node_structure,
     structure_from_node,
 )
-from aiida_tasks.targets import load_codes, resolve_target
+from aiida_tasks.targets import load_codes, resolve_target, step_options, transport_type
 from aiida_tasks.task import BuildContext, Prediction, StepContext, Task
 
 log = logging.getLogger(__name__)
@@ -72,6 +75,7 @@ PAUSE_NEEDS_ATTENTION: PauseCode = "needs_attention"
 PAUSE_FINGERPRINT: PauseCode = "fingerprint_changed"
 PAUSE_BLOCKED: PauseCode = "step_blocked"
 PAUSE_SUBMIT: PauseCode = "submit_failed"
+PAUSE_DIFFERS: PauseCode = "differs"
 
 
 def submit_with_extras(builder: Any, extras: dict[str, Any], runner: Any = None) -> Any:
@@ -136,6 +140,33 @@ class _Blocked(Exception):
         super().__init__(reason)
         self.reason = reason
         self.issues = issues or []
+
+
+class _Differs(Exception):
+    """A step would run differently from what was approved. The plan pauses until an approver
+    re-approves it. `found` is the list of `approvals.differences`."""
+
+    def __init__(self, found: list[dict[str, Any]]):
+        super().__init__(approvals.describe_differences(found))
+        self.found = found
+
+
+@dataclass
+class _Evaluation:
+    """A step as it would run now, with its references resolved: the loaded codes and referenced
+    nodes, the stored structure, and what `approvals.differences` compares with the approval."""
+
+    task: Task
+    model: Any
+    resolved: ResolvedStep
+    target: TargetConfig
+    codes: dict[str, Any]
+    refs: dict[str, Any]
+    struct_node: Any
+    prediction: Prediction
+    transport: str
+    options: dict[str, dict[str, Any]]
+    limit_issues: list[Issue]
 
 
 class Execution:
@@ -242,17 +273,99 @@ class Execution:
             self._sync(plan_id)
             return
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse:
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None,
+        approver_name: str = DEFAULT_APPROVER_NAME,
+        approved_via: str = APPROVED_VIA_HTTP,
+    ) -> CheckResponse:
+        """Resume a paused plan. A pause with code `differs` is also a re-approval: the next step
+        is evaluated again, a new approval node covers it and the steps after it, and the plan
+        holds the values the approver saw. Other pauses store no approval."""
         plan = self._plan(plan_id)
         steps = self._snapshot(plan)
         lifecycle.check_continuable(plan, self._derived(plan, steps))
         last = lifecycle.last_submitted(plan)
         requested = list(override_flags or [])
-        lifecycle.check_overrides(steps[last].blocking, requested, last)
-        self.plans.update(plan_id, **lifecycle.resumed_updates(plan, last, requested))
-        self.plans.add_event(plan_id, "continued", {"step": last, "overridden": requested})
+        flags_step = 0 if last is None else last
+        blocking = steps[last].blocking if last is not None else []
+        lifecycle.check_overrides(blocking, requested, flags_step)
+        updates = lifecycle.resumed_updates(plan, flags_step, requested)
+        detail: dict[str, Any] = {"step": last, "overridden": requested}
+        if plan.pause_code == PAUSE_DIFFERS:
+            index = 0 if last is None else last + 1
+            approval, resolved = self._reapprove(plan, index, approver_name, approved_via)
+            updates.update(lifecycle.reapproved_updates(plan, resolved, approval))
+            detail = {
+                "step": index,
+                "overridden": requested,
+                "approval": approval.approval_uuid,
+                "approved_by": approval.approved_by,
+                "approved_via": approval.approved_via,
+                "supersedes_approval": approval.supersedes_approval,
+            }
+        self.plans.update(plan_id, **updates)
+        self.plans.add_event(plan_id, "continued", detail)
         self.advance(plan_id)
         return self._respond(plan_id)
+
+    def _reapprove(
+        self, plan: PlanRecord, index: int, approver_name: str, approved_via: str
+    ) -> tuple[ApprovalRecord, list[dict[str, Any]]]:
+        """Store the approval that supersedes the plan's current one for steps `index` onward.
+
+        Step `index` takes the transport, options and prediction it would run with now. Each later
+        step takes its transport and options as they stand now, which need no upstream output, and
+        keeps its approved prediction. Raises TaskError 409 when step `index` cannot be evaluated
+        or breaks a policy limit: an approver cannot lift a limit.
+        """
+        try:
+            evaluation = self._evaluate(plan, index)
+        except _Blocked as blocked:
+            issues = blocked.issues or [Issue(code="step_blocked", message=blocked.reason)]
+            raise TaskError(issues, status=409) from blocked
+        if evaluation.limit_issues:
+            raise TaskError(evaluation.limit_issues, status=409)
+        resolved = list(plan.resolved)
+        resolved[index] = evaluation.resolved.model_copy(
+            update={
+                "transport": evaluation.transport,
+                "options": evaluation.options,
+                "predicted": jsonable(asdict(evaluation.prediction)),
+            }
+        ).model_dump(mode="json")
+        for later in range(index + 1, len(resolved)):
+            resolved[later] = self._with_current_resources(plan, later)
+        approval = approvals.store(
+            self.settings,
+            self.policy,
+            replace(plan, resolved=resolved),
+            covers=list(range(index, len(resolved))),
+            approved_by=approver_name,
+            approved_via=approved_via,
+            at=lifecycle.now(),
+            supersedes=plan.approval_uuid,
+        )
+        return approval, resolved
+
+    def _with_current_resources(self, plan: PlanRecord, index: int) -> dict[str, Any]:
+        """The resolved step `index` with its transport and options looked up now. A step whose
+        target or options cannot be looked up keeps its approved ones, and pauses when it is due."""
+        resolved = ResolvedStep.model_validate(plan.resolved[index])
+        try:
+            task = self._task(plan, index)
+            model = task.input_model.model_validate(resolved.inputs)
+            target = resolve_target(self.settings, resolved.target)
+            resolved = resolved.model_copy(
+                update={
+                    "transport": transport_type(target),
+                    "options": step_options(task, model, target),
+                }
+            )
+        except (TaskError, ValidationError):
+            pass
+        return resolved.model_dump(mode="json")
 
     def stop(self, plan_id: str) -> CheckResponse:
         plan = self._plan(plan_id)
@@ -475,6 +588,14 @@ class Execution:
                 detail,
             )
             return
+        except _Differs as differs:
+            self._pause(
+                plan.plan_id,
+                f"step {index} differs from what was approved: {differs}",
+                PAUSE_DIFFERS,
+                {"step": index, "differences": differs.found},
+            )
+            return
         extras = provenance.stamps(
             self.settings,
             plan,
@@ -530,12 +651,50 @@ class Execution:
         task's identity and what it recorded while building.
 
         Raises _Blocked for anything that must pause the plan, including a missing investigation
-        Group. Never submits.
+        Group, and _Differs when the step would run differently from what was approved. Never
+        submits.
         """
         try:
             investigations.get_group(plan.investigation)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        ev = self._evaluate(plan, index)
+        found = approvals.differences(
+            ev.resolved,
+            transport=ev.transport,
+            options=ev.options,
+            quantities=ev.prediction.quantities,
+            limit_issues=ev.limit_issues,
+        )
+        if found:
+            raise _Differs(found)
+
+        build = BuildContext(
+            target=ev.target, structure=ev.struct_node, codes=ev.codes, refs=ev.refs
+        )
+        try:
+            builder = ev.task.build_inputs(ev.model, build)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message if exc.issues else str(exc), exc.issues) from exc
+        except (ValueError, KeyError) as exc:
+            raise _Blocked(str(exc)) from exc
+        record = TaskRecord(
+            task_id=ev.task.id,
+            version=ev.task.version,
+            fingerprint=self.registry.fingerprint(ev.task),
+            pins=ev.task.pins,
+            recorded=build.provenance,
+        )
+        return builder, record
+
+    def _evaluate(self, plan: PlanRecord, index: int) -> _Evaluation:
+        """Step `index` as it would run now, against the real upstream outputs: references
+        resolved, structure stored, target and options looked up, prediction made and checked
+        against the policy.
+
+        Raises _Blocked when the step cannot be evaluated or fails validation. A policy limit that
+        is now exceeded is not a block: it comes back in `limit_issues`.
+        """
         step = StepSpec.model_validate(plan.spec["steps"][index])
         resolved = ResolvedStep.model_validate(plan.resolved[index])
         try:
@@ -549,6 +708,8 @@ class Execution:
         try:
             target = resolve_target(self.settings, resolved.target)
             codes = load_codes(task, target)
+            transport = transport_type(target)
+            options = step_options(task, model, target)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
 
@@ -572,27 +733,23 @@ class Execution:
         ctx = StepContext(target=target, structure=structure, upstream=self._upstream(plan, index))
         prediction, issues = evaluate_step(self.policy, task, model, ctx, resolved.target)
         errors = [i for i in issues if i.severity == "error"]
-        if prediction is None or errors:
+        limits = [i for i in errors if i.code == LIMIT_EXCEEDED]
+        blocking = [i for i in errors if i.code != LIMIT_EXCEEDED]
+        if prediction is None or blocking:
             raise _Blocked("the step no longer passes validation", errors)
-        grown = _grown_quantities(resolved, prediction)
-        if grown:
-            raise _Blocked(f"the upstream outputs changed the plan: {grown}; propose again")
-
-        build = BuildContext(target=target, structure=struct_node, codes=codes, refs=refs)
-        try:
-            builder = task.build_inputs(model, build)
-        except TaskError as exc:
-            raise _Blocked(exc.issues[0].message if exc.issues else str(exc), exc.issues) from exc
-        except (ValueError, KeyError) as exc:
-            raise _Blocked(str(exc)) from exc
-        record = TaskRecord(
-            task_id=task.id,
-            version=task.version,
-            fingerprint=self.registry.fingerprint(task),
-            pins=task.pins,
-            recorded=build.provenance,
+        return _Evaluation(
+            task=task,
+            model=model,
+            resolved=resolved,
+            target=target,
+            codes=codes,
+            refs=refs,
+            struct_node=struct_node,
+            prediction=prediction,
+            transport=transport,
+            options=options,
+            limit_issues=limits,
         )
-        return builder, record
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the
@@ -746,17 +903,6 @@ def _verdict(snap: _Step) -> tuple[str, str | None]:
 
 def _pause_code(raw: str) -> str:
     return PAUSE_NEEDS_ATTENTION if raw == "needs_attention" else PAUSE_FLAGS
-
-
-def _grown_quantities(approved: ResolvedStep, prediction: Prediction) -> str | None:
-    """A message naming each quantity that now exceeds its approved value, or None."""
-    before = approved.predicted.get("quantities", {})
-    grown = [
-        f"{name} is now {value:g}, but {before[name]:g} was approved"
-        for name, value in prediction.quantities.items()
-        if name in before and value > before[name]
-    ]
-    return "; ".join(grown) or None
 
 
 def _failed_flags(step: _Step) -> list[str]:

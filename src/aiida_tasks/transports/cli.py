@@ -2,8 +2,9 @@
 
 `serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi` and `mcp` run in
 this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt and
-refuse to run without one. Output is JSON on stdout for scripts (`--pretty` indents it;
-`doctor --pretty` prints a table). Errors are JSON on stderr with exit code 1.
+refuse to run without one; `approve` and `continue` then ask for the approver's name. Output is
+JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table). Errors are
+JSON on stderr with exit code 1.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from pydantic import BaseModel, ValidationError
 from aiida_tasks.auth import Tokens, generate_token, hash_token, load_tokens
 from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
 from aiida_tasks.models import (
+    APPROVED_VIA_CLI,
+    DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
     InvestigationSpec,
@@ -51,7 +54,7 @@ def make_client(settings: Settings, token: str) -> Any:
     """A `TasksClient` for the configured base URL. Tests replace this factory."""
     from aiida_tasks.client import TasksClient
 
-    return TasksClient(settings.base_url, token)
+    return TasksClient(settings.base_url, token, via=APPROVED_VIA_CLI)
 
 
 @click.group()
@@ -340,8 +343,13 @@ def what_changed(ctx: click.Context, investigation: str, after_seq: int, limit: 
 @click.argument("plan_id")
 @click.pass_context
 def approve(ctx: click.Context, plan_id: str) -> None:
-    """Approve a proposed plan (prompts for the approver token)."""
-    _run(ctx, "approver", lambda client: client.approve(plan_id))
+    """Approve a proposed plan (prompts for the approver token and your name)."""
+    _run(
+        ctx,
+        "approver",
+        lambda client, name: client.approve(plan_id, approver_name=name),
+        named=True,
+    )
 
 
 @main.command("continue")
@@ -349,9 +357,15 @@ def approve(ctx: click.Context, plan_id: str) -> None:
 @click.option("--override", "override_flags", multiple=True, help="Flag to override (repeatable).")
 @click.pass_context
 def continue_plan(ctx: click.Context, plan_id: str, override_flags: tuple[str, ...]) -> None:
-    """Continue a plan paused on flags (prompts for the approver token)."""
+    """Continue a paused plan (prompts for the approver token and your name). On a pause because
+    a step differs from what was approved, this approves it again under your name."""
     flags = list(override_flags) or None
-    _run(ctx, "approver", lambda client: client.continue_(plan_id, override_flags=flags))
+    _run(
+        ctx,
+        "approver",
+        lambda client, name: client.continue_(plan_id, override_flags=flags, approver_name=name),
+        named=True,
+    )
 
 
 @main.command()
@@ -580,17 +594,30 @@ def _prompt_approver_token() -> str:
     return value
 
 
-def _run(ctx: click.Context, principal: str, call: Callable[[Any], Any]) -> None:
-    """Call the API with the principal's token, print the result, exit 1 on a TaskError."""
+def _prompt_approver_name() -> str:
+    """Ask who is approving. Free text until accounts exist; empty keeps the default."""
+    name = click.prompt("approver name", default=DEFAULT_APPROVER_NAME).strip()
+    return name or DEFAULT_APPROVER_NAME
+
+
+def _run(
+    ctx: click.Context, principal: str, call: Callable[..., Any], *, named: bool = False
+) -> None:
+    """Call the API with the principal's token, print the result, exit 1 on a TaskError.
+
+    With `named`, `call` also takes the approver's name, asked for after the token."""
+    name = None
     if principal == "approver":
         token_value = _prompt_approver_token()
+        if named:
+            name = _prompt_approver_name()
         settings = _settings(ctx)
     else:
         settings = _settings(ctx)
         token_value = _tokens(settings).agent
     client = make_client(settings, token_value)
     try:
-        result_value = call(client)
+        result_value = call(client, name) if named else call(client)
     except TaskError as exc:
         click.echo(_dumps({"errors": exc.issues}, ctx), err=True)
         ctx.exit(1)
