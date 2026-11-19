@@ -27,7 +27,7 @@ Do the steps in order. Each ends on a criterion.
 3. **Session.** `session-start SLUG --harness NAME --harness-version V --model M --skill aiida-tasks=1
    --mcp aiida-tasks=V --goal "..."` / `session_start`. Done when you hold the `session_id`. Pass it to
    every call that takes one. A session closes on its own after it has been idle too long; if a call says
-   `session_ended`, start a new one.
+   `session_ended`, start a new one. A closed session can still take its transcript (step 10), once.
 4. **Search.** `search [QUERY]` / `search_tasks`. Read each task's `usage`, `input_schema`, `examples`,
    `targets` and `unavailable`. Done when every step you plan uses a listed task, its exact `version`, and a
    target that is not unavailable. Use only inputs the schema lists.
@@ -41,25 +41,32 @@ Do the steps in order. Each ends on a criterion.
    sizes, notes. Done when you have told them that they must open it and approve. Then wait. Approval needs
    the approver token, which only the person holds: you never `approve`, `continue` or `stop`, and you never
    ask for or pass that token.
-7. **Follow.** `what-changed SLUG --after N` / `what_changed`: start at `0`, then pass the reply's
-   `next_after` as the next `after`. It returns every event of the investigation in order: plan, session and
+7. **Follow.** `what-changed SLUG --after N --session SESSION_ID` / `what_changed`: start at `0`, then pass
+   the reply's `next_after` as the next `after`. Always pass the session id: polling with it keeps your session
+   from timing out while a long run goes on. It returns every event of the investigation in order: plan, session and
    investigation events. `check PLAN_ID` / `check` gives one plan's state and its `next_actions`; do what they
    say. Done when the plan is `finished`, `failed` or `stopped`.
 8. **Pauses.** A paused plan waits for a person. Read `pause_code` and `pause_reason`, tell the person, and
    wait.
-   - `differs`: a later step would run differently from what was approved (another transport or scheduler
-     options, a larger predicted size, or a limit now exceeded). The person approves the new values with
-     `continue`, which stores a new approval. When a limit is exceeded, propose again instead.
+   - `differs`: a later step would run differently from what was approved (another transport, computer,
+     code or scheduler options, a larger predicted size, or a limit now exceeded). The `paused` event lists
+     each difference. The person approves that step as it now stands with `continue`, which stores a new
+     approval for it; later steps keep their approved values and pause in turn if they differ. If what
+     differs changed meanwhile, `continue` is refused (`differences_changed`): `check` the plan, show the
+     person the new differences and let them continue again. When a limit is exceeded, propose again instead.
    - `flags`: the person decides whether the failed flags are acceptable.
    - `fingerprint_changed`, `step_blocked`: propose again with `supersedes`.
 9. **Results.** `result UUID` / `get_result`. Done when every number you will quote comes from an envelope or
    a stored node you read in this session.
 10. **End.** Write the session as JSONL, one `{"role", "content", "tool"?}` per line, then
     `session-end SESSION_ID --transcript FILE` / `session_end`. The service shortens long tool output and
-    removes known secrets before it stores the transcript. Done when the reply shows `state: ended`.
+    removes known secrets (and any pasted approver token) before it stores the transcript, and caps every
+    message, so summarise very long output yourself. Done when the reply shows `state: ended`. If the idle
+    timeout closed the session first, call `session_end` with the transcript anyway: it is stored once.
 
 When the goal is reached, `update-investigation SLUG --status done`. A status is a label for readers, not a
-record.
+record. To archive an investigation (`verdi archive create --groups investigation/SLUG`), wait until its
+processes have finished: the export needs sealed processes and refuses a running one.
 
 ## Citing
 

@@ -233,7 +233,19 @@ Or approve in a shell on the VM:
 docker compose -f deploy/docker-compose.yml exec service aiida-tasks approve <plan_id>
 ```
 
-Continue a paused plan or stop one the same way (`continue`, `stop`).
+Continue a paused plan or stop one the same way (`continue`, `stop`). `continue` on a `differs` pause approves
+the paused step as it now stands; if what differs changed since you looked, it is refused with
+`differences_changed`, and you run `check` and continue again. Later steps that differ pause in their turn.
+
+## Archive an investigation
+
+```bash
+docker compose -f deploy/docker-compose.yml exec service verdi -p aiida-tasks archive create --groups investigation/<slug> /tmp/<slug>.aiida
+docker compose -f deploy/docker-compose.yml cp service:/tmp/<slug>.aiida .
+```
+
+`verdi archive create` needs sealed processes, so run it once the investigation's processes have finished. A step
+still running is not sealed, and the export refuses.
 
 ## Compute slots and the MD core budget
 

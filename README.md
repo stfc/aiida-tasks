@@ -31,9 +31,10 @@ The `aiida-tasks` console script (`aiida_tasks.transports.cli:main`):
 The config is read from `--config`, then `$AIIDA_TASKS_CONFIG`, then `~/.config/aiida-tasks/config.yaml`.
 `src/aiida_tasks/presets/config.example.yaml` and `policy.example.yaml` show every key. In brief:
 
-- `workspace` (required) names the deployment in provenance stamps. `policy_mode` is `locked` (default) or
-  `open`; Phase 1 approves every plan in both. `approver_token_sha256` (required) is the SHA-256 of the approver
-  token. `session_idle_timeout` (seconds, default 86400) ends idle agent sessions, `transcript_max_tool_output`
+- `workspace` (required) names the deployment in provenance stamps. `policy_mode` is `locked`, the only
+  mode built (`open` is rejected at load); every plan is approved. `approver_token_sha256` (required) is the SHA-256
+  of the approver token; the placeholder of all zeros matches nothing, and a hash set by hand must be of a
+  high-entropy token. `session_idle_timeout` (seconds, default 86400) ends idle agent sessions, `transcript_max_tool_output`
   (bytes, default 4096) cuts long tool output in stored transcripts, and `environment_packages` adds
   distributions to the environment record.
 - `targets`: one entry per compute place, with its `computer`, a `codes` map from role name to AiiDA code
@@ -48,11 +49,14 @@ Work is organised as workspace (the AiiDA profile) > investigation (a Group `inv
 (a stored record of one agent run) > plan > processes. Every process carries the stamps `workspace`,
 `investigation`, `session`, `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`, `fingerprint`,
 `approval`, `policy_mode`, `trust`, `note`, `protocol`, `overrides`, `clean_workdir`, `pins` and `environment`.
-An approval stores an immutable node (spec, resolved steps, policy, approver name and route). A step that
-would run differently from what was approved (another transport or scheduler options, a larger predicted
-size, a limit now exceeded) pauses with `differs` until the person continues, which stores a new approval.
+An approval stores an immutable node (spec, resolved steps with computer and code identity, policy, approver
+name and route). A step that would run differently from what was approved (another transport, computer, code or
+scheduler options, a larger predicted size, a limit now exceeded) pauses with `differs` until the person
+continues, which stores a new approval for that step only: later steps keep their approved values and pause in
+turn if they differ, and a `continue` whose differences changed since they were shown is refused.
 The environment record (installed versions, lock hash, image digest, task set) is stored once per distinct
-environment. `verdi archive create --groups investigation/<slug>` exports the whole record. Results are cited
+environment. `verdi archive create --groups investigation/<slug>` exports the whole record, once the processes have
+finished (it needs sealed processes). Results are cited
 as `[[aiida:<uuid>]]`; views are for display and not citable. See `docs/provenance.md`.
 
 Agents get the workflow from the runtime skill: `aiida-tasks skill --install ~/.agents/skills`.

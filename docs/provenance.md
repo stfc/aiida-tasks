@@ -27,8 +27,9 @@ workspace       the AiiDA profile (config: workspace)
   approvals and the stamped processes.
 - A **session** is one agent run. The service creates the id (`session_start`, the node uuid), and the client
   passes it on its calls. A session ends with `session_end`, or by the reconciler after `session_idle_timeout`
-  seconds without a call that carried its id (`propose_run`, `create_investigation`, `update_investigation`).
-  An ended session is not reused.
+  seconds without a call that carried its id (`propose_run`, `create_investigation`, `update_investigation`,
+  `what_changed`). A long wait should poll `what_changed` with the session id. An ended session is not reused,
+  except that a session the timeout closed can still receive its transcript, once.
 - A **plan** is what a person approves. Approving it approves every step as shown, with a new approval when a
   step differs (below).
 - `correlation_id` traces one request chain. It is not a session id.
@@ -69,7 +70,7 @@ Every submitted process gets these extras before the broker sees it (`provenance
 | `correlation_id` | the plan's correlation id |
 | `task_id`, `task_version`, `fingerprint` | the task, its version and its fingerprint at submit |
 | `approval` | uuid of the approval node that covers this step |
-| `policy_mode` | `locked` or `open` |
+| `policy_mode` | `locked` (the only mode in Phase 1) |
 | `trust` | `registered` (the only value in Phase 1) |
 | `note` | the step's why note, or null |
 | `protocol` | the protocol name the task built from, null when it has none |
@@ -78,7 +79,10 @@ Every submitted process gets these extras before the broker sees it (`provenance
 | `pins` | the task's declared pins (for example the SSSP family and the QE pinned inputs) |
 | `environment` | uuid of the environment node |
 
-The process, its environment node and its approval node are added to the investigation Group at submit.
+The process is recorded in the plan first. It, its environment node and its approval node then join the
+investigation Group, and every advance repeats the join for the latest process, so a Group lost mid-submission
+pauses the plan without orphaning or resubmitting the process. A step is never submitted without an approval
+node.
 
 A why note is optional in the plan and sits outside the task fingerprint. The runtime skill always asks for
 one. Defaults a task holds as pins or applies itself are released physics (plugin code plus the pinned
@@ -89,13 +93,16 @@ must come from a stored node.
 
 Approval is by a person, through a route an agent cannot reach: the approval page (`/approve/<plan_id>`) or
 `aiida-tasks approve`, which reads the approver token with `getpass` and refuses without a terminal. The server
-keeps only `approver_token_sha256`, so no plaintext approver token exists on it. Details are in `handoff.md`
-section 4.2.
+keeps only `approver_token_sha256`, so no plaintext approver token exists on it. `init` creates no token: the
+operator runs `aiida-tasks approver-token` in a terminal (it refuses unless stdout is one), and until then the
+config holds a placeholder hash that nothing matches. A hand-set hash must be of a high-entropy token. Details are
+in `handoff.md` section 4.2.
 
-Each approval stores an immutable `orm.Dict` and adds it to the Group, before the plan is marked approved. It
+Each approval stores an immutable `orm.Dict` and adds it, with the structure nodes created at approval, to the
+Group, before the plan is marked approved, so the structure of a step that never runs is archived too. It
 holds `plan_id`, `investigation`, `correlation_id`, `session_id`, `workspace`, the approved `spec`, the
-`steps` it covers, the `resolved` steps (with target, transport type and scheduler options per role, and the
-predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_nodes` created at approval, the
+`steps` it covers, the `resolved` steps (with target, transport type, the computer's label and uuid, the code uuid
+per role, scheduler options per role, the step's note and the predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_nodes` created at approval, the
 `policy` as it stood and `policy_mode`, `approved_by`, `approved_via` and `at`. Its extras are
 `aiida_tasks_kind: "approval"`, `plan_id` and `investigation`.
 
@@ -103,12 +110,18 @@ predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_n
 - `approved_via` is `cli`, `approve_page` or `http`. A client states it in the `X-Aiida-Tasks-Client` header. It
   is a label for the record, not an authentication.
 - **Re-approval.** Before a step is submitted, the service evaluates it again against the real upstream
-  outputs. It pauses with `pause_code: differs` when the target's transport type or the scheduler options
-  differ from the approved ones, when a predicted quantity is larger than the approved one, or when a policy
-  limit is now exceeded. Filling in a step reference does not count as a difference. A smaller prediction does
-  not either. `continue` on that pause stores a **new approval node** for the remaining steps, with a
-  `supersedes_approval` extra naming the previous one, and later processes carry the new uuid in `approval`. A
-  limit that is exceeded cannot be approved: the plan must be proposed again.
+  outputs. It pauses with `pause_code: differs` when the target's transport type or computer (label or uuid),
+  the code of any role (uuid) or the scheduler options differ from the approved ones, when a predicted quantity
+  is larger than the approved one, or when a policy limit is now exceeded. Filling in a step reference does not
+  count as a difference. A smaller prediction does not either. `continue` on that pause re-approves the
+  **paused step only**: the approver is shown the differences in the `paused` event, and `continue` evaluates
+  the step again and is refused (409 `differences_changed`, the plan paused again with the new differences)
+  when they are no longer the ones shown. Otherwise it stores a **new approval node** with a
+  `supersedes_approval` extra naming the previous one. The new node covers the paused step and those after it,
+  but later steps keep the values they were approved with, so each is evaluated when due and pauses with its
+  own `differs` if it differs. Processes carry the uuid of the approval they ran under in `approval`. A limit
+  that is exceeded cannot be approved: the plan must be proposed again, or the operator raises the limit and
+  the approver checks and continues.
 
 ## Environment record
 
@@ -117,7 +130,13 @@ predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_n
 entry point, `Settings.environment_packages`, their direct requirements, and the requirements of those that
 are AiiDA plugins; an editable install adds `editable: true` and a `source_sha256` of its source tree);
 `lock_sha256` (the file named by `AIIDA_TASKS_LOCK_PATH`); `image_digest` (`AIIDA_TASKS_IMAGE_DIGEST`); and
-`taskset_hash`. A missing lock or digest is null, and a missing digest logs a warning.
+`taskset_hash`. A missing lock or digest is null, and a missing digest logs a warning. An editable install's
+`source_sha256` covers source-like files only (`*.py`, `*.toml`, `*.yaml`, `*.yml`, `*.json`, `*.cfg`, `*.html`,
+`*.md`) and skips `build`, `dist` and `*.egg-info`.
+
+The record is computed in the service process. The daemon runs the processes but does not compute it, so the
+service and the daemon must run the same image; the compose stack uses one image for both. A daemon on another
+image would leave the record describing software the processes did not run on.
 
 It is stored as one `orm.Dict` per distinct record (an `env_hash` extra is the sha256 of its canonical JSON)
 and reused by every process. `uv.lock` is the single source of truth for versions: the images install from it
@@ -133,22 +152,36 @@ versions, goal), plus `started_at`, `workspace` and `investigation`. Skill and M
 
 `session_end` takes an optional transcript: JSONL with one `{role, content, tool?}` per line, or plain text. It
 is redacted, stored as a `SinglefileData` in the Group, and its uuid goes in the session's `transcript` extra.
-Redaction, version 1:
+A session that the idle timeout closed can still receive its transcript, once: `session_end` with a transcript
+stores it, sets the extra and records a `session_ended` event with the transcript. A client-ended session, or one
+that already has a transcript, is a 409. Request text is bounded (a 422 over the limit): the transcript at 20
+million characters, a goal at 10,000, a step note at 5,000, and the harness, model, skill and MCP names and
+values at 200.
+
+Redaction, version 1, reads the transcript line by line. A line that parses as a message object is redacted and
+capped structurally. Any other line is text: secrets are replaced and the line is capped.
 
 - Tool-role content over `transcript_max_tool_output` bytes (default 4096) keeps its first and last five
-  lines, is cut to about that size, and gains `[truncated, N bytes]` with N the original size.
-- Known secret values are replaced with `[REDACTED:<name>]`: the agent token, and the value of every
-  environment variable whose name ends in `_TOKEN`, `_KEY` or `_SECRET` or contains `PASSWORD`. Values shorter
-  than 8 characters are never replaced.
-- Plain text only gets the secret replacement.
+  lines, is cut to about that size, and gains `[truncated, N bytes]` with N the original size. Content that is
+  not a string is measured by its JSON size. Text inside list-of-blocks content, and inside nested
+  `tool_result` blocks, is cut the same way, and any other oversized block becomes the marker.
+- Every other message, its `tool_calls` and every text line is capped at four times that size, so no single
+  message is unbounded.
+- Known secret values are replaced with `[REDACTED:<name>]`, raw and JSON-escaped: the agent token, and the
+  value of every environment variable whose name ends in `_TOKEN`, `_KEY` or `_SECRET` or contains `PASSWORD`.
+  Values shorter than 8 characters are never replaced.
+- Any substring of `[A-Za-z0-9_-]` at least 32 long whose SHA-256 is the approver token's hash is replaced with
+  `[REDACTED:APPROVER_TOKEN]`, so a pasted approver token does not reach a transcript.
+- Invalid surrogate characters become `?`.
 
 This is not a secret scanner. A secret the service does not know passes through. A scan on export is planned
 for Phase 5.
 
 ## Following an investigation
 
-`what_changed(investigation, after_seq)` returns every event of the investigation with `seq` above the cursor,
-in order, and `next_after` for the next call. Events are plan events (`proposed`, `approved`, `submitted`,
+`what_changed(investigation, after_seq, limit, session_id)` returns every event of the investigation with `seq`
+above the cursor, in order, and `next_after` for the next call. An optional `session_id` counts as activity, so
+polling with it keeps the session from timing out. Events are plan events (`proposed`, `approved`, `submitted`,
 `paused`, `continued`, `state_changed`, ...) and the events that have no plan: `investigation_created`,
 `investigation_updated`, `session_started` and `session_ended`. The cursor is the global `seq`, not a
 timestamp. A client merges events for display if it wants a state view.
@@ -176,11 +209,13 @@ The archive then holds the group and its extras, the stamped processes with thei
 default link traversal), the approval nodes, the session records, the transcripts and the environment node,
 with all extras. Importing it elsewhere merges by uuid. `plans.sqlite` is not exported.
 
+`verdi archive create` needs sealed processes, so archive an investigation once its processes have finished. A
+plan still running has unsealed processes in the Group, and the export refuses.
+
 ## Not in Phase 1
 
-- `open` mode. `policy_mode: open` is accepted in the config and stamped, and `capabilities` reports
-  `core.local` as `auto` for it, but the service still requires approval of every plan. Agents may only propose
-  registered tasks (`trust` is always `registered`).
+- `open` mode. `policy_mode: open` is rejected at load ("open mode arrives in a later phase"), and `capabilities`
+  reports `plan` for every transport. Agents may only propose registered tasks (`trust` is always `registered`).
 - Investigation notebook, backlinks, linter and notebook snapshots (Phase 2).
 - WorkGraph composition, snippets with declared inputs, ephemeral runs (Phase 3).
 - Session containers, patch snapshots of changed code, images built by digest (Phase 4).
