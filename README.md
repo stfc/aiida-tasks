@@ -1,10 +1,10 @@
 # aiida-tasks (prototype)
 
 Plan, approve and run AiiDA task chains for LLM agents. Tasks so far: MACE single point, relaxation, MD and
-phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`), MD-EXAFS (`exafs.ensemble.v1`)
+phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`), MD-EXAFS (`exafs.ensemble.v1`, with `exafs.chir.v1` for a stored chi(R) at other Fourier parameters)
 and Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`), and operator-registered scripts
 (`script.shell.v1`). Design and the current contract:
-`docs/handoff.md`. Contributor rules: `AGENTS.md`.
+`docs/handoff.md`. What is recorded about a run: `docs/provenance.md`. Contributor rules: `AGENTS.md`.
 VM bring-up, targets and policy: `deploy/README.md`.
 
 ## Commands
@@ -14,8 +14,13 @@ The `aiida-tasks` console script (`aiida_tasks.transports.cli:main`):
 | Command | Who | What |
 |---|---|---|
 | `serve` | operator | HTTP API, approval page, `/mcp` and the reconciler (`--host`, `--port`, TLS flags). |
-| `search [QUERY]`, `propose FILE`, `check PLAN_ID`, `list [--active]`, `result UUID`, `view UUID NAME` | agent | Through the HTTP API with the agent token. |
-| `approve PLAN_ID`, `continue PLAN_ID [--override FLAG]`, `stop PLAN_ID` | approver | Through the HTTP API. Prompt for the approver token and refuse to run without a terminal. |
+| `capabilities` | agent | Workspace, policy mode, allowed actions, approval rule per transport type, limits. |
+| `create-investigation SLUG [--goal]`, `list-investigations`, `get-investigation SLUG`, `update-investigation SLUG [--goal] [--status]` | agent | Investigations: the named record that groups sessions, plans and results. |
+| `session-start INVESTIGATION --harness H [--model] [--skill NAME=VERSION] [--mcp NAME=VERSION]`, `session-end SESSION_ID [--transcript FILE]` | agent | Start a session (prints its `session_id`) and end it, storing a redacted transcript. |
+| `search [QUERY]`, `propose FILE [--investigation] [--session]`, `check PLAN_ID`, `list [--active]`, `result UUID`, `view UUID NAME` | agent | Through the HTTP API with the agent token. |
+| `events [--plan ID] [--after SEQ]`, `what-changed INVESTIGATION [--after SEQ]` | agent | The event log from a cursor: everything, one plan, or one investigation. |
+| `approve PLAN_ID`, `continue PLAN_ID [--override FLAG]`, `stop PLAN_ID` | approver | Through the HTTP API. Prompt for the approver token with `getpass` and refuse to run without a terminal. `approve` and `continue` also ask for the approver's name. |
+| `skill [--install DIR]` | agent client | Prints the runtime skill for agents (`src/aiida_tasks/skills/aiida-tasks/SKILL.md`), or writes `DIR/aiida-tasks/SKILL.md`. |
 | `mcp` | agent client | The agent tools over stdio, proxying to the HTTP API. |
 | `token generate` | operator | Creates the agent token file (0600) if missing. |
 | `approver-token [--config FILE]` | operator | Makes an approver token, prints it once with its `approver_token_sha256` line, and with `--config` writes the hash into that file. The server stores only the hash. |
@@ -26,16 +31,38 @@ The `aiida-tasks` console script (`aiida_tasks.transports.cli:main`):
 The config is read from `--config`, then `$AIIDA_TASKS_CONFIG`, then `~/.config/aiida-tasks/config.yaml`.
 `src/aiida_tasks/presets/config.example.yaml` and `policy.example.yaml` show every key. In brief:
 
+- `workspace` (required) names the deployment in provenance stamps. `policy_mode` is `locked` (default) or
+  `open`; Phase 1 approves every plan in both. `approver_token_sha256` (required) is the SHA-256 of the approver
+  token. `session_idle_timeout` (seconds, default 86400) ends idle agent sessions, `transcript_max_tool_output`
+  (bytes, default 4096) cuts long tool output in stored transcripts, and `environment_packages` adds
+  distributions to the environment record.
 - `targets`: one entry per compute place, with its `computer`, a `codes` map from role name to AiiDA code
-  label, flat scheduler `resources` (`default` or per role) and `max_concurrent`.
+  label, flat scheduler `resources` (`default` or per role), `max_concurrent` and `clean_workdir` (default
+  true: remove the remote work directory after a step).
 - `policy_path`: `tasks` keyed `task_id@version`, each with `targets`, `default_target`, `limits` on named
   quantities and `allow` lists for allowlisted fields. A task version with no entry cannot run.
+
+## Provenance
+
+Work is organised as workspace (the AiiDA profile) > investigation (a Group `investigation/<slug>`) > session
+(a stored record of one agent run) > plan > processes. Every process carries the stamps `workspace`,
+`investigation`, `session`, `plan_id`, `step`, `correlation_id`, `task_id`, `task_version`, `fingerprint`,
+`approval`, `policy_mode`, `trust`, `note`, `protocol`, `overrides`, `clean_workdir`, `pins` and `environment`.
+An approval stores an immutable node (spec, resolved steps, policy, approver name and route). A step that
+would run differently from what was approved (another transport or scheduler options, a larger predicted
+size, a limit now exceeded) pauses with `differs` until the person continues, which stores a new approval.
+The environment record (installed versions, lock hash, image digest, task set) is stored once per distinct
+environment. `verdi archive create --groups investigation/<slug>` exports the whole record. Results are cited
+as `[[aiida:<uuid>]]`; views are for display and not citable. See `docs/provenance.md`.
+
+Agents get the workflow from the runtime skill: `aiida-tasks skill --install ~/.agents/skills`.
 
 ## Status
 
 Built and unit-tested (in containers, in-process SQLite AiiDA profile, stub and fake FEFF): kernel (task and
-view registries, targets, policy, planning, lifecycle, execution, results, the API facade, reconciler), the three
-tasks, the `series` view, HTTP with the approval page, MCP, CLI, compute presets and the compose stack.
+view registries, targets, policy, planning, lifecycle, execution, results, the API facade, reconciler), the tasks,
+the `series` view, investigations, sessions, approval nodes, stamps and the environment record, HTTP with the
+approval page, MCP, CLI, compute presets and the compose stack.
 
 **Not yet run anywhere:** the compose stack against a real RabbitMQ, Postgres and daemon; a real containerised
 janus/MACE run; a real FEFF run (the FEFF binary shipped with xraylarch is x86_64 only, so an amd64 VM is
@@ -43,9 +70,10 @@ needed); a Quantum ESPRESSO run through the service (`pw.x` has run by hand in t
 
 ## Dependencies
 
-Released versions only, eventually. Until aiida-mlip 0.6 and aiida-feff 0.1.0a2 are released, the images are
-built from local checkouts of aiida-mlip `main` and aiida-feff `agent-api` (`make build`, `deploy/README.md`).
-Nothing is installed on the host; everything runs in containers.
+Released versions only, eventually. `uv.lock` is the single source of installed versions, and both images install
+from it. Until aiida-mlip 0.6, aiida-feff and md-exafs are released, they are interim path sources in
+`pyproject.toml`, built from local checkouts (`make build`, `deploy/README.md`), so the lock names no version for
+them. Nothing is installed on the host; everything runs in containers.
 
 ## Tests
 
