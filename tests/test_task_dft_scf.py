@@ -183,6 +183,16 @@ def test_build_uses_the_family_pseudos_and_cutoffs(fe_family, pw_code):
     assert parameters["SYSTEM"]["ecutrho"] == pytest.approx(CUTOFFS_RY["cutoff_rho"])
 
 
+def test_build_records_the_protocol_and_the_pseudo_overrides(fe_family, pw_code):
+    ctx = BuildContext(target=_target(), structure=_stored_structure(), codes={"pw": pw_code})
+    DftScfTask().build_inputs(_inputs(), ctx)
+
+    assert ctx.provenance["protocol"] == "balanced"
+    overrides = ctx.provenance["overrides"]
+    assert overrides["pw"]["parameters"]["SYSTEM"]["ecutwfc"] > 0
+    assert overrides["pw"]["pseudos"]["Fe"].uuid == fe_family.get_pseudo("Fe").uuid
+
+
 def test_build_leaves_the_parallel_layout_to_the_target(fe_family, pw_code):
     target = _target({"default": {"num_machines": 1, "num_mpiprocs_per_machine": 4}})
     builder = _build(_stored_structure(), pw_code, target)

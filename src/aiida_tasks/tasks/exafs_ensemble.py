@@ -475,6 +475,7 @@ class ExafsEnsembleTask(Task):
             inputs.sample_interval,
             inputs.step_ids,
         )
+        ctx.record(protocol=inputs.protocol, overrides={"parameters": {}, "workchain": {}})
         builder = get_builder_from_protocol(
             ctx.codes["feff"],
             trajectory=node,

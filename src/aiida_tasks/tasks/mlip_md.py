@@ -252,6 +252,14 @@ class MlipMdTask(MlipTask):
                 "stats-file": STATS_FILE,
             }
         )
+        ctx.record(
+            protocol=None,
+            overrides={
+                "ensemble": inputs.ensemble,
+                "timestep": inputs.timestep,
+                "traj_every": _traj_every(inputs),
+            },
+        )
         return builder
 
     def run_flag_values(self, node: Any) -> dict[str, bool | None]:

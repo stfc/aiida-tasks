@@ -183,6 +183,15 @@ def _build(task: WorkChainTask, code, structure, inputs=None, roles=("a", "b")):
     return task.build_inputs(inputs or FakeInputs(), ctx)
 
 
+def test_protocol_builder_records_the_protocol_and_the_overrides_it_was_given(code, structure):
+    overrides = {"first": {"parameters": {"SYSTEM": {"ecut": 30.0}}}}
+    ctx = BuildContext(target=_target(), structure=structure, codes={"a": code, "b": code})
+    FakeChainTask().build_inputs(FakeInputs(overrides=overrides), ctx)
+
+    assert ctx.provenance == {"protocol": "fast", "overrides": overrides}
+    assert ctx.provenance["overrides"] is not overrides
+
+
 def test_scheduler_options_reach_every_path_of_every_role(code, structure):
     inputs = FakeInputs(wallclock=1200, threads=3)
     builder = _build(FakeChainTask(), code, structure, inputs)

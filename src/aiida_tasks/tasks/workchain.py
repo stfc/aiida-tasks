@@ -160,7 +160,8 @@ class WorkChainTask(Task):
         role missing from `ctx.codes` (unmapped optional role) is not passed. `structure_arg` is
         the keyword for `ctx.structure` (None: the plugin takes none). Containers in `overrides`
         and `kwargs`, and mutable defaults of arguments left out, are copied so the plugin cannot
-        mutate state shared between builds.
+        mutate state shared between builds. The protocol and the overrides as given are recorded
+        in `ctx.provenance`.
 
         Raises:
             TaskError: `unknown_override`, when the plugin warns about an unrecognised override.
@@ -174,6 +175,8 @@ class WorkChainTask(Task):
             call[structure_arg] = self.require_structure(ctx)
         call["protocol"] = protocol
         call["overrides"] = None if overrides is None else _copy_containers(dict(overrides))
+        recorded = None if overrides is None else _copy_containers(dict(overrides))
+        ctx.record(protocol=protocol, overrides=recorded)
         factory = process_class.get_builder_from_protocol
         for name, default in _mutable_defaults(factory).items():
             call.setdefault(name, default)

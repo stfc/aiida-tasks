@@ -73,6 +73,11 @@ class StepContext:
     upstream: dict[int, Prediction] = field(default_factory=dict)
 
 
+#: What `BuildContext.record` accepts: the protocol a task built from (None when it has none) and
+#: the overrides it applied on top of it. See `provenance.stamps` for their shapes.
+RECORDED = ("protocol", "overrides")
+
+
 @dataclass
 class BuildContext:
     """Services the kernel hands to `build_inputs` so the task stays pure.
@@ -82,12 +87,25 @@ class BuildContext:
     codes: role -> loaded AbstractCode, for the roles in `Task.code_roles` on this target.
     refs: input field name -> real upstream node, for fields given as a StepRef or NodeRef.
     target: the resolved target; resources come from `target.resources`.
+    provenance: what the task recorded through `record` while building, stamped on the process.
     """
 
     target: TargetConfig
     structure: Any = None
     codes: dict[str, Any] = field(default_factory=dict)
     refs: dict[str, Any] = field(default_factory=dict)
+    provenance: dict[str, Any] = field(default_factory=dict)
+
+    def record(self, **provenance: Any) -> None:
+        """Merge `provenance` into `self.provenance`. The accepted names are `RECORDED`.
+
+        Raises:
+            ValueError: A name outside `RECORDED`.
+        """
+        unknown = sorted(set(provenance) - set(RECORDED))
+        if unknown:
+            raise ValueError(f"cannot record {unknown}; the recordable names are {list(RECORDED)}")
+        self.provenance.update(provenance)
 
 
 class Task(ABC):

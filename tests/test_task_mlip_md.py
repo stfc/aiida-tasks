@@ -340,6 +340,22 @@ def test_build_inputs_writes_defaults_explicitly(
     assert md["stats-every"] == 7
 
 
+def test_build_inputs_records_the_defaults_it_used(
+    aiida_localhost, aiida_code_installed, dummy_model
+):
+    code = aiida_code_installed(default_calc_job_plugin="mlip.md")
+    ctx = BuildContext(
+        target=TARGET,
+        structure=StructureData(ase=bulk("Si", "diamond", a=5.43)),
+        codes={"janus": code},
+    )
+    MlipMdTask().build_inputs(_inputs(steps=1000, ensemble="npt", timestep=0.5), ctx)
+    assert ctx.provenance == {
+        "protocol": None,
+        "overrides": {"ensemble": "npt", "timestep": 0.5, "traj_every": 7},
+    }
+
+
 def test_build_inputs_needs_the_stored_structure(
     aiida_localhost, aiida_code_installed, dummy_model
 ):

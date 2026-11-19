@@ -294,6 +294,10 @@ class TestBuildInputs:
         builder = ExafsEnsembleTask().build_inputs(inputs, ctx)
 
         assert builder.step_ids.get_list() == [10, 30, 50]
+        assert ctx.provenance == {
+            "protocol": "fast",
+            "overrides": {"parameters": {}, "workchain": {}},
+        }
         assert builder.parameters.get_dict()["absorbing_atom"] == 2
         assert builder.parameters.get_dict()["edge"] == "K"
         assert builder.code.uuid == feff_code.uuid
