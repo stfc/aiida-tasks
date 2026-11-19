@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from typing import Any
 
+import numpy as np
 import pytest
 import yaml
 from aiida import orm
@@ -45,6 +46,15 @@ def _silicon() -> Atoms:
     return bulk("Si", "diamond", a=5.43)
 
 
+def _xas() -> orm.Node:
+    from aiida_feff.data.xasdata import XasData
+
+    k = np.arange(0.05, 16.0, 0.05)
+    node = XasData()
+    node.set_chi(k, np.sin(2.0 * k))
+    return node.store()
+
+
 @dataclass
 class Case:
     """What a task's examples run against.
@@ -68,6 +78,7 @@ CASES: dict[str, Case] = {
     "dft.scf.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "dft.relax.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "dft.bands.v1": Case(atoms=_silicon, fixtures=("sssp",)),
+    "exafs.chir.v1": Case(refs={"xas_data": _xas}),
     "exafs.ensemble.v1": Case(
         refs={"trajectory": lambda: bcc_trajectory(reps=TRAJ_REPS, n_frames=TRAJ_FRAMES)},
         upstream_shapes={
@@ -136,6 +147,17 @@ def test_calcjobs_is_a_declared_quantity(task):
     assert "calcjobs" in task.quantities
 
 
+def _port(outputs: Any, name: str) -> Any:
+    """The output port a declared name refers to: a flat link label (`averaged_xas__all`) names a
+    port inside a namespace, which must then accept any key (be dynamic)."""
+    if name in outputs:
+        return outputs[name]
+    namespace, _, key = name.partition("__")
+    if key and namespace in outputs and getattr(outputs[namespace], "dynamic", False):
+        return outputs[namespace]
+    return None
+
+
 def _port_types(port: Any) -> tuple[type, ...]:
     valid = getattr(port, "valid_type", None)
     if valid is None:
@@ -149,10 +171,11 @@ def test_output_types_name_ports_the_process_has(task, aiida_profile):
     for port_name, type_name in task.output_types.items():
         declared = _data_class(type_name)
         assert declared is not None, f"{port_name}: {type_name} is not an installed data class"
-        if port_name not in outputs:
+        port = _port(outputs, port_name)
+        if port is None:
             assert outputs.dynamic, f"{task.id} declares output {port_name!r} the process lacks"
             continue
-        accepted = _port_types(outputs[port_name])
+        accepted = _port_types(port)
         assert accepted, f"{port_name} has no valid_type to compare with {type_name}"
         # A port may hold a subclass of the declared type, or the declaration a subclass of it.
         assert any(issubclass(have, declared) or issubclass(declared, have) for have in accepted), (
@@ -275,7 +298,8 @@ def test_predict_reports_calcjobs_within_the_declared_quantities(
 
     assert isinstance(prediction, Prediction)
     assert set(prediction.quantities) <= set(task.quantities)
-    assert prediction.quantities.get("calcjobs", 0) > 0
+    # A task with no code role runs in the daemon and launches no CalcJob.
+    assert prediction.quantities["calcjobs"] >= (1 if task.code_roles else 0)
 
 
 def _stub_codes(task: Task, computer: orm.Computer) -> dict[str, orm.InstalledCode]:

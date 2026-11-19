@@ -40,6 +40,10 @@ tasks:
     targets: [local]
     default_target: local
     limits: {feff_jobs: 2000, calcjobs: 2000}  # selected frames x absorber sites, before approval
+  exafs.chir.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {calcjobs: 0, stored_bytes: 100000}  # a calcfunction in the daemon, no CalcJob
   dft.scf.v1@1:
     targets: [local]
     default_target: local

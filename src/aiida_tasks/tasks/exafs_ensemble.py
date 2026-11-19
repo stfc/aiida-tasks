@@ -20,16 +20,16 @@ from aiida_feff.protocols import get_builder_from_protocol, get_protocol
 from aiida_feff.remediation import describe_exit
 from aiida_feff.summary import SCHEMA_VERSION, TASK_ID
 from aiida_feff.validation import validate_inputs as validate_feff_inputs
-from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
-from ase.data import chemical_symbols
+from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain, resolve_absorber_sites
 from pydantic import Field
 
 from aiida_tasks.models import STEP_STATES, Envelope, Issue, Model, NodeRef, StepRef, TaskError
 from aiida_tasks.targets import metadata_options
 from aiida_tasks.task import BuildContext, Prediction, StepContext, StepOutcome, Task
+from aiida_tasks.tasks.exafs_chir import stored_chir
+from aiida_tasks.tasks.workchain import apply_clean_workdir, citation
 
 _PARTIAL_EXIT = EnsembleExafsWorkChain.exit_codes.ERROR_PARTIAL_FAILURE.status
-_ELEMENTS = frozenset(chemical_symbols[1:])
 #: Rough size of one stored spectrum: about 400 k-points in three float64 columns, rounded up.
 _BYTES_PER_SPECTRUM = 10_000
 #: Plugin validation codes that are not errors here: the code is supplied at build time.
@@ -134,47 +134,20 @@ class ExafsEnsembleInputs(Model):
     )
 
 
-def _parse_indices(text: str, absorber: str) -> list[int]:
-    parts = text.split(",")
-    if not all(part.isdigit() for part in parts):
-        raise ValueError(f"'{absorber}': the part after ':' must be comma-separated indices")
-    return [int(part) for part in parts]
+def _absorber_sites(absorber: str | int | list[int], symbols: list[str]) -> list[int]:
+    """The absolute atom indices aiida-feff resolves `absorber` to, for atoms of `symbols`.
 
-
-def _resolve_absorber(absorber: str | int | list[int], symbols: list[str]) -> list[int]:
-    """Return the sorted absolute atom indices an absorber spec selects.
+    aiida-feff resolves against a StructureData, which only supplies the chemical symbols, so a
+    throwaway unstored one stands in for the trajectory (a chained trajectory has no node yet).
 
     Raises:
-        ValueError: The spec selects no atoms, mixes elements, or is out of range.
+        ValueError: From aiida-feff, when the spec selects no atoms, mixes elements, is out of
+            range or negative.
     """
-    n = len(symbols)
-    if isinstance(absorber, str):
-        element, sep, relative = absorber.partition(":")
-        if element not in _ELEMENTS:
-            raise ValueError(f"'{absorber}' is not an element symbol or 'Element:relative_indices'")
-        matches = [i for i, s in enumerate(symbols) if s == element]
-        if not sep:
-            if not matches:
-                raise ValueError(f"the trajectory has no {element} atoms")
-            return matches
-        picks = _parse_indices(relative, absorber)
-        if max(picks) >= len(matches):
-            raise ValueError(
-                f"'{absorber}' asks for {element} atom {max(picks)}, "
-                f"but there are {len(matches)} {element} atoms"
-            )
-        return sorted({matches[p] for p in picks})
-
-    indices = [absorber] if isinstance(absorber, int) else list(absorber)
-    if not indices:
-        raise ValueError("the absorber lists no atoms")
-    bad = [i for i in indices if not 0 <= i < n]
-    if bad:
-        raise ValueError(f"absorber indices {bad} are outside 0..{n - 1}")
-    elements = {symbols[i] for i in indices}
-    if len(elements) > 1:
-        raise ValueError(f"absorber indices must all be one element, got {sorted(elements)}")
-    return sorted(set(indices))
+    structure = orm.StructureData(cell=[[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]])
+    for symbol in symbols:
+        structure.append_atom(position=(0.0, 0.0, 0.0), symbols=symbol)
+    return resolve_absorber_sites(structure, absorber)
 
 
 def _selection_issues(inputs: ExafsEnsembleInputs, n_frames: int) -> list[Issue]:
@@ -236,7 +209,7 @@ def _selection_issues(inputs: ExafsEnsembleInputs, n_frames: int) -> list[Issue]
 
 def _absorber_issues(inputs: ExafsEnsembleInputs, symbols: list[str]) -> list[Issue]:
     try:
-        _resolve_absorber(inputs.absorber, symbols)
+        _absorber_sites(inputs.absorber, symbols)
     except ValueError as exc:
         return [Issue(code="absorber_unresolved", message=str(exc), field="absorber")]
     return []
@@ -368,6 +341,9 @@ class ExafsEnsembleTask(Task):
     input_model: ClassVar[type[Model]] = ExafsEnsembleInputs
     output_types: ClassVar[dict[str, str]] = {
         "averaged_xas": "XasData",
+        # The flat link label of `averaged_xas.all`, the name a StepRef uses to chain from it.
+        "averaged_xas__all": "XasData",
+        "chir": "ArrayData",
         "archive": "ExafsArchiveData",
         "n_failed": "Int",
         "path_contributions": "PathContributionsData",
@@ -388,10 +364,14 @@ class ExafsEnsembleTask(Task):
         "skipping some is usually right); sample_interval keeps every N-th frame; step_ids gives "
         "explicit 0-based frame positions and overrides both. The cost is one job per frame and "
         "site: see feff_jobs in the predicted quantities. Outputs: averaged_xas (XasData), "
-        "archive (ExafsArchiveData), path_contributions and n_failed. Headline: "
-        "chir_first_peak_r_uncorrected (Å) and chir_first_peak_amplitude. The archive's series "
-        "view gives the plot-ready spectra. A partial exit (some frames failed) pauses the plan "
-        "on partial_outcome."
+        "archive (ExafsArchiveData), path_contributions, n_failed and chir (ArrayData: the grand "
+        "average's chi(R) at the default Fourier parameters, which are recorded on it in "
+        "fourier_params; absent only if that transform failed). Chain exafs.chir.v1 from "
+        "{step, output: averaged_xas__all} for a stored chi(R) with other parameters. Headline: "
+        "chir_first_peak_r_uncorrected (Å) and chir_first_peak_amplitude. Cite the stored chir "
+        "node for chi(R) values: the archive's series view gives plot-ready spectra for display "
+        "only, and its chi(R) must not be cited. A partial exit (some frames failed) pauses the "
+        "plan on partial_outcome."
     )
     examples: ClassVar[tuple[dict[str, Any], ...]] = (
         {
@@ -446,7 +426,7 @@ class ExafsEnsembleTask(Task):
         if source is None:
             return Prediction()
         try:
-            sites = _resolve_absorber(inputs.absorber, source.symbols)
+            sites = _absorber_sites(inputs.absorber, source.symbols)
             frames = select_frames(
                 source.n_frames, inputs.skip_frames, inputs.sample_interval, inputs.step_ids
             )
@@ -493,6 +473,7 @@ class ExafsEnsembleTask(Task):
             # aiida-feff applies its own default resources only when the key is absent.
             del options["resources"]
         builder.options = orm.Dict(dict=options)
+        apply_clean_workdir(self.process_class(), builder, ctx)
         return builder
 
     def classify(self, node: Any) -> StepOutcome:
@@ -511,7 +492,7 @@ class ExafsEnsembleTask(Task):
         if raw["status"] not in STEP_STATES:
             raise ValueError(f"aiida-feff reported unknown status {raw['status']!r}")
 
-        cite = f"{self.id} pk={node.pk}"
+        cite = citation(self.id, node)
         units = raw["units"]
         results = raw["results"]
         headline = {}
@@ -533,6 +514,11 @@ class ExafsEnsembleTask(Task):
                 "remedy": exit_info["remedy"],
             },
         }
+
+        chir = stored_chir(node)
+        if chir is not None:
+            outputs["chir"] = chir.uuid
+            extra["chir_fourier_params"] = chir.base.attributes.get("fourier_params")
 
         return Envelope(
             task_id=self.id,
