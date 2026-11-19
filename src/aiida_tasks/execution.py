@@ -678,7 +678,7 @@ class Execution:
             uuid = node.base.extras.get(key, None)
             if uuid is not None:
                 members.append(orm.load_node(uuid=uuid))
-        group.add_nodes(members)
+        investigations.add_members(group, members)
         return True
 
     def _prepare(self, plan: PlanRecord, index: int) -> tuple[Any, TaskRecord]:
@@ -796,7 +796,8 @@ class Execution:
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the
-        finished producer's output, by the task's `derive_structure`, and recorded by provenance."""
+        finished producer's output, by the task's `derive_structure`, recorded by provenance, and added
+        to the plan's investigation Group."""
         entry = plan.structures[str(index)]
         if entry["node_uuid"] is not None:
             return orm.load_node(uuid=entry["node_uuid"])
@@ -804,11 +805,16 @@ class Execution:
         if not isinstance(ref, StepRef):
             raise _Blocked(f"step {index} has no stored structure")
         try:
+            group = investigations.get_group(plan.investigation)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        try:
             parent = structure_from_node(self._step_output(plan, ref))
             derivation = derive_for(task, model, parent.get_ase())
             node = derived_node(parent, derivation)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        investigations.add_members(group, [node])
         self.plans.update(plan.plan_id, **lifecycle.structure_node_updates(plan, index, node.uuid))
         return node
 

@@ -41,6 +41,7 @@ workspace       the AiiDA profile (config: workspace)
 | Process (step), its inputs and outputs | AiiDA nodes | no |
 | Stamps of a process | extras on the process node | set at submit |
 | Approval evidence | `orm.Dict` node, in the investigation Group | no |
+| Structure of a step | `StructureData` node, in the Group: stored at approval, or derived at advance for a chained step | no |
 | Environment record | `orm.Dict` node (one per distinct environment), in the Group | no |
 | Session start facts | `orm.Dict` node, in the Group | no |
 | Session state (`state`, `last_seen`, `ended_at`, `ended_by`, `transcript`) | extras on the session node | yes |

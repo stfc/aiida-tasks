@@ -6,6 +6,7 @@ import pytest
 from aiida import orm
 from stubs import INVESTIGATION, NoopTask, build_harness, close_harness, make_settings
 
+from aiida_tasks import investigations
 from aiida_tasks.models import (
     EVENTS_MAX_LIMIT,
     InvestigationSpec,
@@ -51,6 +52,28 @@ def test_create_makes_a_group_with_the_extras(harness):
     assert extras["created"] == created.created
     group = harness.run(lambda: orm.load_group(label="investigation/alpha"))
     assert (group.uuid, group.pk) == (created.uuid, created.pk)
+
+
+def test_add_members_adds_only_the_nodes_that_are_not_members_yet(harness, monkeypatch):
+    harness.api.create_investigation(InvestigationSpec(slug="beta"))
+    calls = []
+    real = orm.Group.add_nodes
+
+    def spy(self, nodes, *args, **kwargs):
+        calls.append(len(nodes))
+        return real(self, nodes, *args, **kwargs)
+
+    def go():
+        group = orm.load_group(label="investigation/beta")
+        first, second = orm.Int(1).store(), orm.Int(2).store()
+        monkeypatch.setattr(orm.Group, "add_nodes", spy)
+        investigations.add_members(group, [first])
+        investigations.add_members(group, [first])
+        investigations.add_members(group, [first, second])
+        return {n.pk for n in group.nodes} == {first.pk, second.pk}
+
+    assert harness.run(go)
+    assert calls == [1, 1]
 
 
 def test_creating_an_existing_slug_is_a_409(harness):

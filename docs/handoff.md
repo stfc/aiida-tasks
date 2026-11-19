@@ -323,7 +323,7 @@ A view (`task.View`) is read-only: `name`, `description`, `params_model`, `appli
 
 ### 6.3 Derived structures
 
-Derived structures belong to the kernel, so provenance is uniform and tasks stay pure. A task's `derive_structure(atoms, inputs)` is a pure, deterministic function returning a `Derivation` (atoms, `label`, JSON `parameters`) or None. The default derives the supercell named by `supercell_field`. The kernel applies it at propose (to the resolved source) and at advance (to the stored output of an earlier step), and `materialise_structure` and `derived_node` store the result. Tasks see only the stored structure, in `BuildContext.structure`.
+Derived structures belong to the kernel, so provenance is uniform and tasks stay pure. A task's `derive_structure(atoms, inputs)` is a pure, deterministic function returning a `Derivation` (atoms, `label`, JSON `parameters`) or None. The default derives the supercell named by `supercell_field`. The kernel applies it at propose (to the resolved source) and at advance (to the stored output of an earlier step), and `materialise_structure` and `derived_node` store the result. The derived node of a chained step is added to the investigation Group when it is stored at advance (a missing Group pauses the plan as `step_blocked`). Tasks see only the stored structure, in `BuildContext.structure`.
 
 The stored result carries provenance: a hand-built finished `CalcFunctionNode` (process label = `label`) with the parent as input `structure` and the parameters as an input `Dict` named `parameters`, linked by a CREATE link `result`. It is hand-built because a calcfunction cannot run off the main thread, and all AiiDA work runs on the worker thread.
 
