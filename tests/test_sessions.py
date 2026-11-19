@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +11,7 @@ import pytest
 from aiida import orm
 from stubs import INVESTIGATION, NoopTask, build_harness, close_harness
 
-from aiida_tasks import sessions
+from aiida_tasks import sessions, transcripts
 from aiida_tasks.auth import generate_token, hash_token
 from aiida_tasks.models import (
     TRANSCRIPT_MAX_LENGTH,
@@ -242,6 +243,23 @@ def test_the_approver_token_is_redacted_from_a_stored_transcript(aiida_profile_c
         close_harness(made)
     assert token not in stored
     assert "[REDACTED:APPROVER_TOKEN]" in stored
+
+
+def test_redaction_runs_off_the_worker_and_storage_on_it(harness, monkeypatch):
+    threads = {}
+    for name in ("check_size", "known_secrets", "redact", "store"):
+        original = getattr(transcripts, name)
+
+        def spy(*args, _name=name, _original=original, **kwargs):
+            threads[_name] = threading.current_thread().name
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(transcripts, name, spy)
+    session = harness.api.session_start(START)
+    harness.api.session_end(session.session_id, '{"role": "user", "content": "hi"}\n')
+    assert threads["store"] == "aiida-worker"
+    for name in ("check_size", "known_secrets", "redact"):
+        assert threads[name] != "aiida-worker"
 
 
 def test_a_transcript_with_invalid_surrogates_is_stored(harness):

@@ -164,18 +164,28 @@ capped structurally. Any other line is text: secrets are replaced and the line i
 - Tool-role content over `transcript_max_tool_output` bytes (default 4096) keeps its first and last five
   lines, is cut to about that size, and gains `[truncated, N bytes]` with N the original size. Content that is
   not a string is measured by its JSON size. Text inside list-of-blocks content, and inside nested
-  `tool_result` blocks, is cut the same way, and any other oversized block becomes the marker.
+  `tool_result` blocks, is cut the same way, and any other oversized block is replaced by a block that keeps
+  its `type`, `name` and `id` (short strings) and holds the marker as `truncated`.
 - Every other message, its `tool_calls` and every text line is capped at four times that size, so no single
   message is unbounded.
 - Known secret values are replaced with `[REDACTED:<name>]`, raw and JSON-escaped: the agent token, and the
   value of every environment variable whose name ends in `_TOKEN`, `_KEY` or `_SECRET` or contains `PASSWORD`.
   Values shorter than 8 characters are never replaced.
-- Any substring of `[A-Za-z0-9_-]` at least 32 long whose SHA-256 is the approver token's hash is replaced with
-  `[REDACTED:APPROVER_TOKEN]`, so a pasted approver token does not reach a transcript.
+- Any run of `[A-Za-z0-9_-]` at least 32 long, or any 43-character window of a run up to 512 long, whose
+  SHA-256 is the approver token's hash is replaced with `[REDACTED:APPROVER_TOKEN]`, so a pasted approver
+  token does not reach a transcript. A run over 512 characters is replaced by `[REDACTED:LONG_TOKEN_RUN, N
+  chars]` without being searched. Searching costs one hash per window, so each transcript has a budget of
+  2,000,000 hashes; once it is spent, every further run of 43 to 512 characters becomes
+  `[REDACTED:UNSCANNED_TOKEN_RUN, N chars]`.
+- Dict keys inside a message are redacted like values.
 - Invalid surrogate characters become `?`.
 
-This is not a secret scanner. A secret the service does not know passes through. A scan on export is planned
-for Phase 5.
+The size check, the secret lookup and the redaction run on the caller's thread, not the AiiDA worker; only the
+storage runs on the worker, so a large transcript does not block other requests.
+
+This is not a secret scanner. Only literal occurrences inside one string are found: a secret the service does
+not know, one split across messages or lines, or one encoded (base64, URL-encoded, hex) passes through. A scan
+on export is planned for Phase 5.
 
 ## Following an investigation
 

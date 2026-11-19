@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from stubs import make_settings
 
+from aiida_tasks import transcripts
 from aiida_tasks.auth import generate_token, hash_token
 from aiida_tasks.models import TRANSCRIPT_MAX_LENGTH, TaskError
 from aiida_tasks.transcripts import (
     AGENT_TOKEN_NAME,
     check_size,
     known_secrets,
-    parse_jsonl,
+    is_jsonl,
     redact,
 )
 
@@ -155,7 +157,7 @@ def test_plain_text_is_secret_redacted_and_each_line_is_byte_capped():
     ],
 )
 def test_input_that_is_not_all_role_content_objects_is_plain_text(text):
-    assert parse_jsonl(text) is None
+    assert not is_jsonl(text)
 
 
 def test_a_message_line_is_truncated_even_beside_a_text_line():
@@ -210,8 +212,21 @@ def test_an_oversized_block_of_any_other_kind_becomes_the_marker():
     image = {"type": "image", "source": {"data": "d" * 40_000}}
     small = {"type": "image", "source": {"data": "tiny"}}
     out = _messages(redact(_tool_blocks([image, small]), {}, LIMIT))[0]["content"]
-    assert out[0].startswith("[truncated, ")
+    assert out[0] == {"type": "image", "truncated": out[0]["truncated"]}
+    assert out[0]["truncated"].startswith("[truncated, ")
     assert out[1] == small
+
+
+def test_an_oversized_tool_use_block_keeps_its_type_name_and_id():
+    call = {"type": "tool_use", "id": "toolu_1", "name": "write", "input": {"data": "d" * 40_000}}
+    out = _messages(redact(_tool_blocks([call]), {}, LIMIT))[0]["content"][0]
+    assert {k: out[k] for k in ("type", "id", "name")} == {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "write",
+    }
+    assert out["truncated"].startswith("[truncated, ")
+    assert "input" not in out
 
 
 def test_a_dict_content_over_the_limit_becomes_the_marker():
@@ -313,3 +328,97 @@ def test_deeply_nested_content_falls_back_to_a_capped_text_line():
     deep = '{"role": "user", "content": ' + "[" * 900 + "]" * 900 + "}"
     out = redact(deep, {}, LIMIT)
     out.encode()
+
+
+# ---- the approver token: long runs, the hash budget, keys -------------------------------
+
+
+def _count_hashes(monkeypatch) -> list[int]:
+    calls = [0]
+    real = transcripts.hash_token
+
+    def counting(value):
+        calls[0] += 1
+        return real(value)
+
+    monkeypatch.setattr(transcripts, "hash_token", counting)
+    return calls
+
+
+def test_a_token_like_run_over_512_characters_is_replaced_by_a_marker(monkeypatch):
+    token = generate_token()
+    calls = _count_hashes(monkeypatch)
+    run = "a" * 300 + token + "b" * 300
+    out = redact(f"before {run} after", {}, LIMIT, hash_token(token))
+    assert token not in out
+    assert out == f"before [REDACTED:LONG_TOKEN_RUN, {len(run)} chars] after"
+    assert calls[0] == 0
+
+
+def test_a_run_of_512_characters_is_still_searched():
+    token = generate_token()
+    run = "a" * 100 + token + "b" * (512 - 100 - len(token))
+    out = redact(run, {}, LIMIT, hash_token(token))
+    assert token not in out
+    assert "[REDACTED:APPROVER_TOKEN]" in out
+
+
+def test_dict_keys_are_redacted_like_values():
+    token = generate_token()
+    secret = "s3cr3t-value-123"
+    message = {"role": "tool", "content": {f"key {token}": 1, secret: 2, "plain": 3}}
+    out = redact(_jsonl(message), {"DB_PASSWORD": secret}, LIMIT, hash_token(token))
+    assert token not in out and secret not in out
+    keys = set(_messages(out)[0]["content"])
+    assert keys == {"key [REDACTED:APPROVER_TOKEN]", "[REDACTED:DB_PASSWORD]", "plain"}
+
+
+def test_keys_that_redact_to_the_same_text_keep_both_values():
+    one, two = "first-secret-value", "second-secret-value"
+    message = {"role": "tool", "content": {one: 1, two: 2}}
+    out = redact(_jsonl(message), {"A_KEY": one, "B_KEY": two}, LIMIT)
+    assert sorted(_messages(out)[0]["content"].values()) == [1, 2]
+
+
+def test_the_hash_budget_bounds_the_work_and_later_runs_are_marked(monkeypatch):
+    token = generate_token()
+    monkeypatch.setattr(transcripts, "WINDOW_HASH_BUDGET", 1000)
+    calls = _count_hashes(monkeypatch)
+    run = "a" * 512
+    lines = [json.dumps({"role": "tool", "content": run}) for _ in range(50)]
+    out = redact("\n".join(lines) + "\n", {}, LIMIT, hash_token(token))
+    assert calls[0] <= 1000
+    contents = [m["content"] for m in _messages(out)]
+    assert contents[0] == run and contents[1] == run
+    assert all(c == "[REDACTED:UNSCANNED_TOKEN_RUN, 512 chars]" for c in contents[2:])
+
+
+def test_a_token_in_an_early_run_is_found_before_the_budget_runs_out(monkeypatch):
+    token = generate_token()
+    monkeypatch.setattr(transcripts, "WINDOW_HASH_BUDGET", 600)
+    text = f"x {token} y\n" + "\n".join("a" * 512 for _ in range(10))
+    out = redact(text, {}, LIMIT, hash_token(token))
+    assert token not in out
+    assert out.startswith("x [REDACTED:APPROVER_TOKEN] y\n")
+
+
+def test_an_adversarial_transcript_of_long_runs_redacts_within_a_time_bound(monkeypatch):
+    token = generate_token()
+    calls = _count_hashes(monkeypatch)
+    line = json.dumps({"role": "tool", "content": "z" * 512})
+    text = "\n".join([line] * 6000) + "\n"
+    started = time.monotonic()
+    out = redact(text, {}, LIMIT, hash_token(token))
+    assert time.monotonic() - started < 30
+    assert calls[0] <= transcripts.WINDOW_HASH_BUDGET
+    assert "UNSCANNED_TOKEN_RUN" in out
+
+
+def test_the_budget_is_per_transcript(monkeypatch):
+    token = generate_token()
+    monkeypatch.setattr(transcripts, "WINDOW_HASH_BUDGET", 100)
+    run = "a" * 100
+    first = redact(f"{run}\n{run}", {}, LIMIT, hash_token(token))
+    second = redact(run, {}, LIMIT, hash_token(token))
+    assert "UNSCANNED_TOKEN_RUN" in first
+    assert second == run
