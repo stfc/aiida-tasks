@@ -71,7 +71,7 @@ if grep -Eq '^approver_token_sha256: *"?[0-9a-f]{64}"?' "$CONFIG_DIR/config.yaml
     echo "init: approver token hash present in config.yaml, skipping"
 else
     echo "init: no approver token is set, so nothing can be approved yet. Create one in a terminal:"
-    echo "init:   docker compose run --rm -it service aiida-tasks approver-token --config $CONFIG_DIR/config.yaml"
+    echo "init:   docker compose -f deploy/docker-compose.yml run --rm -it service aiida-tasks approver-token --config $CONFIG_DIR/config.yaml"
     echo "init: then restart the service."
 fi
 

@@ -1,6 +1,7 @@
 """The `AiidaTasks` facade: the one API the transports call.
 
-Every public method runs on the AiiDA worker thread, so plan writes are serialised there. The
+Every AiiDA call and plan write runs on the AiiDA worker thread, so they are serialised there.
+Only the redaction of a transcript, which needs no AiiDA, runs on the caller's thread. The
 run-time operations (submit, advance, stop, reconcile) belong to the injected `Execution`, and
 result reads to `Results`.
 """
@@ -200,7 +201,19 @@ class AiidaTasks:
         return self.worker.run(self._session_start, start)
 
     def session_end(self, session_id: str, transcript: str | None = None) -> Session:
-        return self.worker.run(self._session_end, session_id, transcript)
+        """End a session, or give a timed-out one its transcript. The session is checked on the
+        worker, the transcript is size-checked and redacted here, and the worker stores it."""
+        redacted = None
+        if transcript is not None:
+            self.worker.run(sessions.require_for_end, session_id, True)
+            transcripts.check_size(transcript)
+            redacted = transcripts.redact(
+                transcript,
+                transcripts.known_secrets(self.settings),
+                self.settings.transcript_max_tool_output,
+                self.settings.approver_token_sha256,
+            )
+        return self.worker.run(self._session_end, session_id, redacted)
 
     def what_changed(
         self,
@@ -210,7 +223,9 @@ class AiidaTasks:
         session_id: str | None = None,
     ) -> WhatChanged:
         """Events of one investigation after a cursor. A `session_id` of an open session of this
-        investigation counts as activity (`last_seen`), so a polling agent is not timed out."""
+        investigation counts as activity (`last_seen`), so a polling agent is not timed out. An
+        ended session (a timed-out agent still polling) gets the events and is not touched; an
+        unknown session is a 404 and one of another investigation a 409."""
         return self.worker.run(self._what_changed, investigation, after_seq, limit, session_id)
 
     # ---- results ----------------------------------------------------------------------
@@ -418,20 +433,13 @@ class AiidaTasks:
         )
         return session
 
-    def _session_end(self, session_id: str, transcript: str | None) -> Session:
-        node, late = sessions.require_for_end(session_id, transcript is not None)
+    def _session_end(self, session_id: str, redacted: str | None) -> Session:
+        node, late = sessions.require_for_end(session_id, redacted is not None)
         slug = node.base.extras.get("investigation", None)
         transcript_uuid = None
-        if transcript is not None:
-            transcripts.check_size(transcript)
-            text = transcripts.redact(
-                transcript,
-                transcripts.known_secrets(self.settings),
-                self.settings.transcript_max_tool_output,
-                self.settings.approver_token_sha256,
-            )
+        if redacted is not None:
             stored = transcripts.store(
-                text,
+                redacted,
                 session=node,
                 investigation=slug,
                 group=investigations.get_group(slug),
@@ -458,11 +466,11 @@ class AiidaTasks:
         investigations.get_group(investigation)
         session = None
         if session_id is not None:
-            session = sessions.require(session_id, investigation)
+            session = sessions.require_for_poll(session_id, investigation)
         page = _events_page(
             self.plans, after_seq, limit, investigation=investigation, cursor="after_seq"
         )
-        if session is not None:
+        if session is not None and session.base.extras.get("state", None) == "open":
             sessions.touch(session)
         return WhatChanged(
             investigation=investigation, events=page.events, next_after=page.next_after

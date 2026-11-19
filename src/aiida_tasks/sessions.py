@@ -85,12 +85,7 @@ def check(
     `investigation` is given) a session of another investigation."""
     node = _find(session_id)
     if node is None:
-        return None, Issue(
-            code="unknown_session",
-            message=f"no session {session_id!r}",
-            field="session_id",
-            hint="call session_start to get a session_id",
-        )
+        return None, _unknown_issue(session_id)
     extras = node.base.extras.all
     if extras.get("state") != "open":
         return None, Issue(
@@ -100,15 +95,7 @@ def check(
             hint="call session_start to begin a new session",
         )
     if investigation is not None and extras.get("investigation") != investigation:
-        return None, Issue(
-            code="session_wrong_investigation",
-            message=(
-                f"session {session_id} belongs to investigation "
-                f"{extras.get('investigation')!r}, not {investigation!r}"
-            ),
-            field="session_id",
-            hint="start a session in this investigation with session_start",
-        )
+        return None, _wrong_investigation_issue(node, investigation)
     return node, None
 
 
@@ -119,6 +106,19 @@ def require(session_id: str, investigation: str | None = None) -> orm.Dict:
         raise TaskError([issue], status=PROBLEM_STATUS[issue.code])
     assert node is not None
     return node
+
+
+def require_for_poll(session_id: str, investigation: str) -> orm.Dict:
+    """The session node of `investigation`, open or ended, for a read that keeps an open session
+    alive. TaskError 404 if unknown, 409 if it belongs to another investigation."""
+    node = _find(session_id)
+    if node is None:
+        issue = _unknown_issue(session_id)
+    elif node.base.extras.get("investigation", None) != investigation:
+        issue = _wrong_investigation_issue(node, investigation)
+    else:
+        return node
+    raise TaskError([issue], status=PROBLEM_STATUS[issue.code])
 
 
 def require_for_end(session_id: str, with_transcript: bool) -> tuple[orm.Dict, bool]:
@@ -187,6 +187,27 @@ def describe(node: orm.Dict) -> Session:
         ended_by=extras.get("ended_by"),
         last_seen=extras.get("last_seen"),
         transcript_uuid=extras.get("transcript"),
+    )
+
+
+def _unknown_issue(session_id: str) -> Issue:
+    return Issue(
+        code="unknown_session",
+        message=f"no session {session_id!r}",
+        field="session_id",
+        hint="call session_start to get a session_id",
+    )
+
+
+def _wrong_investigation_issue(node: orm.Dict, investigation: str) -> Issue:
+    return Issue(
+        code="session_wrong_investigation",
+        message=(
+            f"session {node.uuid} belongs to investigation "
+            f"{node.base.extras.get('investigation', None)!r}, not {investigation!r}"
+        ),
+        field="session_id",
+        hint="start a session in this investigation with session_start",
     )
 
 

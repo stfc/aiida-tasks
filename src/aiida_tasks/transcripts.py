@@ -6,8 +6,25 @@ other line is text. Redaction does three things. Known secret values (raw and JS
 replaced with `[REDACTED:<name>]`, and so is any token-like substring that hashes to the approver
 token. Long output is cut to its first and last lines: tool output at `max_tool_output` bytes, and
 every other message, `tool_calls` and text line at 4 times that (one call's arguments at twice).
-Text inside content blocks is cut the same way and any other oversized block is replaced by the
-truncation marker. It is not a general secret scanner. Runs on the worker thread (storage).
+Text inside content blocks is cut the same way. Any other oversized block is replaced by a block
+that keeps its `type`, `name` and `id` and holds the truncation marker as `truncated`.
+
+It is not a general secret scanner. Limits:
+
+- Only literal occurrences are found, in one string at a time: a secret split across two messages,
+  lines or JSON strings, or encoded (base64, URL-encoded, hex), is not. Dict keys are redacted like
+  values.
+- Known secrets are the agent token and the service process's environment variables named like a
+  credential (`*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`); values under 8 characters are skipped.
+- The approver token is found only as a run of `[A-Za-z0-9_-]` of 32 or more characters, alone or
+  inside a run of up to 512. A token-like run over 512 characters is replaced by
+  `[REDACTED:LONG_TOKEN_RUN, N chars]` without being searched. Searching a run costs one hash per
+  token-length window, so each transcript has a budget of `WINDOW_HASH_BUDGET` hashes; after it is
+  spent every further run of 43 to 512 characters is replaced by
+  `[REDACTED:UNSCANNED_TOKEN_RUN, N chars]`. Both markers apply only when an approver hash is given.
+
+`check_size`, `known_secrets` and `redact` need no AiiDA and are meant to run off the worker
+thread; only `store` runs on it.
 """
 
 from __future__ import annotations
@@ -34,6 +51,11 @@ MIN_SECRET_LENGTH = 8
 EDGE_LINES = 5
 MESSAGE_FACTOR = 4
 MAX_WINDOW_RUN = 512
+WINDOW_HASH_BUDGET = 2_000_000
+LONG_RUN_NAME = "LONG_TOKEN_RUN"
+UNSCANNED_RUN_NAME = "UNSCANNED_TOKEN_RUN"
+KEPT_BLOCK_KEYS = ("type", "name", "id")
+KEPT_VALUE_BYTES = 256
 SECRET_NAME = re.compile(r"(_TOKEN|_KEY|_SECRET)$|PASSWORD", re.IGNORECASE)
 TOKEN_LIKE = re.compile(r"[A-Za-z0-9_-]{32,}")
 
@@ -51,18 +73,16 @@ def message_of(line: str) -> dict[str, Any] | None:
     return message if "content" in message else None
 
 
-def parse_jsonl(text: str) -> list[dict[str, Any]] | None:
-    """The messages of a JSONL transcript, or None when any non-blank line is not a message
-    object, or there is no line at all."""
-    messages: list[dict[str, Any]] = []
+def is_jsonl(text: str) -> bool:
+    """True when every non-blank line is a message object and there is at least one."""
+    found = False
     for line in text.split("\n"):
         if not line.strip():
             continue
-        message = message_of(line)
-        if message is None:
-            return None
-        messages.append(message)
-    return messages or None
+        if message_of(line) is None:
+            return False
+        found = True
+    return found
 
 
 def check_size(text: str) -> None:
@@ -113,15 +133,16 @@ def redact(
     """
     secrets = _secret_forms(known_secrets)
     limit = max_tool_output
+    scan = _TokenScan(approver_sha256)
     lines = _clean(text).split("\n")
-    messages = [message_of(line) for line in lines]
-    jsonl = any(message is not None for message in messages)
+    jsonl = any(message_of(line) is not None for line in lines)
 
     def hide(value: str) -> str:
-        return _hide_approver_token(_replace(_clean(value), secrets), approver_sha256)
+        return scan.hide(_replace(_clean(value), secrets))
 
     out: list[str] = []
-    for line, message in zip(lines, messages):
+    for line in lines:
+        message = message_of(line) if jsonl else None
         if message is not None:
             try:
                 shrunk = _shrink(_map_strings(message, hide), limit)
@@ -141,7 +162,7 @@ def store(
 ) -> orm.SinglefileData:
     """Store redacted transcript `text` as `transcript.jsonl` (when every line is a message) or
     `transcript.txt`, in `group`."""
-    filename = "transcript.jsonl" if parse_jsonl(text) is not None else "transcript.txt"
+    filename = "transcript.jsonl" if is_jsonl(text) else "transcript.txt"
     node = orm.SinglefileData(io.BytesIO(_encode(text)), filename=filename)
     node.label = f"transcript of {session.uuid}"
     node.store()
@@ -175,23 +196,39 @@ def _replace(text: str, secrets: Secrets) -> str:
     return text
 
 
-def _hide_approver_token(text: str, digest: str | None) -> str:
-    """Replace each token-like run that is the approver token. A longer run is also searched for a
-    token-length window, so a prefix such as `key_` does not hide the token."""
-    if digest is None:
-        return text
+class _TokenScan:
+    """Hides the approver token in token-like runs, within one transcript's hash budget."""
 
-    def swap(match: re.Match[str]) -> str:
+    def __init__(self, digest: str | None) -> None:
+        self._digest = digest
+        self._budget = WINDOW_HASH_BUDGET
+        self._spent = False
+
+    def hide(self, text: str) -> str:
+        if self._digest is None:
+            return text
+        return TOKEN_LIKE.sub(self._swap, text)
+
+    def _swap(self, match: re.Match[str]) -> str:
         run = match.group()
-        if hash_token(run) == digest:
-            return APPROVER_TOKEN_MARK
-        if TOKEN_LENGTH < len(run) <= MAX_WINDOW_RUN:
-            for start in range(len(run) - TOKEN_LENGTH + 1):
-                if hash_token(run[start : start + TOKEN_LENGTH]) == digest:
-                    return run[:start] + APPROVER_TOKEN_MARK + run[start + TOKEN_LENGTH :]
+        size = len(run)
+        if size > MAX_WINDOW_RUN:
+            return _run_marker(LONG_RUN_NAME, size)
+        if size < TOKEN_LENGTH:
+            return run
+        cost = size - TOKEN_LENGTH + 1
+        if self._spent or cost > self._budget:
+            self._spent = True
+            return _run_marker(UNSCANNED_RUN_NAME, size)
+        self._budget -= cost
+        for start in range(cost):
+            if hash_token(run[start : start + TOKEN_LENGTH]) == self._digest:
+                return run[:start] + APPROVER_TOKEN_MARK + run[start + TOKEN_LENGTH :]
         return run
 
-    return TOKEN_LIKE.sub(swap, text)
+
+def _run_marker(name: str, size: int) -> str:
+    return f"[REDACTED:{name}, {size} chars]"
 
 
 def _clean(text: str) -> str:
@@ -208,7 +245,13 @@ def _map_strings(value: Any, fn: Any) -> Any:
     if isinstance(value, list):
         return [_map_strings(item, fn) for item in value]
     if isinstance(value, dict):
-        return {key: _map_strings(item, fn) for key, item in value.items()}
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            new = fn(key)
+            while new in out:
+                new += "'"
+            out[new] = _map_strings(item, fn)
+        return out
     return value
 
 
@@ -266,7 +309,21 @@ def _shrink_block(block: Any, limit: int, cap: int, tool_limit: int) -> Any:
             content = _shrink_content(block["content"], tool_limit, cap, tool_limit)
             return {**block, "content": content}
     size = _size(block)
-    return block if size <= limit else _marker(size)
+    if size <= limit:
+        return block
+    if isinstance(block, dict):
+        return _truncated_block(block, size)
+    return _marker(size)
+
+
+def _truncated_block(block: dict[str, Any], size: int) -> dict[str, Any]:
+    """An oversized block's `type`, `name` and `id` (if short strings) and the marker."""
+    kept = {
+        key: block[key]
+        for key in KEPT_BLOCK_KEYS
+        if isinstance(block.get(key), str) and _size(block[key]) <= KEPT_VALUE_BYTES
+    }
+    return {**kept, "truncated": _marker(size)}
 
 
 def _shrink_calls(calls: Any, cap: int) -> Any:

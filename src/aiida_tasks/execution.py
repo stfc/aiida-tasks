@@ -309,11 +309,14 @@ class Execution:
         detail: dict[str, Any] = {"step": last, "overridden": requested}
         if plan.pause_code == PAUSE_DIFFERS:
             index = 0 if last is None else last + 1
-            approval, resolved = self._reapprove(plan, index, approver_name, approved_via)
+            approval, resolved, accepted = self._reapprove(
+                plan, index, approver_name, approved_via
+            )
             updates.update(lifecycle.reapproved_updates(plan, resolved, approval))
             detail = {
                 "step": index,
                 "overridden": requested,
+                "differences": accepted,
                 "approval": approval.approval_uuid,
                 "approved_by": approval.approved_by,
                 "approved_via": approval.approved_via,
@@ -326,8 +329,9 @@ class Execution:
 
     def _reapprove(
         self, plan: PlanRecord, index: int, approver_name: str, approved_via: str
-    ) -> tuple[ApprovalRecord, list[dict[str, Any]]]:
-        """Store the approval that supersedes the plan's current one for steps `index` onward.
+    ) -> tuple[ApprovalRecord, list[dict[str, Any]], list[dict[str, Any]]]:
+        """Store the approval that supersedes the plan's current one for steps `index` onward, and
+        return it with the resolved steps and the differences the approver accepted.
 
         Step `index` takes the transport, computer, codes, options and prediction it would run with
         now; later steps keep what was approved. Raises TaskError 409 when step `index` cannot be
@@ -381,8 +385,9 @@ class Execution:
             approved_via=approved_via,
             at=lifecycle.now(),
             supersedes=plan.approval_uuid,
+            differences=found,
         )
-        return approval, resolved
+        return approval, resolved, found
 
     def _shown_differences(self, plan_id: str) -> list[dict[str, Any]] | None:
         """The differences of the plan's latest `paused` event, which is what an approver was
@@ -538,11 +543,12 @@ class Execution:
             issue = Issue(
                 code="unapproved",
                 message=f"plan {plan.plan_id} has no approval node",
-                hint="steps run only under a stored approval; propose again and approve",
+                hint="steps run only under a stored approval, and continue cannot supply one: "
+                "stop this plan, propose again and approve",
             )
             self._pause(
                 plan.plan_id,
-                f"step {index} cannot be submitted: {issue.message}",
+                f"step {index} cannot be submitted: {issue.message}; {issue.hint}",
                 PAUSE_BLOCKED,
                 {"issues": [issue.model_dump(mode="json")]},
             )
@@ -677,7 +683,7 @@ class Execution:
             uuid = node.base.extras.get(key, None)
             if uuid is not None:
                 members.append(orm.load_node(uuid=uuid))
-        group.add_nodes(members)
+        investigations.add_members(group, members)
         return True
 
     def _prepare(self, plan: PlanRecord, index: int) -> tuple[Any, TaskRecord]:
@@ -795,7 +801,8 @@ class Execution:
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the
-        finished producer's output, by the task's `derive_structure`, and recorded by provenance."""
+        finished producer's output, by the task's `derive_structure`, recorded by provenance, and
+        added to the plan's investigation Group."""
         entry = plan.structures[str(index)]
         if entry["node_uuid"] is not None:
             return orm.load_node(uuid=entry["node_uuid"])
@@ -803,11 +810,16 @@ class Execution:
         if not isinstance(ref, StepRef):
             raise _Blocked(f"step {index} has no stored structure")
         try:
+            group = investigations.get_group(plan.investigation)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        try:
             parent = structure_from_node(self._step_output(plan, ref))
             derivation = derive_for(task, model, parent.get_ase())
             node = derived_node(parent, derivation)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
+        investigations.add_members(group, [node])
         self.plans.update(plan.plan_id, **lifecycle.structure_node_updates(plan, index, node.uuid))
         return node
 

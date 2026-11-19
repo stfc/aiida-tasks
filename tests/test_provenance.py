@@ -259,7 +259,8 @@ def test_the_source_hash_ignores_caches_and_version_control(world, settings, reg
     )
     before = packages(environment_record(settings, registry))["plugin"]
 
-    for name in (".git", ".venv", "__pycache__", "build", "dist", "plugin.egg-info"):
+    skipped = (".git", ".venv", "__pycache__", "build", "dist", "plugin.egg-info", "node_modules")
+    for name in skipped:
         (source / name).mkdir()
         (source / name / "noise.py").write_text(name)
     (source / "mod.cpython-312.pyc").write_bytes(b"\0")
@@ -267,7 +268,9 @@ def test_the_source_hash_ignores_caches_and_version_control(world, settings, reg
     assert packages(environment_record(settings, registry))["plugin"] == before
 
 
-def test_the_source_hash_covers_source_like_files_only(world, settings, registry, tmp_path):
+def test_the_source_hash_covers_every_file_outside_the_skipped_ones(
+    world, settings, registry, tmp_path
+):
     source = tmp_path / "plugin-src"
     source.mkdir()
     (source / "mod.py").write_text("x = 1\n")
@@ -279,15 +282,16 @@ def test_the_source_hash_covers_source_like_files_only(world, settings, registry
     )
     before = packages(environment_record(settings, registry))["plugin"]
 
-    for name in ("run.log", "mod.so", "notes.txt", "data.bin", "core.dump"):
-        (source / name).write_bytes(b"changing")
-    assert packages(environment_record(settings, registry))["plugin"] == before
-
-    for name in ("pyproject.toml", "a.yaml", "b.yml", "c.json", "d.cfg", "e.html", "README.md"):
+    for name in ("run.log", "mod.so", "notes.txt", "data.bin", "pyproject.toml", "README.md"):
         (source / name).write_text(name)
         changed = packages(environment_record(settings, registry))["plugin"]
         assert changed != before, name
         before = changed
+
+    (source / "node_modules").mkdir()
+    (source / "node_modules" / "dep.js").write_text("x")
+    (source / "mod.cpython-312.pyc").write_bytes(b"\0")
+    assert packages(environment_record(settings, registry))["plugin"] == before
 
 
 def test_a_non_editable_direct_url_has_no_source_hash(world, settings, registry, tmp_path):
@@ -662,4 +666,6 @@ def test_a_plan_without_an_approval_node_never_submits(harness_factory, slug):
     plan = harness.plans.get(proposed.plan_id)
     assert plan.pause_code == "step_blocked"
     paused = [e for e in harness.plans.events(proposed.plan_id) if e["kind"] == "paused"]
-    assert paused[-1]["detail"]["issues"][0]["code"] == "unapproved"
+    issue = paused[-1]["detail"]["issues"][0]
+    assert issue["code"] == "unapproved"
+    assert "stop" in issue["hint"] and issue["hint"] in plan.pause_reason

@@ -130,8 +130,16 @@ docker compose -f deploy/docker-compose.yml restart service
 
 The command prints the token once and writes only its hash into `config.yaml`. Copy the token somewhere only you
 can read; it is not shown again. It refuses to run unless stdout is a terminal (`-it` gives it one), so the token
-cannot end up in a log, a pipe or a file. Running it again replaces the hash and revokes the old token. Without
+cannot be piped or redirected to a file. Running it again replaces the hash and revokes the old token. Without
 `--config` it only prints the token and the `approver_token_sha256` line.
+
+`-it` allocates a terminal, and a container with a terminal logs its output. With `--rm` the container is removed
+when the command exits, and the default `json-file` log driver deletes its log with it. A log driver that ships
+output elsewhere (syslog, journald, fluentd, gelf and similar) may keep TTY output, so run the command on a host
+whose container logs are not shipped, or check the driver first.
+
+An operator who ran an earlier `init` that printed a token must treat that token as exposed: rotate it with
+`approver-token --config` as above, which replaces the hash and revokes the old one.
 
 If you set `approver_token_sha256` by hand instead, the hash must be of a high-entropy random token, such as the
 output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`. The server keeps only a SHA-256, so a

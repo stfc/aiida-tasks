@@ -39,10 +39,20 @@ TRUST_REGISTERED = "registered"
 CORE_PACKAGES = ("aiida-core", "aiida-tasks")
 PLUGIN_GROUP_PREFIX = "aiida."
 SKIPPED_DIRS = frozenset(
-    {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "build", "dist"}
+    {
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        "build",
+        "dist",
+        "node_modules",
+    }
 )
 SKIPPED_DIR_SUFFIX = ".egg-info"
-SOURCE_SUFFIXES = (".py", ".toml", ".yaml", ".yml", ".json", ".cfg", ".html", ".md")
+SKIPPED_FILE_SUFFIX = ".pyc"
 
 
 # ---- the environment record --------------------------------------------------------------
@@ -134,9 +144,9 @@ def _editable_source(dist: Distribution) -> Path | None:
 
 
 def _tree_sha256(root: Path) -> str | None:
-    """sha256 over the relative path and content hash of every source-like file below `root`
-    (`SOURCE_SUFFIXES`), sorted by path, skipping version-control, environment, cache and build
-    directories (`build`, `dist`, `*.egg-info`). None when the tree cannot be read."""
+    """sha256 over the relative path and content hash of every file below `root`, sorted by path,
+    except version-control, environment, cache and build directories (`SKIPPED_DIRS`,
+    `*.egg-info`) and `*.pyc` files. None when the tree cannot be read."""
     digest = hashlib.sha256()
     try:
         for path in sorted(_source_files(root)):
@@ -152,12 +162,14 @@ def _source_files(root: Path) -> Iterator[Path]:
     for current, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.endswith(SKIPPED_DIR_SUFFIX)]
         for name in files:
-            if name.endswith(SOURCE_SUFFIXES):
-                yield Path(current, name)
+            path = Path(current, name)
+            if not name.endswith(SKIPPED_FILE_SUFFIX) and path.is_file():
+                yield path
 
 
 def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _lock_sha256() -> str | None:

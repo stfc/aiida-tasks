@@ -41,6 +41,7 @@ workspace       the AiiDA profile (config: workspace)
 | Process (step), its inputs and outputs | AiiDA nodes | no |
 | Stamps of a process | extras on the process node | set at submit |
 | Approval evidence | `orm.Dict` node, in the investigation Group | no |
+| Structure of a step | `StructureData` node, in the Group: stored at approval, or derived at advance for a chained step | no |
 | Environment record | `orm.Dict` node (one per distinct environment), in the Group | no |
 | Session start facts | `orm.Dict` node, in the Group | no |
 | Session state (`state`, `last_seen`, `ended_at`, `ended_by`, `transcript`) | extras on the session node | yes |
@@ -101,7 +102,7 @@ in `handoff.md` section 4.2.
 Each approval stores an immutable `orm.Dict` and adds it, with the structure nodes created at approval, to the
 Group, before the plan is marked approved, so the structure of a step that never runs is archived too. It
 holds `plan_id`, `investigation`, `correlation_id`, `session_id`, `workspace`, the approved `spec`, the
-`steps` it covers, the `resolved` steps (with target, transport type, the computer's label and uuid, the code uuid
+`steps` it covers, the `resolved` steps (with target, transport type, the computer's label, uuid, hostname, scheduler type and workdir, the code uuid
 per role, scheduler options per role, the step's note and the predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_nodes` created at approval, the
 `policy` as it stood and `policy_mode`, `approved_by`, `approved_via` and `at`. Its extras are
 `aiida_tasks_kind: "approval"`, `plan_id` and `investigation`.
@@ -110,14 +111,15 @@ per role, scheduler options per role, the step's note and the predicted quantiti
 - `approved_via` is `cli`, `approve_page` or `http`. A client states it in the `X-Aiida-Tasks-Client` header. It
   is a label for the record, not an authentication.
 - **Re-approval.** Before a step is submitted, the service evaluates it again against the real upstream
-  outputs. It pauses with `pause_code: differs` when the target's transport type or computer (label or uuid),
+  outputs. It pauses with `pause_code: differs` when the target's transport type or computer (label, uuid, hostname, scheduler type or workdir),
   the code of any role (uuid) or the scheduler options differ from the approved ones, when a predicted quantity
   is larger than the approved one, or when a policy limit is now exceeded. Filling in a step reference does not
   count as a difference. A smaller prediction does not either. `continue` on that pause re-approves the
   **paused step only**: the approver is shown the differences in the `paused` event, and `continue` evaluates
   the step again and is refused (409 `differences_changed`, the plan paused again with the new differences)
   when they are no longer the ones shown. Otherwise it stores a **new approval node** with a
-  `supersedes_approval` extra naming the previous one. The new node covers the paused step and those after it,
+  `supersedes_approval` extra naming the previous one, and holds the accepted `differences` (the `continued`
+  event repeats them). The new node covers the paused step and those after it,
   but later steps keep the values they were approved with, so each is evaluated when due and pauses with its
   own `differs` if it differs. Processes carry the uuid of the approval they ran under in `approval`. A limit
   that is exceeded cannot be approved: the plan must be proposed again, or the operator raises the limit and
@@ -131,8 +133,9 @@ entry point, `Settings.environment_packages`, their direct requirements, and the
 are AiiDA plugins; an editable install adds `editable: true` and a `source_sha256` of its source tree);
 `lock_sha256` (the file named by `AIIDA_TASKS_LOCK_PATH`); `image_digest` (`AIIDA_TASKS_IMAGE_DIGEST`); and
 `taskset_hash`. A missing lock or digest is null, and a missing digest logs a warning. An editable install's
-`source_sha256` covers source-like files only (`*.py`, `*.toml`, `*.yaml`, `*.yml`, `*.json`, `*.cfg`, `*.html`,
-`*.md`) and skips `build`, `dist` and `*.egg-info`.
+`source_sha256` covers every file of the tree except `.git`, `.venv`, caches, `build`, `dist`, `*.egg-info`,
+`node_modules` and `*.pyc`, so a changed log or data file changes it too; keep generated files out of the source
+directory of an editable install.
 
 The record is computed in the service process. The daemon runs the processes but does not compute it, so the
 service and the daemon must run the same image; the compose stack uses one image for both. A daemon on another
@@ -164,24 +167,37 @@ capped structurally. Any other line is text: secrets are replaced and the line i
 - Tool-role content over `transcript_max_tool_output` bytes (default 4096) keeps its first and last five
   lines, is cut to about that size, and gains `[truncated, N bytes]` with N the original size. Content that is
   not a string is measured by its JSON size. Text inside list-of-blocks content, and inside nested
-  `tool_result` blocks, is cut the same way, and any other oversized block becomes the marker.
+  `tool_result` blocks, is cut the same way, and any other oversized block is replaced by a block that keeps
+  its `type`, `name` and `id` (short strings) and holds the marker as `truncated`.
 - Every other message, its `tool_calls` and every text line is capped at four times that size, so no single
   message is unbounded.
 - Known secret values are replaced with `[REDACTED:<name>]`, raw and JSON-escaped: the agent token, and the
   value of every environment variable whose name ends in `_TOKEN`, `_KEY` or `_SECRET` or contains `PASSWORD`.
   Values shorter than 8 characters are never replaced.
-- Any substring of `[A-Za-z0-9_-]` at least 32 long whose SHA-256 is the approver token's hash is replaced with
-  `[REDACTED:APPROVER_TOKEN]`, so a pasted approver token does not reach a transcript.
+- Any run of `[A-Za-z0-9_-]` at least 32 long, or any 43-character window of a run up to 512 long, whose
+  SHA-256 is the approver token's hash is replaced with `[REDACTED:APPROVER_TOKEN]`, so a pasted approver
+  token does not reach a transcript. A run over 512 characters is replaced by `[REDACTED:LONG_TOKEN_RUN, N
+  chars]` without being searched. Searching costs one hash per window, so each transcript has a budget of
+  2,000,000 hashes; once it is spent, every further run of 43 to 512 characters becomes
+  `[REDACTED:UNSCANNED_TOKEN_RUN, N chars]`.
+- Dict keys inside a message are redacted like values.
 - Invalid surrogate characters become `?`.
 
-This is not a secret scanner. A secret the service does not know passes through. A scan on export is planned
-for Phase 5.
+The size check, the secret lookup and the redaction run on the caller's thread, not the AiiDA worker; only the
+storage runs on the worker, so a large transcript does not block other requests.
+
+This is not a secret scanner. Only literal occurrences inside one string are found: a secret the service does
+not know, one split across messages or lines, or one encoded (base64, URL-encoded, hex) passes through. A scan
+on export is planned for Phase 5.
 
 ## Following an investigation
 
 `what_changed(investigation, after_seq, limit, session_id)` returns every event of the investigation with `seq`
 above the cursor, in order, and `next_after` for the next call. An optional `session_id` counts as activity, so
-polling with it keeps the session from timing out. Events are plan events (`proposed`, `approved`, `submitted`,
+polling with it keeps the session from timing out. If the session has already ended (for example the
+timeout closed it while the agent was polling), the events are still returned and the session is not touched,
+so the agent sees the `session_ended` event and can start a new session; an unknown session is a 404 and one of
+another investigation a 409. Events are plan events (`proposed`, `approved`, `submitted`,
 `paused`, `continued`, `state_changed`, ...) and the events that have no plan: `investigation_created`,
 `investigation_updated`, `session_started` and `session_ended`. The cursor is the global `seq`, not a
 timestamp. A client merges events for display if it wants a state view.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +11,7 @@ import pytest
 from aiida import orm
 from stubs import INVESTIGATION, NoopTask, build_harness, close_harness
 
-from aiida_tasks import sessions
+from aiida_tasks import sessions, transcripts
 from aiida_tasks.auth import generate_token, hash_token
 from aiida_tasks.models import (
     TRANSCRIPT_MAX_LENGTH,
@@ -244,6 +245,23 @@ def test_the_approver_token_is_redacted_from_a_stored_transcript(aiida_profile_c
     assert "[REDACTED:APPROVER_TOKEN]" in stored
 
 
+def test_redaction_runs_off_the_worker_and_storage_on_it(harness, monkeypatch):
+    threads = {}
+    for name in ("check_size", "known_secrets", "redact", "store"):
+        original = getattr(transcripts, name)
+
+        def spy(*args, _name=name, _original=original, **kwargs):
+            threads[_name] = threading.current_thread().name
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(transcripts, name, spy)
+    session = harness.api.session_start(START)
+    harness.api.session_end(session.session_id, '{"role": "user", "content": "hi"}\n')
+    assert threads["store"] == "aiida-worker"
+    for name in ("check_size", "known_secrets", "redact"):
+        assert threads[name] != "aiida-worker"
+
+
 def test_a_transcript_with_invalid_surrogates_is_stored(harness):
     session = harness.api.session_start(START)
     text = '{"role": "user", "content": "bad \\ud800 pair"}\nraw \ud800 line\n'
@@ -444,17 +462,40 @@ def test_what_changed_without_a_session_id_leaves_last_seen_alone(harness):
     assert _extras(harness, session.session_id)["last_seen"] == session.started_at
 
 
-def test_what_changed_refuses_a_session_of_another_investigation_or_an_ended_one(harness):
+def test_what_changed_refuses_a_session_of_another_investigation_or_an_unknown_one(harness):
     harness.api.create_investigation(InvestigationSpec(slug="other"))
     foreign = harness.api.session_start(START.model_copy(update={"investigation": "other"}))
-    ended = harness.api.session_start(START)
-    harness.api.session_end(ended.session_id)
+    ended_foreign = harness.api.session_start(START.model_copy(update={"investigation": "other"}))
+    harness.api.session_end(ended_foreign.session_id)
     for session_id, code in (
         (foreign.session_id, "session_wrong_investigation"),
-        (ended.session_id, "session_ended"),
+        (ended_foreign.session_id, "session_wrong_investigation"),
         ("00000000-0000-0000-0000-000000000000", "unknown_session"),
     ):
         with pytest.raises(TaskError) as caught:
             harness.api.what_changed(INVESTIGATION, session_id=session_id)
         assert _codes(caught.value) == {code}
     assert _extras(harness, foreign.session_id)["last_seen"] == foreign.started_at
+
+
+def test_what_changed_for_a_timed_out_session_returns_the_events_and_touches_nothing(harness):
+    session = harness.api.session_start(START)
+    _set_extras(harness, session.session_id, last_seen=_ago(7200))
+    harness.api.reconcile()
+    before = _extras(harness, session.session_id)
+    assert before["state"] == "ended" and before["ended_by"] == "timeout"
+
+    changes = harness.api.what_changed(INVESTIGATION, session_id=session.session_id)
+
+    kinds = [e.kind for e in changes.events]
+    assert "session_started" in kinds and kinds[-1] == "session_ended"
+    assert _extras(harness, session.session_id) == before
+
+
+def test_what_changed_for_a_client_ended_session_also_returns_the_events(harness):
+    session = harness.api.session_start(START)
+    harness.api.session_end(session.session_id)
+    before = _extras(harness, session.session_id)
+    changes = harness.api.what_changed(INVESTIGATION, session_id=session.session_id)
+    assert changes.events
+    assert _extras(harness, session.session_id) == before

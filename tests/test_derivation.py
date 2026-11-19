@@ -267,6 +267,11 @@ def test_a_chained_structure_is_derived_from_the_produced_output_at_advance(harn
             "cell": np.array(node.cell),
         }
 
+    members = harness.run(
+        lambda: {n.uuid for n in orm.load_group(label=f"investigation/{INVESTIGATION}").nodes}
+    )
+    assert derived in members
+
     found = harness.run(provenance, derived)
     assert found["label"] == "scale_volume"
     assert found["parameters"] == {"volume_factor": 8.0}

@@ -49,6 +49,18 @@ def get_group(slug: str) -> orm.Group:
         ) from None
 
 
+def add_members(group: orm.Group, nodes: list[Any]) -> None:
+    """Add the nodes that are not yet members of `group`; one query when all already are."""
+    pks = [node.pk for node in nodes]
+    query = orm.QueryBuilder()
+    query.append(orm.Group, filters={"id": group.pk}, tag="group")
+    query.append(orm.Node, with_group="group", filters={"id": {"in": pks}}, project="id")
+    present = set(query.all(flat=True))
+    new = [node for node in nodes if node.pk not in present]
+    if new:
+        group.add_nodes(new)
+
+
 def create(spec: InvestigationSpec, *, workspace: str) -> Investigation:
     """Create the Group. Raises TaskError 409 `investigation_exists` for an existing slug."""
     label = group_label(spec.slug)
