@@ -353,6 +353,7 @@ def test_build_inputs_records_the_defaults_it_used(
     assert ctx.provenance == {
         "protocol": None,
         "overrides": {"ensemble": "npt", "timestep": 0.5, "traj_every": 7},
+        "clean_workdir": "unsupported",
     }
 
 
@@ -432,7 +433,7 @@ def test_finished_run_with_expected_frames(aiida_profile):
     assert env.headline["n_frames"] == {
         "value": 11,
         "unit": "frames",
-        "cite": f"mlip.md.v1 pk={node.pk}",
+        "cite": f"mlip.md.v1 [[aiida:{node.uuid}]] (pk={node.pk})",
     }
     assert env.headline["n_atoms"]["value"] == 2
     assert env.headline["n_atoms"]["unit"] == "atoms"

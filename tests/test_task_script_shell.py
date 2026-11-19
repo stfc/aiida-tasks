@@ -324,7 +324,11 @@ def test_a_finished_run_is_classified_finished_with_its_files(clean_db):
     assert envelope.status == "finished"
     assert envelope.flags == {"completed": True}
     assert envelope.headline == {
-        "exit_status": {"value": 0, "unit": "1", "cite": f"script.shell.v1 pk={node.pk}"}
+        "exit_status": {
+            "value": 0,
+            "unit": "1",
+            "cite": f"script.shell.v1 [[aiida:{node.uuid}]] (pk={node.pk})",
+        }
     }
     assert set(envelope.outputs) == {"stdout", "stderr", "out_txt"}
     assert envelope.extra == {

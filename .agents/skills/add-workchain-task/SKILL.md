@@ -58,6 +58,9 @@ subclasses `tasks.workchain.WorkChainTask` (see `dft_scf.py`), and also implemen
    `options_path_missing` when a path does not resolve, so list every CalcJob namespace of the workchain by
    hand: some plugins ignore their own `options=` argument. Per-step values come from
    `scheduler_overrides(inputs, role)` (only `targets.OVERRIDABLE` keys) and `omp_threads(inputs, role)`.
+   The base also sets the process's `clean_workdir` input from the target config when the spec has that
+   port, and records `"unsupported"` when it has not (`workchain.apply_clean_workdir`). Check the port in
+   step 1; a task that bypasses `WorkChainTask.build_inputs` calls the function itself.
 4. `pinned = {"pw.parameters": ("CONTROL.etot_conv_thr", ...)}`: Dict inputs the built builder must set
    (`pinned_input_missing` otherwise). The key names are merged into `pins`, so they are fingerprinted; put
    the protocol and other constants in `pins`.
@@ -67,7 +70,9 @@ subclasses `tasks.workchain.WorkChainTask` (see `dft_scf.py`), and also implemen
      checked with `check_pinned` inside `make_builder` under that condition, with their key names in `pins`.
 5. `headlines = {name: "output_port.key.path" | callable(node) -> value | None}`, each name with a unit in
    `units`. A callable reads outputs through a helper that returns None for a missing port, and returns
-   None itself for a run without results. Give a derived headline its definition in `usage`. Override
+   None itself for a run without results. Give a derived headline its definition in `usage`. The base
+   builds each `cite` as `"<task_id> [[aiida:<uuid>]] (pk=<pk>)"`; a task that builds its own envelope
+   calls `workchain.citation(self.id, node)`. Override
    `envelope_extra(node)` for `Envelope.extra`; `classify`, `flags` and `summarise` default to finished-OK
    or failed.
 6. `predict` reports `calcjobs` as an upper bound when the count cannot be known at propose time, and the
@@ -131,6 +136,12 @@ Merging a task changes the repo only. A deployed service needs four more things,
    has no entry for the task, so also confirm the policy file names it (`Policy.load(path).tasks`).
 
 Done when `doctor` is green for the task on every target its policy entry lists and the policy names it.
+
+A StepRef resolves `output` against the producing process's link labels, and AiiDA flattens a namespaced
+output (`averaged_xas.all`) to `averaged_xas__all`. A task that others should chain from a namespace key
+declares that flat label in `output_types` (see `exafs_ensemble.py`); a bare namespace name does not resolve
+at advance. A task that runs no CalcJob (`exafs_chir.py`: a workchain over a calcfunction) has no code roles,
+reports `calcjobs` 0 and sets `limits: {calcjobs: 0}` in the policy.
 
 ## Test patterns
 

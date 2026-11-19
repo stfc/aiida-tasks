@@ -188,8 +188,75 @@ def test_protocol_builder_records_the_protocol_and_the_overrides_it_was_given(co
     ctx = BuildContext(target=_target(), structure=structure, codes={"a": code, "b": code})
     FakeChainTask().build_inputs(FakeInputs(overrides=overrides), ctx)
 
-    assert ctx.provenance == {"protocol": "fast", "overrides": overrides}
+    assert ctx.provenance["protocol"] == "fast"
+    assert ctx.provenance["overrides"] == overrides
     assert ctx.provenance["overrides"] is not overrides
+
+
+class CleanableChain(TwoCodeChain):
+    @classmethod
+    def define(cls, spec):
+        super().define(spec)
+        spec.input("clean_workdir", valid_type=orm.Bool, default=lambda: orm.Bool(False))
+
+
+class CleanableTask(FakeChainTask):
+    @classmethod
+    def process_class(cls) -> type:
+        return CleanableChain
+
+    def make_builder(self, inputs, ctx):
+        return self.protocol_builder(
+            CleanableChain,
+            ctx,
+            code_args={"a": "code_a", "b": "code_b"},
+            protocol="fast",
+            overrides=inputs.overrides,
+        )
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_clean_workdir_comes_from_the_target_when_the_process_has_the_input(
+    code, structure, wanted
+):
+    target = _target().model_copy(update={"clean_workdir": wanted})
+    ctx = BuildContext(target=target, structure=structure, codes={"a": code, "b": code})
+
+    builder = CleanableTask().build_inputs(FakeInputs(), ctx)
+
+    assert builder.clean_workdir.value is wanted
+    assert ctx.provenance["clean_workdir"] is wanted
+    assert CleanableChain.spec().inputs.validate(builder._inputs(prune=True)) is None
+
+
+def test_a_process_without_clean_workdir_is_left_alone_and_recorded_unsupported(code, structure):
+    ctx = BuildContext(target=_target(), structure=structure, codes={"a": code, "b": code})
+
+    builder = FakeChainTask().build_inputs(FakeInputs(), ctx)
+
+    assert "clean_workdir" not in builder
+    assert ctx.provenance["clean_workdir"] == "unsupported"
+
+
+def test_no_task_input_can_set_clean_workdir():
+    assert "clean_workdir" not in FakeInputs.model_fields
+
+
+@pytest.mark.parametrize("recorded", [True, False, "unsupported"])
+def test_the_recorded_clean_workdir_is_stamped_on_the_process(tmp_path, recorded):
+    from stubs import make_settings
+
+    from aiida_tasks.models import PlanSpec, StepSpec
+    from aiida_tasks.plans import PlanRecord
+    from aiida_tasks.provenance import TaskRecord, stamps
+
+    spec = PlanSpec(investigation="inv", steps=[StepSpec(task_id="t", version=1)])
+    plan = PlanRecord(plan_id="p", investigation="inv", spec=spec.model_dump(mode="json"))
+    task_record = TaskRecord("t", 1, "fp", recorded={"clean_workdir": recorded})
+
+    extras = stamps(make_settings(tmp_path), plan, 0, None, None, task_record)
+
+    assert extras["clean_workdir"] == recorded
 
 
 def test_scheduler_options_reach_every_path_of_every_role(code, structure):
@@ -340,7 +407,7 @@ def test_headlines_read_dotted_outputs_and_callables(clean_db):
     node = _node()
     envelope = FakeChainTask().summarise(node)
 
-    cite = f"fake.chain.v1 pk={node.pk}"
+    cite = f"fake.chain.v1 [[aiida:{node.uuid}]] (pk={node.pk})"
     assert envelope.headline == {
         "total": {"value": 1.5, "unit": "eV", "cite": cite},
         "lowest": {"value": 1.0, "unit": "eV", "cite": cite},

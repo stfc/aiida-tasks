@@ -46,6 +46,7 @@ STAMP_KEYS = {
     "note",
     "protocol",
     "overrides",
+    "clean_workdir",
     "pins",
     "environment",
 }
@@ -340,7 +341,7 @@ def test_stamps_carry_the_plan_the_task_and_the_deployment(tmp_path):
         version=2,
         fingerprint="fp",
         pins={"models": {"a": 1}},
-        recorded={"protocol": "balanced", "overrides": {"k": 1}},
+        recorded={"protocol": "balanced", "overrides": {"k": 1}, "clean_workdir": True},
     )
     settings = make_settings(tmp_path, policy_mode="open")
     extras = stamps(settings, plan_record(), 0, "approval-uuid", "env-uuid", record)
@@ -361,6 +362,7 @@ def test_stamps_carry_the_plan_the_task_and_the_deployment(tmp_path):
         "note": "why this step",
         "protocol": "balanced",
         "overrides": {"k": 1},
+        "clean_workdir": True,
         "pins": {"models": {"a": 1}},
         "environment": "env-uuid",
     }
@@ -372,7 +374,15 @@ def test_absent_things_are_none(tmp_path):
     record = TaskRecord(task_id="t", version=2, fingerprint="f")
     extras = stamps(make_settings(tmp_path), plan, 0, None, None, record)
 
-    absent = ("session", "correlation_id", "approval", "note", "protocol", "overrides")
+    absent = (
+        "session",
+        "correlation_id",
+        "approval",
+        "note",
+        "protocol",
+        "overrides",
+        "clean_workdir",
+    )
     for key in (*absent, "environment"):
         assert extras[key] is None
 
@@ -504,6 +514,7 @@ def test_a_submitted_process_carries_every_stamp(harness_factory, slug):
         "note": "checking the protocol",
         "protocol": "balanced",
         "overrides": {"pw": {"ecut": 40.0}},
+        "clean_workdir": None,
         "pins": {"family": "SSSP", "nested": {"a.b": 1}},
         "environment": env_uuid,
     }

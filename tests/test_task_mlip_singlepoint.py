@@ -194,7 +194,7 @@ def test_finished_run_reports_energy_largest_force_and_pressure(aiida_profile):
     assert task.flags(node) == {"completed": True}
     env = task.summarise(node)
 
-    cite = f"mlip.singlepoint.v1 pk={node.pk}"
+    cite = f"mlip.singlepoint.v1 [[aiida:{node.uuid}]] (pk={node.pk})"
     assert env.status == "finished"
     assert env.flags == {"completed": True}
     assert env.headline["total_energy"] == {"value": -10.5, "unit": "eV", "cite": cite}
