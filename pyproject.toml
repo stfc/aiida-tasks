@@ -30,6 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 testing = ["pytest>=8", "pytest-asyncio"]
+# verdi restapi, run by the service image (deploy/docker-compose.yml, restapi).
+rest = ["aiida-core[rest]"]
 
 [project.scripts]
 aiida-tasks = "aiida_tasks.transports.cli:main"
@@ -53,6 +55,31 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 aiida_tasks = ["presets/*.yaml", "transports/approve_page.html"]
+
+[tool.uv]
+# pyFAI arrives through xraylarch and stopped publishing linux aarch64 wheels after 2025.1.0; without
+# this bound an arm64 build compiles its 94 Cython extensions from source. Marker-gated so x86_64 keeps
+# the current release, and recorded in uv.lock (the lock is universal, so both architectures are in it).
+# Same constraint as aiida-feff's own [tool.uv].
+#
+# xraylarch 2026.3 requires mkl-fft on every non-darwin platform, and mkl-fft has no aarch64 wheel.
+# Capped on all architectures, so the arm64 dev image and the amd64 deployment run the same xraylarch.
+# Drop this once xraylarch fixes its marker.
+constraint-dependencies = [
+    "pyfai<2025.2 ; platform_machine == 'aarch64'",
+    "xraylarch<2026.3",
+]
+
+# INTERIM: aiida-feff (branch provenance-chir, unreleased 0.1.0a1), aiida-mlip (0.5.0 with a local
+# aiida-core >=2.8,<3 loosening, until 0.6 is released) and md-exafs (local changes) exist only as local
+# checkouts, so the lock cannot name a version or a git rev. The images copy the checkouts to these
+# fixed paths (deploy/Dockerfile, deploy/Dockerfile.service: --build-context feff/mlip/mdexafs), and
+# `uv lock` runs with the same layout. Once aiida-mlip 0.6, aiida-feff and md-exafs are released or
+# pushed, replace each entry by a version in `dependencies` or by `git = "...", rev = "..."`, and re-lock.
+[tool.uv.sources]
+aiida-feff = { path = "/opt/aiida-feff", editable = true }
+aiida-mlip = { path = "/opt/aiida-mlip", editable = true }
+md-exafs = { path = "/opt/md-exafs", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
