@@ -470,6 +470,7 @@
         "properties": {
           "goal": {
             "default": "",
+            "maxLength": 10000,
             "title": "Goal",
             "type": "string"
           },
@@ -502,6 +503,7 @@
           "goal": {
             "anyOf": [
               {
+                "maxLength": 10000,
                 "type": "string"
               },
               {
@@ -1119,6 +1121,7 @@
           "transcript": {
             "anyOf": [
               {
+                "maxLength": 20000000,
                 "type": "string"
               },
               {
@@ -1137,6 +1140,7 @@
           "goal": {
             "anyOf": [
               {
+                "maxLength": 10000,
                 "type": "string"
               },
               {
@@ -1146,11 +1150,13 @@
             "title": "Goal"
           },
           "harness": {
+            "maxLength": 200,
             "title": "Harness",
             "type": "string"
           },
           "harness_version": {
             "default": "",
+            "maxLength": 200,
             "title": "Harness Version",
             "type": "string"
           },
@@ -1160,19 +1166,30 @@
           },
           "mcp": {
             "additionalProperties": {
+              "maxLength": 200,
               "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 200
             },
             "title": "Mcp",
             "type": "object"
           },
           "model": {
             "default": "",
+            "maxLength": 200,
             "title": "Model",
             "type": "string"
           },
           "skills": {
             "additionalProperties": {
+              "maxLength": 200,
               "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 200
             },
             "title": "Skills",
             "type": "object"
@@ -1196,6 +1213,7 @@
           "note": {
             "anyOf": [
               {
+                "maxLength": 5000,
                 "type": "string"
               },
               {

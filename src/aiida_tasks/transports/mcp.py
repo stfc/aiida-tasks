@@ -22,6 +22,8 @@ from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
     INVESTIGATION_SLUG_PATTERN,
+    NOTE_MAX_LENGTH,
+    TRANSCRIPT_MAX_LENGTH,
     Capabilities,
     ChainSummary,
     CheckResponse,
@@ -80,6 +82,7 @@ class ProposeStep(StepSpec):
     )
     note: str | None = Field(
         default=None,
+        max_length=NOTE_MAX_LENGTH,
         description=(
             "Why this step is run and why its inputs are set as they are, in a sentence or two. "
             "Always give one: it is stored on the step's process."
@@ -441,7 +444,8 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     def session_end(
         session_id: SessionId,
         transcript: Annotated[
-            str | None, Field(description="Transcript text: JSONL or plain text.")
+            str | None,
+            Field(max_length=TRANSCRIPT_MAX_LENGTH, description="Transcript text: JSONL or text."),
         ] = None,
     ) -> Session:
         return _guard(lambda: backend.session_end(session_id, transcript))

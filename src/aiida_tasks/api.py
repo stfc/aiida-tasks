@@ -416,10 +416,12 @@ class AiidaTasks:
         slug = node.base.extras.get("investigation", None)
         transcript_uuid = None
         if transcript is not None:
+            transcripts.check_size(transcript)
             text = transcripts.redact(
                 transcript,
                 transcripts.known_secrets(self.settings),
                 self.settings.transcript_max_tool_output,
+                self.settings.approver_token_sha256,
             )
             stored = transcripts.store(
                 text,

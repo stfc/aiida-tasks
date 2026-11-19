@@ -19,6 +19,7 @@ from aiida_tasks.config import Settings
 
 Principal = Literal["agent", "approver"]
 REQUIRED_MODE = 0o600
+TOKEN_LENGTH = 43  # characters of `generate_token()`: token_urlsafe(32)
 
 
 @dataclass(frozen=True)

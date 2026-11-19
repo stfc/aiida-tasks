@@ -1,8 +1,13 @@
 """Session transcripts: v1 redaction and storage as a `SinglefileData` node.
 
-A transcript is JSONL (one `{role, content, tool?}` per line) or plain text. Redaction does two
-things: long tool output is cut to its first and last lines, and known secret values are replaced
-with `[REDACTED:<name>]`. It is not a general secret scanner. Runs on the worker thread (storage).
+A transcript is JSONL (one `{role, content, tool?}` per line) or plain text, and mixed input is
+read line by line: a line that parses as a message object is redacted and capped structurally, any
+other line is text. Redaction does three things. Known secret values (raw and JSON-escaped) are
+replaced with `[REDACTED:<name>]`, and so is any token-like substring that hashes to the approver
+token. Long output is cut to its first and last lines: tool output at `max_tool_output` bytes, and
+every other message, `tool_calls` and text line at 4 times that (one call's arguments at twice).
+Text inside content blocks is cut the same way and any other oversized block is replaced by the
+truncation marker. It is not a general secret scanner. Runs on the worker thread (storage).
 """
 
 from __future__ import annotations
@@ -16,34 +21,64 @@ from typing import Any
 
 from aiida import orm
 
+from aiida_tasks.auth import TOKEN_LENGTH, hash_token
 from aiida_tasks.config import Settings
 from aiida_tasks.investigations import KIND_EXTRA
 from aiida_tasks.lifecycle import now
+from aiida_tasks.models import TRANSCRIPT_MAX_LENGTH, Issue, TaskError
 
 TRANSCRIPT_KIND = "transcript"
 AGENT_TOKEN_NAME = "AGENT_TOKEN"
+APPROVER_TOKEN_MARK = "[REDACTED:APPROVER_TOKEN]"
 MIN_SECRET_LENGTH = 8
 EDGE_LINES = 5
+MESSAGE_FACTOR = 4
+MAX_WINDOW_RUN = 512
 SECRET_NAME = re.compile(r"(_TOKEN|_KEY|_SECRET)$|PASSWORD", re.IGNORECASE)
+TOKEN_LIKE = re.compile(r"[A-Za-z0-9_-]{32,}")
+
+Secrets = list[tuple[str, str]]
+
+
+def message_of(line: str) -> dict[str, Any] | None:
+    """The message object on a JSONL line: a JSON object with a string `role` and a `content`."""
+    try:
+        message = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(message, dict) or not isinstance(message.get("role"), str):
+        return None
+    return message if "content" in message else None
 
 
 def parse_jsonl(text: str) -> list[dict[str, Any]] | None:
-    """The messages of a JSONL transcript, or None when any non-blank line is not a JSON object
-    with a string `role` and a `content`, or there is no line at all."""
+    """The messages of a JSONL transcript, or None when any non-blank line is not a message
+    object, or there is no line at all."""
     messages: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            return None
-        if not isinstance(message, dict) or not isinstance(message.get("role"), str):
-            return None
-        if "content" not in message:
+        message = message_of(line)
+        if message is None:
             return None
         messages.append(message)
     return messages or None
+
+
+def check_size(text: str) -> None:
+    """Raises TaskError 422 `transcript_too_large` over `TRANSCRIPT_MAX_LENGTH` characters."""
+    if len(text) > TRANSCRIPT_MAX_LENGTH:
+        raise TaskError(
+            [
+                Issue(
+                    code="transcript_too_large",
+                    message=f"the transcript is over {TRANSCRIPT_MAX_LENGTH} characters",
+                    field="transcript",
+                    hint="send the part that matters, or shorten long tool output first",
+                )
+            ],
+            status=422,
+        )
 
 
 def known_secrets(settings: Settings, environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -59,38 +94,55 @@ def known_secrets(settings: Settings, environ: Mapping[str, str] | None = None) 
     return secrets
 
 
-def redact(text: str, known_secrets: Mapping[str, str], max_tool_output: int) -> str:
-    """Redact a transcript. Secrets are replaced first, so a cut cannot leave half of one.
+def redact(
+    text: str,
+    known_secrets: Mapping[str, str],
+    max_tool_output: int,
+    approver_sha256: str | None = None,
+) -> str:
+    """Redact a transcript, line by line. Secrets are replaced first, so a cut cannot leave half
+    of one. Values shorter than 8 characters are never replaced.
 
-    JSONL: tool-role content over `max_tool_output` bytes keeps its first and last lines, is capped
-    to about `max_tool_output` bytes, and gains `[truncated, N bytes]` (N is its original size).
-    Plain text: only the secrets are replaced. Values shorter than 8 characters are never replaced.
+    A message line has its strings redacted, then its size capped: tool-role content over
+    `max_tool_output` bytes keeps its first and last lines and gains `[truncated, N bytes]` (N is
+    its original size, measured as JSON for content that is not a string); the content of other
+    roles, `tool_calls` and other keys are capped at 4 times that. A blank line is dropped when
+    the transcript has any message line. Any other line is text: secrets are replaced and the line
+    is capped at 4 times `max_tool_output` bytes. `approver_sha256`, when given, also redacts every
+    token-like substring that hashes to it. Invalid surrogates become `?`.
     """
-    ordered = sorted(
-        ((name, value) for name, value in known_secrets.items() if len(value) >= MIN_SECRET_LENGTH),
-        key=lambda item: len(item[1]),
-        reverse=True,
-    )
-    messages = parse_jsonl(text)
-    if messages is None:
-        return _replace(text, ordered)
-    lines = []
-    for message in messages:
-        content = message.get("content")
-        size = len(content.encode()) if isinstance(content, str) else 0
-        redacted: dict[str, Any] = _redact_value(message, ordered)
-        if message["role"] == "tool" and isinstance(content, str) and size > max_tool_output:
-            redacted["content"] = _truncate(redacted["content"], max_tool_output, size)
-        lines.append(json.dumps(redacted, ensure_ascii=False))
-    return "\n".join(lines) + "\n"
+    secrets = _secret_forms(known_secrets)
+    limit = max_tool_output
+    lines = _clean(text).split("\n")
+    messages = [message_of(line) for line in lines]
+    jsonl = any(message is not None for message in messages)
+
+    def hide(value: str) -> str:
+        return _hide_approver_token(_replace(_clean(value), secrets), approver_sha256)
+
+    out: list[str] = []
+    for line, message in zip(lines, messages):
+        if message is not None:
+            try:
+                shrunk = _shrink(_map_strings(message, hide), limit)
+            except RecursionError:
+                pass
+            else:
+                out.append(json.dumps(shrunk, ensure_ascii=False))
+                continue
+        elif jsonl and not line.strip():
+            continue
+        out.append(_cap_text(hide(line), MESSAGE_FACTOR * limit))
+    return "\n".join(out) + ("\n" if jsonl else "")
 
 
 def store(
     text: str, *, session: orm.Node, investigation: str, group: orm.Group
 ) -> orm.SinglefileData:
-    """Store redacted transcript `text` as `transcript.jsonl` or `transcript.txt`, in `group`."""
+    """Store redacted transcript `text` as `transcript.jsonl` (when every line is a message) or
+    `transcript.txt`, in `group`."""
     filename = "transcript.jsonl" if parse_jsonl(text) is not None else "transcript.txt"
-    node = orm.SinglefileData(io.BytesIO(text.encode()), filename=filename)
+    node = orm.SinglefileData(io.BytesIO(_encode(text)), filename=filename)
     node.label = f"transcript of {session.uuid}"
     node.store()
     node.base.extras.set_many(
@@ -105,20 +157,141 @@ def store(
     return node
 
 
-def _replace(text: str, secrets: list[tuple[str, str]]) -> str:
+def _secret_forms(known_secrets: Mapping[str, str]) -> Secrets:
+    """Each usable secret as it appears raw and JSON-escaped, longest first."""
+    forms: set[tuple[str, str]] = set()
+    for name, value in known_secrets.items():
+        if len(value) < MIN_SECRET_LENGTH:
+            continue
+        forms.add((name, value))
+        for ensure_ascii in (True, False):
+            forms.add((name, json.dumps(value, ensure_ascii=ensure_ascii)[1:-1]))
+    return sorted(forms, key=lambda item: (-len(item[1]), item[0]))
+
+
+def _replace(text: str, secrets: Secrets) -> str:
     for name, value in secrets:
         text = text.replace(value, f"[REDACTED:{name}]")
     return text
 
 
-def _redact_value(value: Any, secrets: list[tuple[str, str]]) -> Any:
+def _hide_approver_token(text: str, digest: str | None) -> str:
+    """Replace each token-like run that is the approver token. A longer run is also searched for a
+    token-length window, so a prefix such as `key_` does not hide the token."""
+    if digest is None:
+        return text
+
+    def swap(match: re.Match[str]) -> str:
+        run = match.group()
+        if hash_token(run) == digest:
+            return APPROVER_TOKEN_MARK
+        if TOKEN_LENGTH < len(run) <= MAX_WINDOW_RUN:
+            for start in range(len(run) - TOKEN_LENGTH + 1):
+                if hash_token(run[start : start + TOKEN_LENGTH]) == digest:
+                    return run[:start] + APPROVER_TOKEN_MARK + run[start + TOKEN_LENGTH :]
+        return run
+
+    return TOKEN_LIKE.sub(swap, text)
+
+
+def _clean(text: str) -> str:
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _encode(text: str) -> bytes:
+    return text.encode("utf-8", errors="replace")
+
+
+def _map_strings(value: Any, fn: Any) -> Any:
     if isinstance(value, str):
-        return _replace(value, secrets)
+        return fn(value)
     if isinstance(value, list):
-        return [_redact_value(item, secrets) for item in value]
+        return [_map_strings(item, fn) for item in value]
     if isinstance(value, dict):
-        return {key: _redact_value(item, secrets) for key, item in value.items()}
+        return {key: _map_strings(item, fn) for key, item in value.items()}
     return value
+
+
+def _size(value: Any) -> int:
+    """Bytes of a string, or of the JSON of anything else."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return len(_encode(text))
+
+
+def _marker(size: int) -> str:
+    return f"[truncated, {size} bytes]"
+
+
+def _shrink(message: dict[str, Any], limit: int) -> dict[str, Any]:
+    """The message with its content, `tool_calls` and other keys capped (see `redact`)."""
+    cap = MESSAGE_FACTOR * limit
+    out: dict[str, Any] = {}
+    for key, value in message.items():
+        if key == "role":
+            out[key] = value
+        elif key == "content":
+            text_limit = limit if message["role"] == "tool" else cap
+            out[key] = _shrink_content(value, text_limit, cap, limit)
+        elif key == "tool_calls":
+            out[key] = _shrink_calls(value, cap)
+        else:
+            out[key] = value if _size(value) <= cap else _marker(_size(value))
+    return out
+
+
+def _shrink_content(content: Any, limit: int, cap: int, tool_limit: int) -> Any:
+    """String content over `limit` is cut. List content has its text blocks cut to `limit`, its
+    tool results to `tool_limit` and its other oversized blocks replaced by the marker, and the
+    whole is cut to `cap` if still larger. Any other content over `limit` becomes the marker."""
+    if isinstance(content, str):
+        size = _size(content)
+        return _truncate(content, limit, size) if size > limit else content
+    if isinstance(content, list):
+        shrunk = [_shrink_block(block, limit, cap, tool_limit) for block in content]
+        size = _size(shrunk)
+        return shrunk if size <= cap else _truncate(json.dumps(shrunk), cap, size)
+    size = _size(content)
+    return content if size <= limit else _marker(size)
+
+
+def _shrink_block(block: Any, limit: int, cap: int, tool_limit: int) -> Any:
+    if isinstance(block, str):
+        size = _size(block)
+        return _truncate(block, limit, size) if size > limit else block
+    if isinstance(block, dict):
+        kind = block.get("type")
+        if kind == "text" and isinstance(block.get("text"), str):
+            return {**block, "text": _shrink_block(block["text"], limit, cap, tool_limit)}
+        if kind == "tool_result" and "content" in block:
+            content = _shrink_content(block["content"], tool_limit, cap, tool_limit)
+            return {**block, "content": content}
+    size = _size(block)
+    return block if size <= limit else _marker(size)
+
+
+def _shrink_calls(calls: Any, cap: int) -> Any:
+    """Each call's string arguments cut to half of `cap`; the list becomes the marker if it is
+    still over `cap`."""
+    if isinstance(calls, list):
+        calls = [_shrink_call(call, cap) for call in calls]
+    size = _size(calls)
+    return calls if size <= cap else _marker(size)
+
+
+def _shrink_call(call: Any, cap: int) -> Any:
+    function = call.get("function") if isinstance(call, dict) else None
+    if not isinstance(function, dict):
+        return call
+    arguments = function.get("arguments")
+    if isinstance(arguments, str) and _size(arguments) > cap // 2:
+        function = {**function, "arguments": _truncate(arguments, cap // 2, _size(arguments))}
+        return {**call, "function": function}
+    return call
+
+
+def _cap_text(line: str, cap: int) -> str:
+    size = _size(line)
+    return _truncate(line, cap, size) if size > cap else line
 
 
 def _truncate(content: str, limit: int, original_size: int) -> str:
@@ -128,15 +301,13 @@ def _truncate(content: str, limit: int, original_size: int) -> str:
     else:
         head = tail = content
     budget = limit // 2
-    marker = f"[truncated, {original_size} bytes]"
-    return f"{_first_bytes(head, budget)}\n{marker}\n{_last_bytes(tail, budget)}"
+    return f"{_first_bytes(head, budget)}\n{_marker(original_size)}\n{_last_bytes(tail, budget)}"
 
 
 def _first_bytes(text: str, count: int) -> str:
-    return text.encode()[:count].decode(errors="ignore")
+    return _encode(text)[:count].decode(errors="ignore")
 
 
 def _last_bytes(text: str, count: int) -> str:
-    data = text.encode()
+    data = _encode(text)
     return data[max(len(data) - count, 0) :].decode(errors="ignore") if count else ""
-

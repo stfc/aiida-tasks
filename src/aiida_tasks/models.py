@@ -85,6 +85,20 @@ DEFAULT_APPROVER_NAME = "approver"
 ApproverName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
 ]
+# Largest accepted request text, in characters.
+TRANSCRIPT_MAX_LENGTH = 20_000_000
+GOAL_MAX_LENGTH = 10_000
+NOTE_MAX_LENGTH = 5_000
+NAME_MAX_LENGTH = 200  # harness, harness version, model, a skill or MCP server name or version
+DECLARED_MAX_ITEMS = 100  # skills or MCP servers a session may declare
+Goal = Annotated[str, StringConstraints(max_length=GOAL_MAX_LENGTH)]
+Declared = Annotated[
+    dict[
+        Annotated[str, StringConstraints(max_length=NAME_MAX_LENGTH)],
+        Annotated[str, StringConstraints(max_length=NAME_MAX_LENGTH)],
+    ],
+    Field(max_length=DECLARED_MAX_ITEMS),
+]
 
 
 class Model(BaseModel):
@@ -151,7 +165,9 @@ class StepSpec(Model):
     version: int  # explicit; nothing resolves to "latest"
     inputs: dict[str, Any] = Field(default_factory=dict)
     target: str | None = None  # None means the policy default
-    note: str | None = None  # why this step; recorded on the step, in no fingerprint
+    note: str | None = Field(  # why this step; recorded on the step, in no fingerprint
+        default=None, max_length=NOTE_MAX_LENGTH
+    )
 
 
 class PlanSpec(Model):
@@ -329,12 +345,12 @@ class ApprovalRecord(Model):
 
 class InvestigationSpec(Model):
     slug: str = Field(pattern=INVESTIGATION_SLUG_PATTERN)
-    goal: str = ""
+    goal: Goal = ""
     session_id: str | None = None
 
 
 class InvestigationUpdate(Model):
-    goal: str | None = None
+    goal: Goal | None = None
     status: InvestigationStatus | None = None
     session_id: str | None = None
 
@@ -355,12 +371,12 @@ class Investigation(Model):
 
 class SessionStart(Model):
     investigation: str
-    harness: str
-    harness_version: str = ""
-    model: str = ""
-    skills: dict[str, str] = Field(default_factory=dict)  # name -> version
-    mcp: dict[str, str] = Field(default_factory=dict)  # name -> version
-    goal: str | None = None
+    harness: str = Field(max_length=NAME_MAX_LENGTH)
+    harness_version: str = Field(default="", max_length=NAME_MAX_LENGTH)
+    model: str = Field(default="", max_length=NAME_MAX_LENGTH)
+    skills: Declared = Field(default_factory=dict)  # name -> version
+    mcp: Declared = Field(default_factory=dict)  # name -> version
+    goal: Goal | None = None
 
 
 class Session(Model):
@@ -384,7 +400,7 @@ class SessionEnd(Model):
     """Body of `session_end` (the session id is in the route). `transcript` is JSONL, one
     `{role, content, tool?}` per line, or plain text."""
 
-    transcript: str | None = None
+    transcript: str | None = Field(default=None, max_length=TRANSCRIPT_MAX_LENGTH)
 
 
 class Capabilities(Model):

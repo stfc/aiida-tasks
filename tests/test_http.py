@@ -365,6 +365,40 @@ def test_session_end_takes_an_optional_transcript_body(client, core):
     assert [call[1] for call in core.calls] == [(SESSION_ID, None), (SESSION_ID, "hi")]
 
 
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("/investigations", {"slug": "s1", "goal": "g" * 10_001}),
+        ("/sessions", {"investigation": INVESTIGATION, "harness": "h" * 201}),
+        ("/sessions", {"investigation": INVESTIGATION, "harness": "h", "model": "m" * 201}),
+        ("/sessions", {"investigation": INVESTIGATION, "harness": "h", "goal": "g" * 10_001}),
+        ("/sessions", {"investigation": INVESTIGATION, "harness": "h", "skills": {"s" * 201: "1"}}),
+        ("/sessions", {"investigation": INVESTIGATION, "harness": "h", "mcp": {"m": "v" * 201}}),
+        (
+            "/sessions",
+            {
+                "investigation": INVESTIGATION,
+                "harness": "h",
+                "mcp": {f"m{i}": "1" for i in range(101)},
+            },
+        ),
+        (f"/sessions/{SESSION_ID}/end", {"transcript": "t" * 20_000_001}),
+        (
+            "/propose_run",
+            {
+                "investigation": INVESTIGATION,
+                "steps": [{"task_id": "x", "version": 1, "note": "n" * 5_001}],
+            },
+        ),
+    ],
+)
+def test_oversized_text_in_a_request_is_a_422_before_it_reaches_the_api(client, core, route, body):
+    response = client.post(route, json=body, headers=AGENT)
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["code"] == "invalid_request"
+    assert core.calls == []
+
+
 def test_what_changed_route_passes_the_cursor_and_limit(client, core):
     response = client.get(
         f"/investigations/{INVESTIGATION}/changes?after_seq=3&limit=5", headers=AGENT

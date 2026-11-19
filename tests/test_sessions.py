@@ -11,7 +11,9 @@ from aiida import orm
 from stubs import INVESTIGATION, NoopTask, build_harness, close_harness
 
 from aiida_tasks import sessions
+from aiida_tasks.auth import generate_token, hash_token
 from aiida_tasks.models import (
+    TRANSCRIPT_MAX_LENGTH,
     InvestigationSpec,
     InvestigationUpdate,
     PlanSpec,
@@ -222,6 +224,40 @@ def test_end_with_a_jsonl_transcript_stores_a_redacted_file_in_the_group(harness
     assert _extras(harness, session.session_id)["transcript"] == ended.transcript_uuid
     event = harness.api.what_changed(INVESTIGATION).events[-1]
     assert event.detail["transcript"] == ended.transcript_uuid
+
+
+def test_the_approver_token_is_redacted_from_a_stored_transcript(aiida_profile_clean, tmp_path):
+    token = generate_token()
+    made = build_harness(
+        tmp_path,
+        [NoopTask],
+        settings_overrides={"approver_token_sha256": hash_token(token)},
+    )
+    try:
+        session = made.api.session_start(START)
+        text = json.dumps({"role": "user", "content": f"the approver token is {token}"}) + "\n"
+        ended = made.api.session_end(session.session_id, text)
+        stored = _read(made, ended.transcript_uuid, lambda n: n.get_content())
+    finally:
+        close_harness(made)
+    assert token not in stored
+    assert "[REDACTED:APPROVER_TOKEN]" in stored
+
+
+def test_a_transcript_with_invalid_surrogates_is_stored(harness):
+    session = harness.api.session_start(START)
+    text = '{"role": "user", "content": "bad \\ud800 pair"}\nraw \ud800 line\n'
+    ended = harness.api.session_end(session.session_id, text)
+    stored = _read(harness, ended.transcript_uuid, lambda n: n.get_content())
+    assert "bad ? pair" in stored and "raw ? line" in stored
+
+
+def test_an_oversized_transcript_is_refused_and_the_session_stays_open(harness):
+    session = harness.api.session_start(START)
+    with pytest.raises(TaskError) as caught:
+        harness.api.session_end(session.session_id, "x" * (TRANSCRIPT_MAX_LENGTH + 1))
+    assert (caught.value.status, _codes(caught.value)) == (422, {"transcript_too_large"})
+    assert _extras(harness, session.session_id)["state"] == "open"
 
 
 def test_end_with_a_plain_text_transcript_stores_a_txt_file(harness):
