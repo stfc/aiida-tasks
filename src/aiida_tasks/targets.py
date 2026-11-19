@@ -134,9 +134,16 @@ def transport_type(target: TargetConfig) -> str:
 
 
 def computer_record(computer: Computer) -> dict[str, str]:
-    """`{"label", "uuid"}` of a computer: the identity an approval pins, so a computer re-created
-    or re-pointed under the same label is a difference."""
-    return {"label": computer.label, "uuid": computer.uuid}
+    """The identity of a computer an approval pins: `label`, `uuid`, `hostname`, `scheduler_type`
+    and `workdir`, so a computer re-created, or edited in place to run elsewhere, is a
+    difference."""
+    return {
+        "label": computer.label,
+        "uuid": computer.uuid,
+        "hostname": computer.hostname,
+        "scheduler_type": computer.scheduler_type,
+        "workdir": computer.get_workdir(),
+    }
 
 
 def code_records(codes: dict[str, AbstractCode]) -> dict[str, str]:

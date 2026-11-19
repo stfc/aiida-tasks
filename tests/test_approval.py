@@ -8,6 +8,7 @@ from typing import ClassVar
 
 import pytest
 from aiida import orm
+from aiida.common.exceptions import NotExistent
 from fastapi.testclient import TestClient
 from stubs import (
     POLICY,
@@ -573,16 +574,27 @@ def test_a_step_records_the_computer_and_the_code_it_was_approved_with(harness_f
     harness = harness_factory([CodedTask], policy=make_policy(CODED_POLICY))
     proposed = harness.api.propose_run(coded_chain(harness))
 
-    computer, code = harness.run(
-        lambda: (orm.load_computer("localhost"), orm.load_code("janus@localhost"))
-    )
+    def identities():
+        computer = orm.load_computer("localhost")
+        return (
+            {
+                "label": "localhost",
+                "uuid": computer.uuid,
+                "hostname": computer.hostname,
+                "scheduler_type": computer.scheduler_type,
+                "workdir": computer.get_workdir(),
+            },
+            orm.load_code("janus@localhost").uuid,
+        )
+
+    computer, code = harness.run(identities)
     for step in proposed.steps:
-        assert step.computer == {"label": "localhost", "uuid": computer.uuid}
-        assert step.codes == {"janus": code.uuid}
+        assert step.computer == computer
+        assert step.codes == {"janus": code}
     harness.api.approve(proposed.plan_id)
     content = node_content(harness, harness.plans.get(proposed.plan_id).approval_uuid)
-    assert content["resolved"][0]["computer"] == {"label": "localhost", "uuid": computer.uuid}
-    assert content["resolved"][0]["codes"] == {"janus": code.uuid}
+    assert content["resolved"][0]["computer"] == computer
+    assert content["resolved"][0]["codes"] == {"janus": code}
 
 
 def test_a_target_pointed_at_another_code_pauses_the_step(harness_factory):
@@ -619,6 +631,47 @@ def test_a_target_pointed_at_another_computer_of_the_same_kind_pauses_the_step(h
     paused_differs(harness, proposed.plan_id, 1)
 
     assert set(differences_of(harness, proposed.plan_id)) == {"computer"}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: setattr(c, "hostname", "elsewhere.invalid"),
+        lambda c: setattr(c, "scheduler_type", "core.slurm"),
+        lambda c: c.set_workdir("/scratch/elsewhere"),
+    ],
+    ids=["hostname", "scheduler_type", "workdir"],
+)
+def test_a_computer_edited_in_place_pauses_the_step(harness_factory, edit):
+    harness = harness_factory([OptionsTask])
+
+    def reset_computer():
+        try:
+            computer = orm.load_computer("localhost-edit")
+        except NotExistent:
+            orm.Computer(
+                label="localhost-edit",
+                hostname="localhost-edit",
+                transport_type="core.local",
+                scheduler_type="core.direct",
+                workdir="/tmp/aiida-tasks-test",
+            ).store()
+            return
+        computer.hostname = "localhost-edit"
+        computer.scheduler_type = "core.direct"
+        computer.set_workdir("/tmp/aiida-tasks-test")
+
+    harness.run(reset_computer)
+    harness.settings.targets["local"].computer = "localhost-edit"
+    proposed, _ = propose_and_approve(harness, options_chain(harness))
+
+    harness.run(lambda: edit(orm.load_computer("localhost-edit")))
+
+    paused_differs(harness, proposed.plan_id, 1)
+    found = differences_of(harness, proposed.plan_id)
+    assert set(found) == {"computer"}
+    assert found["computer"]["approved"]["uuid"] == found["computer"]["now"]["uuid"]
+    assert found["computer"]["approved"] != found["computer"]["now"]
 
 
 def trajectory_chain(harness, frames: int = 2) -> PlanSpec:

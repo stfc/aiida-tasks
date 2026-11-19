@@ -201,7 +201,7 @@ Approval is refused when any step's fingerprint has changed since proposal (409)
 **Re-approval when a step differs.** `advance` evaluates step *n* again just before submitting it, against the real outputs of the earlier steps. The plan pauses with `pause_code: differs` (event `paused`, `detail.step` and `detail.differences`, each `{field, approved, now}`) when:
 
 - the transport type of the target's computer differs from the approved one (`transport`);
-- the computer itself differs, by label or uuid, as when it was re-created or the label now names another one (`computer`);
+- the computer itself differs, by label, uuid, hostname, scheduler type or workdir, as when it was re-created, edited in place, or the label now names another one (`computer`);
 - the code of any role differs by uuid, or a role gained or lost its code (`codes`);
 - the scheduler options of any code role differ (`options`);
 - a predicted quantity is larger than the approved one (`predicted.<name>`; a smaller value, or a quantity the approval did not have, is not a difference);

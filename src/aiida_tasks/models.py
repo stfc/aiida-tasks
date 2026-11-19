@@ -188,7 +188,7 @@ class ResolvedStep(Model):
     predicted: dict[str, Any] = Field(default_factory=dict)  # quantities, shapes, structure
     warnings: list[Issue] = Field(default_factory=list)
     transport: str | None = None  # transport type of the target's computer
-    computer: dict[str, str] | None = None  # {"label", "uuid"} of the target's computer
+    computer: dict[str, str] | None = None  # identity of the target's computer
     codes: dict[str, str] = Field(default_factory=dict)  # code role -> uuid of the loaded code
     options: dict[str, dict[str, Any]] = Field(default_factory=dict)  # role -> metadata options
     note: str | None = None  # the step's note, as the approver should read it

@@ -101,7 +101,7 @@ in `handoff.md` section 4.2.
 Each approval stores an immutable `orm.Dict` and adds it, with the structure nodes created at approval, to the
 Group, before the plan is marked approved, so the structure of a step that never runs is archived too. It
 holds `plan_id`, `investigation`, `correlation_id`, `session_id`, `workspace`, the approved `spec`, the
-`steps` it covers, the `resolved` steps (with target, transport type, the computer's label and uuid, the code uuid
+`steps` it covers, the `resolved` steps (with target, transport type, the computer's label, uuid, hostname, scheduler type and workdir, the code uuid
 per role, scheduler options per role, the step's note and the predicted quantities), the task `fingerprints`, `taskset_hash`, the `structure_nodes` created at approval, the
 `policy` as it stood and `policy_mode`, `approved_by`, `approved_via` and `at`. Its extras are
 `aiida_tasks_kind: "approval"`, `plan_id` and `investigation`.
@@ -110,7 +110,7 @@ per role, scheduler options per role, the step's note and the predicted quantiti
 - `approved_via` is `cli`, `approve_page` or `http`. A client states it in the `X-Aiida-Tasks-Client` header. It
   is a label for the record, not an authentication.
 - **Re-approval.** Before a step is submitted, the service evaluates it again against the real upstream
-  outputs. It pauses with `pause_code: differs` when the target's transport type or computer (label or uuid),
+  outputs. It pauses with `pause_code: differs` when the target's transport type or computer (label, uuid, hostname, scheduler type or workdir),
   the code of any role (uuid) or the scheduler options differ from the approved ones, when a predicted quantity
   is larger than the approved one, or when a policy limit is now exceeded. Filling in a step reference does not
   count as a difference. A smaller prediction does not either. `continue` on that pause re-approves the
