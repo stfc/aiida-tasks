@@ -116,13 +116,13 @@ def test_submitted_process_carries_plan_extras_and_task_version(harness_factory)
 
     call = harness.submitter.calls[0]
     assert response.steps[0].process_uuid == call.uuid
-    assert node_extras(harness, call.uuid) == {
+    extras = node_extras(harness, call.uuid)
+    assert {key: extras[key] for key in ("plan_id", "step", "correlation_id")} == {
         "plan_id": proposed.plan_id,
         "step": 0,
         "correlation_id": "corr-xyz",
-        "task_id": "stub.noop.v1",
-        "task_version": 1,
     }
+    assert (extras["task_id"], extras["task_version"]) == ("stub.noop.v1", 1)
     assert response.correlation_id == "corr-xyz"
 
 

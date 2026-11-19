@@ -14,6 +14,7 @@ from aiida_tasks.config import Settings
 from aiida_tasks.execution import Execution
 from aiida_tasks.plans import PlanStore
 from aiida_tasks.policy import Policy
+from aiida_tasks.provenance import environment_record
 from aiida_tasks.reconciler import Reconciler
 from aiida_tasks.registry import Registry, ViewRegistry
 from aiida_tasks.results import Results
@@ -45,7 +46,8 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     settings.plan_db.parent.mkdir(parents=True, exist_ok=True)
     plans = PlanStore(settings.plan_db)
     results = Results(registry, ViewRegistry())
-    execution = Execution(settings, registry, policy, plans, results)
+    environment = environment_record(settings, registry)
+    execution = Execution(settings, registry, policy, plans, results, environment=environment)
     api = AiidaTasks(settings, registry, policy, plans, worker, execution, results)
     app = assemble_app(api, tokens, allowed_hosts_from_env())
     reconciler = Reconciler(api, interval_seconds=RECONCILE_INTERVAL_S)

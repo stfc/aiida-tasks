@@ -4,7 +4,9 @@ This is the only module that submits processes. Every method runs on the AiiDA w
 facade wraps the calls. A step is submitted only when its plan may advance, its task fingerprint is
 the one approved, its target has a free slot (`max_concurrent`), and its inputs still pass the
 policy against the real upstream outputs. The extras are set before the broker sees a process, so
-a crash after submission is repaired by `_find_process` without a second submission.
+a crash after submission is repaired by `_find_process` without a second submission. A submitted
+process carries the stamps of `provenance.stamps`, and it, the environment node and the approval
+node join the investigation Group; recovery repeats the join.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from aiida.engine.utils import instantiate_process
 from aiida.manage import manager
 from pydantic import ValidationError
 
-from aiida_tasks import guidance, lifecycle
+from aiida_tasks import guidance, investigations, lifecycle, provenance
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
@@ -43,6 +45,7 @@ from aiida_tasks.models import (
 from aiida_tasks.planning import evaluate_step, prediction_from_json, validation_issues
 from aiida_tasks.plans import PlanRecord, PlanStore
 from aiida_tasks.policy import Policy
+from aiida_tasks.provenance import TaskRecord
 from aiida_tasks.registry import Registry
 from aiida_tasks.results import Results
 from aiida_tasks.status import LIVE_STATES, TERMINAL_STATES, derive_status
@@ -136,7 +139,11 @@ class _Blocked(Exception):
 
 
 class Execution:
-    """Run-time operations on plans. Construct once per service; call on the worker thread."""
+    """Run-time operations on plans. Construct once per service; call on the worker thread.
+
+    `environment` is the record of `provenance.environment_record`, computed at service start. Its
+    node is stored at the first submission; None stamps no environment.
+    """
 
     def __init__(
         self,
@@ -151,6 +158,7 @@ class Execution:
         daemon_probe: Callable[[], bool] | None = None,
         reviver: Callable[[list[Any]], None] | None = None,
         revive_after_s: float = REVIVE_AFTER_S,
+        environment: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
@@ -162,6 +170,8 @@ class Execution:
         self._daemon_probe = daemon_probe or daemon_probe_for(settings)
         self._reviver = reviver or revive_processes
         self._revive_after_s = revive_after_s
+        self._environment = environment
+        self._environment_uuid: str | None = None
 
     # ---- the Execution protocol (api.py) -----------------------------------------------
 
@@ -223,8 +233,10 @@ class Execution:
                 return
             found = self._find_process(plan_id, nxt)
             if found is not None:
-                self._record_pid(plan_id, nxt, found, "recovered")
-                continue
+                if self._attach(plan, found):
+                    self._record_pid(plan_id, nxt, found, "recovered")
+                    continue
+                return
             if self._gate(plan, nxt):
                 self._submit(plan, nxt)
             self._sync(plan_id)
@@ -453,7 +465,7 @@ class Execution:
 
     def _submit(self, plan: PlanRecord, index: int) -> None:
         try:
-            builder = self._prepare(plan, index)
+            builder, task_record = self._prepare(plan, index)
         except _Blocked as blocked:
             detail = {"issues": [i.model_dump(mode="json") for i in blocked.issues]}
             self._pause(
@@ -463,27 +475,67 @@ class Execution:
                 detail,
             )
             return
-        step = StepSpec.model_validate(plan.spec["steps"][index])
-        extras = {
-            "plan_id": plan.plan_id,
-            "step": index,
-            "correlation_id": plan.correlation_id,
-            "task_id": step.task_id,
-            "task_version": step.version,
-        }
+        extras = provenance.stamps(
+            self.settings,
+            plan,
+            index,
+            self._approval_uuid(plan),
+            self._environment_node_uuid(),
+            task_record,
+        )
         try:
             node = self._submitter(builder, extras)
         except Exception as exc:
             log.exception("submission of step %d of %s failed", index, plan.plan_id)
             self._pause(plan.plan_id, f"step {index} could not be submitted: {exc}", PAUSE_SUBMIT)
             return
-        self._record_pid(plan.plan_id, index, node, "submitted")
+        if self._attach(plan, node):
+            self._record_pid(plan.plan_id, index, node, "submitted")
 
-    def _prepare(self, plan: PlanRecord, index: int) -> Any:
-        """Re-check a step against the real upstream outputs and build its builder.
+    def _approval_uuid(self, plan: PlanRecord) -> str | None:
+        """The approval node stamped on the plan's processes."""
+        return plan.approval_uuid
 
-        Raises _Blocked for anything that must pause the plan. Never submits.
+    def _environment_node_uuid(self) -> str | None:
+        if self._environment is None:
+            return None
+        if self._environment_uuid is None:
+            self._environment_uuid = provenance.environment_node(self._environment).uuid
+        return self._environment_uuid
+
+    def _attach(self, plan: PlanRecord, node: Any) -> bool:
+        """Add `node`, its environment node and its approval node to the plan's investigation
+        Group (already members stay). False when the Group is missing: the plan is paused, and the
+        process is picked up again by `_find_process` after `continue`."""
+        try:
+            group = investigations.get_group(plan.investigation)
+        except TaskError as exc:
+            self._pause(
+                plan.plan_id,
+                f"process {node.uuid} is not in an investigation: {exc.issues[0].message}",
+                PAUSE_BLOCKED,
+                {"issues": [i.model_dump(mode="json") for i in exc.issues]},
+            )
+            return False
+        members = [node]
+        for key in ("environment", "approval"):
+            uuid = node.base.extras.get(key, None)
+            if uuid is not None:
+                members.append(orm.load_node(uuid=uuid))
+        group.add_nodes(members)
+        return True
+
+    def _prepare(self, plan: PlanRecord, index: int) -> tuple[Any, TaskRecord]:
+        """Re-check a step against the real upstream outputs and build its builder, with the
+        task's identity and what it recorded while building.
+
+        Raises _Blocked for anything that must pause the plan, including a missing investigation
+        Group. Never submits.
         """
+        try:
+            investigations.get_group(plan.investigation)
+        except TaskError as exc:
+            raise _Blocked(exc.issues[0].message, exc.issues) from exc
         step = StepSpec.model_validate(plan.spec["steps"][index])
         resolved = ResolvedStep.model_validate(plan.resolved[index])
         try:
@@ -528,11 +580,19 @@ class Execution:
 
         build = BuildContext(target=target, structure=struct_node, codes=codes, refs=refs)
         try:
-            return task.build_inputs(model, build)
+            builder = task.build_inputs(model, build)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message if exc.issues else str(exc), exc.issues) from exc
         except (ValueError, KeyError) as exc:
             raise _Blocked(str(exc)) from exc
+        record = TaskRecord(
+            task_id=task.id,
+            version=task.version,
+            fingerprint=self.registry.fingerprint(task),
+            pins=task.pins,
+            recorded=build.provenance,
+        )
+        return builder, record
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the

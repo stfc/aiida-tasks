@@ -23,6 +23,7 @@ from aiida_tasks.api import AiidaTasks
 from aiida_tasks.auth import hash_token
 from aiida_tasks.config import Settings
 from aiida_tasks.execution import Execution
+from aiida_tasks.investigations import group_label
 from aiida_tasks.models import (
     CheckResponse,
     Envelope,
@@ -627,6 +628,7 @@ def build_execution_harness(
     reviver: Callable[[list[Any]], None] | None = None,
     revive_after_s: float = 3600.0,
     killer: Callable[[list[Any]], None] | None = None,
+    environment: dict[str, Any] | None = None,
 ) -> Harness:
     """A service with the real `Execution`. Steps submit through a `FakeSubmitter`, and stops
     record the killed process uuids in `harness.killed` unless `killer` is given."""
@@ -657,6 +659,7 @@ def build_execution_harness(
         daemon_probe=daemon_probe,
         reviver=reviver,
         revive_after_s=revive_after_s,
+        environment=environment,
     )
     api = AiidaTasks(
         settings,
@@ -668,6 +671,7 @@ def build_execution_harness(
         results,
         mp_fetcher=fetch,
     )
+    worker.run(ensure_investigation_group)
     return Harness(
         api=api,
         execution=execution,
@@ -681,6 +685,12 @@ def build_execution_harness(
         mp_threads=mp_threads,
         killed=killed,
     )
+
+
+def ensure_investigation_group(slug: str = INVESTIGATION) -> orm.Group:
+    """The investigation Group of `slug`, created when absent. Call on the worker thread."""
+    group, _ = orm.Group.collection.get_or_create(label=group_label(slug))
+    return group
 
 
 def _reset_default_user() -> None:
