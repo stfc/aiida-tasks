@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Severity = Literal["error", "warning"]
 StepOutcome = Literal["finished", "partial", "failed"]
@@ -75,6 +75,16 @@ EVENT_KINDS: tuple[str, ...] = get_args(EventKind)
 ACTIVE_PLAN_STATES: tuple[PlanState, ...] = ("awaiting_approval", "running", "paused")
 EVENTS_DEFAULT_LIMIT = 100
 EVENTS_MAX_LIMIT = 500
+# How an approval reached the service. A client states it in CLIENT_HEADER; the HTTP transport
+# accepts only the values below it, and anything else (or no header) counts as "http".
+CLIENT_HEADER = "x-aiida-tasks-client"
+APPROVED_VIA_CLI = "cli"
+APPROVED_VIA_PAGE = "approve_page"
+APPROVED_VIA_HTTP = "http"
+DEFAULT_APPROVER_NAME = "approver"
+ApproverName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+]
 
 
 class Model(BaseModel):
@@ -284,6 +294,19 @@ class WhatChanged(Model):
     investigation: str
     events: list[PlanEvent]
     next_after: int
+
+
+class ApproveRequest(Model):
+    """Body of `approve`. `approver_name` is free text until accounts exist (Phase 5)."""
+
+    approver_name: ApproverName = DEFAULT_APPROVER_NAME
+
+
+class ContinueRequest(Model):
+    """Body of `continue_`. `approver_name` is recorded when the continue re-approves a step."""
+
+    override_flags: list[str] | None = None
+    approver_name: ApproverName = DEFAULT_APPROVER_NAME
 
 
 class ApprovalRecord(Model):

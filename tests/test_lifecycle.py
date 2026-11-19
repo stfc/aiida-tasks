@@ -4,7 +4,7 @@ import pytest
 from stubs import INVESTIGATION
 
 from aiida_tasks import lifecycle
-from aiida_tasks.models import PlanSpec, ResolvedStep, StepSpec, TaskError
+from aiida_tasks.models import ApprovalRecord, PlanSpec, ResolvedStep, StepSpec, TaskError
 from aiida_tasks.plans import PlanRecord
 
 
@@ -95,9 +95,19 @@ def test_fingerprint_issues_name_changed_and_unloaded_steps():
 
 def test_approval_records_time_state_and_node_uuids():
     plan = _proposal()
-    updates = lifecycle.approved_updates(
-        plan, at="2026-11-10T10:00:00+00:00", node_uuids={"0": "n1"}
+    approval = ApprovalRecord(
+        approval_uuid="a1",
+        plan_id=plan.plan_id,
+        approved_by="Ada",
+        approved_via="cli",
+        at="2026-11-10T10:00:00+00:00",
+        steps=[0],
     )
+    updates = lifecycle.approved_updates(
+        plan, at="2026-11-10T10:00:00+00:00", node_uuids={"0": "n1"}, approval=approval
+    )
+    assert updates["approval_uuid"] == "a1"
+    assert updates["approved_by"] == "Ada"
     assert updates["state"] == "running"
     assert updates["approved_at"] == "2026-11-10T10:00:00+00:00"
     assert updates["structures"]["0"]["node_uuid"] == "n1"

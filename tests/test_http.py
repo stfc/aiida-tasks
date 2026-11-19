@@ -15,7 +15,7 @@ from transport_fakes import (
     make_tokens,
 )
 
-from aiida_tasks.models import ErrorResponse
+from aiida_tasks.models import CLIENT_HEADER, ErrorResponse
 from aiida_tasks.ops import OPERATIONS, PAGE_ROUTES, agent_ops, approver_ops, by_name
 from aiida_tasks.transports.http import create_app
 
@@ -200,7 +200,61 @@ def test_happy_path_passes_arguments_to_the_api(client, core):
         f"/plans/{PLAN_ID}/continue", headers=APPROVER, json={"override_flags": ["converged"]}
     )
     assert response.json()["state"] == "running"
-    assert core.calls[-1][2] == {"override_flags": ["converged"]}
+    assert core.calls[-1][2] == {
+        "override_flags": ["converged"],
+        "approver_name": "approver",
+        "approved_via": "http",
+    }
+
+
+@pytest.mark.parametrize(
+    ("header", "via"),
+    [
+        (None, "http"),
+        ("cli", "cli"),
+        ("approve_page", "approve_page"),
+        ("curl", "http"),
+        ("CLI", "http"),
+        ("", "http"),
+    ],
+)
+@pytest.mark.parametrize("action", ["approve", "continue"])
+def test_approved_via_comes_from_the_client_header_and_defaults_to_http(
+    client, core, action, header, via
+):
+    core.states[PLAN_ID] = "awaiting_approval" if action == "approve" else "paused"
+    headers = {**APPROVER, **({CLIENT_HEADER: header} if header is not None else {})}
+    response = client.post(f"/plans/{PLAN_ID}/{action}", headers=headers)
+    assert response.status_code == 200
+    assert core.calls[-1][2]["approved_via"] == via
+
+
+@pytest.mark.parametrize("action", ["approve", "continue"])
+def test_the_approver_name_in_the_body_is_passed_on(client, core, action):
+    core.states[PLAN_ID] = "awaiting_approval" if action == "approve" else "paused"
+    response = client.post(
+        f"/plans/{PLAN_ID}/{action}", headers=APPROVER, json={"approver_name": "  Ada  "}
+    )
+    assert response.status_code == 200
+    assert core.calls[-1][2]["approver_name"] == "Ada"
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 101])
+def test_a_blank_or_oversized_approver_name_is_a_422(client, core, name):
+    response = client.post(
+        f"/plans/{PLAN_ID}/approve", headers=APPROVER, json={"approver_name": name}
+    )
+    assert response.status_code == 422
+    assert "approver_name" in response.json()["errors"][0]["field"]
+    assert core.approver_calls() == []
+
+
+def test_the_approve_page_names_its_client_and_asks_for_a_name(client):
+    page = client.get(f"/approve/{PLAN_ID}").text
+    assert CLIENT_HEADER in page.lower()
+    assert '"approve_page"' in page
+    assert 'id="approver-name"' in page
+    assert "approver_name" in page
 
 
 def test_requests_are_logged_with_principal_and_correlation_id(client, caplog):

@@ -24,6 +24,7 @@ from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
 from ase.data import chemical_symbols
 from pydantic import Field
 
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import STEP_STATES, Envelope, Issue, Model, NodeRef, StepRef, TaskError
 from aiida_tasks.targets import metadata_options
 from aiida_tasks.task import BuildContext, Prediction, StepContext, StepOutcome, Task
@@ -488,12 +489,17 @@ class ExafsEnsembleTask(Task):
         errors = [i for i in _feff_issues(builder) if i.severity == "error"]
         if errors:
             raise TaskError(errors)
-        options = metadata_options(ctx.target, "feff")
+        builder.options = orm.Dict(dict=self.scheduler_options(inputs, ctx.target)["feff"])
+        return builder
+
+    def scheduler_options(
+        self, inputs: ExafsEnsembleInputs, target: TargetConfig
+    ) -> dict[str, dict[str, Any]]:
+        options = metadata_options(target, "feff")
         if not options["resources"]:
             # aiida-feff applies its own default resources only when the key is absent.
             del options["resources"]
-        builder.options = orm.Dict(dict=options)
-        return builder
+        return {"feff": options}
 
     def classify(self, node: Any) -> StepOutcome:
         if node.exit_status == _PARTIAL_EXIT:

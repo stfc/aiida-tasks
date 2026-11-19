@@ -12,10 +12,14 @@ import httpx
 from pydantic import ValidationError
 
 from aiida_tasks.models import (
+    CLIENT_HEADER,
+    DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
+    ApproveRequest,
     Capabilities,
     ChainSummary,
     CheckResponse,
+    ContinueRequest,
     Envelope,
     ErrorResponse,
     EventsResponse,
@@ -39,7 +43,9 @@ from aiida_tasks.ops import by_name
 class TasksClient:
     """Calls the HTTP API with one bearer token. Errors are raised as `TaskError`.
 
-    `transport` is for tests (for example an `httpx.MockTransport` over the app).
+    `transport` is for tests (for example an `httpx.MockTransport` over the app). `via` names the
+    kind of client in `CLIENT_HEADER` (`models.APPROVED_VIA_CLI` for the command line), which the
+    service records as `approved_via` on an approval.
     """
 
     def __init__(
@@ -49,10 +55,14 @@ class TasksClient:
         *,
         transport: httpx.BaseTransport | None = None,
         timeout: float = 60.0,
+        via: str | None = None,
     ) -> None:
+        headers = {"Authorization": f"Bearer {token}"}
+        if via is not None:
+            headers[CLIENT_HEADER] = via
         self._http = httpx.Client(
             base_url=base_url.rstrip("/"),
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             transport=transport,
             timeout=timeout,
         )
@@ -165,12 +175,20 @@ class TasksClient:
         data: dict[str, Any] = self._call("get_view", uuid=uuid, name=name, params=params)
         return data
 
-    def approve(self, plan_id: str) -> CheckResponse:
-        data = self._call("approve", plan_id=plan_id)
-        return CheckResponse.model_validate(data)
+    def approve(
+        self, plan_id: str, approver_name: str = DEFAULT_APPROVER_NAME
+    ) -> CheckResponse:
+        body = ApproveRequest(approver_name=approver_name).model_dump(mode="json")
+        return CheckResponse.model_validate(self._call("approve", plan_id=plan_id, json=body))
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
-        data = self._call("continue_", plan_id=plan_id, json={"override_flags": override_flags})
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None = None,
+        approver_name: str = DEFAULT_APPROVER_NAME,
+    ) -> CheckResponse:
+        body = ContinueRequest(override_flags=override_flags, approver_name=approver_name)
+        data = self._call("continue_", plan_id=plan_id, json=body.model_dump(mode="json"))
         return CheckResponse.model_validate(data)
 
     def stop(self, plan_id: str) -> CheckResponse:

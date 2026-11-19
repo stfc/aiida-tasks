@@ -135,6 +135,36 @@ _PAUSED: dict[str, tuple[NextAction, ...]] = {
             ),
         ),
     ),
+    "differs": (
+        NextAction(
+            action="check",
+            description=(
+                "The next step would run differently from what the person approved: its target "
+                "transport or scheduler options changed, a predicted quantity grew, or a policy "
+                "limit is now exceeded. The paused event lists each difference, approved against "
+                "now. Tell the person; do not carry on yourself."
+            ),
+        ),
+        NextAction(
+            action="continue_",
+            description=(
+                "If the person accepts the differences, continue the plan: that approves the next "
+                "step and the ones after it as they now stand. Continuing needs the approver "
+                "token, so the person confirms it. A limit that is exceeded cannot be accepted."
+            ),
+        ),
+        NextAction(
+            action="propose_run",
+            description=(
+                "If not, or if a limit is exceeded, propose again with supersedes set to this "
+                "plan_id."
+            ),
+        ),
+        NextAction(
+            action="stop",
+            description="If the person wants to end the plan, stop it. Its running step is killed.",
+        ),
+    ),
     "step_blocked": (
         NextAction(
             action="check",

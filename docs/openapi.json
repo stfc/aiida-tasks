@@ -1,24 +1,19 @@
 {
   "components": {
     "schemas": {
-      "Body_continue__plans__plan_id__continue_post": {
+      "ApproveRequest": {
+        "additionalProperties": false,
+        "description": "Body of `approve`. `approver_name` is free text until accounts exist (Phase 5).",
         "properties": {
-          "override_flags": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Override Flags"
+          "approver_name": {
+            "default": "approver",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Approver Name",
+            "type": "string"
           }
         },
-        "title": "Body_continue__plans__plan_id__continue_post",
+        "title": "ApproveRequest",
         "type": "object"
       },
       "Body_search_tasks_search_tasks_post": {
@@ -241,6 +236,35 @@
           "correlation_id"
         ],
         "title": "CheckResponse",
+        "type": "object"
+      },
+      "ContinueRequest": {
+        "additionalProperties": false,
+        "description": "Body of `continue_`. `approver_name` is recorded when the continue re-approves a step.",
+        "properties": {
+          "approver_name": {
+            "default": "approver",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Approver Name",
+            "type": "string"
+          },
+          "override_flags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Flags"
+          }
+        },
+        "title": "ContinueRequest",
         "type": "object"
       },
       "Envelope": {
@@ -2119,6 +2143,22 @@
           },
           {
             "in": "header",
+            "name": "x-aiida-tasks-client",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aiida-Tasks-Client"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -2134,6 +2174,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApproveRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -2174,6 +2231,22 @@
           },
           {
             "in": "header",
+            "name": "x-aiida-tasks-client",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aiida-Tasks-Client"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -2193,7 +2266,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Body_continue__plans__plan_id__continue_post"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ContinueRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
           }

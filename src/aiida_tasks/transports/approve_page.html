@@ -14,7 +14,7 @@
   h4 { font-size: 0.9rem; margin: 0.75rem 0 0.25rem; }
   .notice { border-left: 4px solid #b26a00; padding: 0.5rem 0.75rem; background: rgba(178, 106, 0, 0.1); }
   .error { color: #b00020; font-weight: 600; }
-  input[type=password] { font: inherit; width: 22rem; max-width: 100%; padding: 0.3rem; }
+  input[type=password], input[type=text] { font: inherit; width: 22rem; max-width: 100%; padding: 0.3rem; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0; }
   dt { font-weight: 600; }
   dd { margin: 0; overflow-wrap: anywhere; }
@@ -65,6 +65,9 @@
     <pre id="policy"></pre>
 
     <h2>Decision</h2>
+    <label for="approver-name">Your name (recorded with the approval)</label>
+    <input id="approver-name" type="text" autocomplete="off" spellcheck="false" maxlength="100"
+           placeholder="approver">
     <fieldset>
       <legend>Failed flags to override when continuing</legend>
       <div id="flag-list"></div>
@@ -129,7 +132,7 @@
   }
 
   async function api(method, path, body) {
-    const headers = { Authorization: "Bearer " + token };
+    const headers = { Authorization: "Bearer " + token, "X-Aiida-Tasks-Client": "approve_page" };
     const init = { method: method, headers: headers };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -188,11 +191,13 @@
       const details = node("dl");
       fillDefinitions(details, [
         ["Target", step.target],
+        ["Transport", step.transport],
         ["Status", status ? status.state : "not started"],
         ["Failed flags", status && status.failed_flags.length ? status.failed_flags.join(", ") : "none"],
       ]);
       article.append(details);
       article.append(...jsonBlock("Inputs", step.inputs));
+      article.append(...jsonBlock("Scheduler options by code role", step.options));
       article.append(...jsonBlock("Predicted sizes and job counts", step.predicted));
       if (step.warnings.length) {
         article.append(node("h4", "Warnings"));
@@ -273,6 +278,11 @@
     }
   }
 
+  function approverBody() {
+    const name = $("approver-name").value.trim();
+    return name ? { approver_name: name } : {};
+  }
+
   async function act(action) {
     busy = true;
     updateButtons();
@@ -282,7 +292,12 @@
         const flags = Array.from(document.querySelectorAll("#flag-list input:checked")).map(
           (box) => box.value
         );
-        result = await api("POST", planRoute + "/continue", { override_flags: flags });
+        result = await api("POST", planRoute + "/continue", {
+          override_flags: flags,
+          ...approverBody(),
+        });
+      } else if (action === "approve") {
+        result = await api("POST", planRoute + "/approve", approverBody());
       } else {
         result = await api("POST", planRoute + "/" + action);
       }

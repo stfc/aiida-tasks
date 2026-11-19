@@ -166,6 +166,14 @@ class Task(ABC):
             return predicted
         return scaled_prediction(predicted, getattr(inputs, self.supercell_field))
 
+    def scheduler_options(
+        self, inputs: BaseModel, target: TargetConfig
+    ) -> dict[str, dict[str, Any]]:
+        """Code role -> the `metadata.options` the step's processes get on `target`, as JSON
+        values. Pure, and the same values `build_inputs` applies: the kernel records them at
+        propose and compares them again before each submission. Default: none."""
+        return {}
+
     @abstractmethod
     def validate_inputs(self, inputs: BaseModel, ctx: StepContext) -> list[Issue]:
         """Plugin-level validation after the pydantic model. Never raises for bad input."""

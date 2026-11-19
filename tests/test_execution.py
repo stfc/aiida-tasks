@@ -596,7 +596,9 @@ def test_a_structure_chained_from_an_earlier_step_runs_on_the_derived_supercell(
     assert consumer.extras["task_version"] == 1
 
 
-def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harness_factory):
+def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan_as_differs(
+    harness_factory,
+):
     policy = make_policy(
         {
             **POLICY["tasks"],
@@ -632,8 +634,8 @@ def test_upstream_outputs_that_grow_past_the_approved_count_pause_the_plan(harne
     paused = harness.api.advance(proposed.plan_id)
 
     assert paused.state == "paused"
-    assert paused.pause_code == "step_blocked"
-    assert "jobs is now 5, but 2 was approved; propose again" in paused.pause_reason
+    assert paused.pause_code == "differs"
+    assert "predicted.jobs" in paused.pause_reason
     assert len(harness.submitter.calls) == 1
 
 

@@ -7,6 +7,7 @@ the codes and scheduler resources of the target a step runs on.
 from __future__ import annotations
 
 import copy
+import json
 from typing import TYPE_CHECKING, Any
 
 from aiida_tasks.config import Settings, TargetConfig
@@ -97,6 +98,52 @@ def load_codes(task: Task, target: TargetConfig) -> dict[str, AbstractCode]:
     if issues:
         raise TaskError(issues)
     return codes
+
+
+def transport_type(target: TargetConfig) -> str:
+    """The transport type of the target's computer (`core.local`, `core.ssh`, ...). Calls AiiDA:
+    run on the worker thread. Raises TaskError `unknown_computer` when the computer is not in the
+    profile."""
+    from aiida.common.exceptions import NotExistent
+    from aiida.orm import load_computer
+
+    try:
+        return load_computer(target.computer).transport_type
+    except NotExistent:
+        raise TaskError(
+            [
+                Issue(
+                    code="unknown_computer",
+                    message=(
+                        f"target {target.name!r} names computer {target.computer!r}, which is "
+                        "not in the AiiDA profile"
+                    ),
+                    field="target",
+                    hint="create the computer (`aiida-tasks compute apply`) or fix the operator "
+                    "config",
+                )
+            ],
+            status=422,
+        ) from None
+
+
+def step_options(task: Task, inputs: Any, target: TargetConfig) -> dict[str, dict[str, Any]]:
+    """Code role -> scheduler options for a step, as `Task.scheduler_options` gives them, as plain
+    JSON. Raises TaskError `invalid_options` for a value the options cannot take."""
+    try:
+        options = task.scheduler_options(inputs, target)
+    except ValueError as exc:
+        raise TaskError(
+            [
+                Issue(
+                    code="invalid_options",
+                    message=f"{task.id}: {exc}",
+                    hint="change the scheduler inputs of the step",
+                )
+            ],
+            status=422,
+        ) from exc
+    return json.loads(json.dumps(options))
 
 
 def _role_entry(target: TargetConfig, role: str) -> dict[str, Any]:

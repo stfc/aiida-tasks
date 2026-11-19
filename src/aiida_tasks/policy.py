@@ -15,6 +15,7 @@ from pydantic import field_validator, model_validator
 from aiida_tasks.models import Issue, Model, TaskError
 from aiida_tasks.task import Prediction, Task
 
+LIMIT_EXCEEDED = "limit_exceeded"
 _KEY = re.compile(r"^(?P<task_id>[^@\s]+)@(?P<version>\d+)$")
 
 
@@ -149,7 +150,7 @@ def _limit_issues(limits: dict[str, float], prediction: Prediction) -> list[Issu
             continue
         issues.append(
             Issue(
-                code="limit_exceeded",
+                code=LIMIT_EXCEEDED,
                 message=f"{name} is {_number(value)}, above the operator limit of {_number(limit)}",
                 field=name,
                 hint=f"change the inputs so that {name} is at most {_number(limit)}",

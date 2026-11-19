@@ -63,13 +63,15 @@ def config(tmp_path):
 
 
 TYPED = "typed-approver-token"
+NAME = "Dr Test"
 
 
 @pytest.fixture
 def tty(monkeypatch):
-    """The approver prompt sees a terminal and the human types TYPED."""
+    """The approver prompts see a terminal and the human types TYPED, then NAME."""
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": TYPED)
+    monkeypatch.setattr(cli, "_prompt_approver_name", lambda: NAME)
 
 
 def _agent_token(base):
@@ -223,6 +225,30 @@ def test_approve_sends_the_typed_token(config, clients, tty):
     result = CliRunner().invoke(main, ["--config", str(config_path), "approve", PLAN_ID])
     assert result.exit_code == 0, result.output
     assert clients[-1].token == TYPED
+    assert json.loads(result.output)["kwargs"] == {"approver_name": NAME}
+
+
+def test_the_approver_name_is_asked_after_the_token_and_defaults(config, clients, monkeypatch):
+    config_path, _ = config
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": TYPED)
+    typed = CliRunner().invoke(
+        main, ["--config", str(config_path), "approve", PLAN_ID], input="Ada Lovelace\n"
+    )
+    assert json.loads(typed.output.splitlines()[-1])["kwargs"] == {"approver_name": "Ada Lovelace"}
+    empty = CliRunner().invoke(
+        main, ["--config", str(config_path), "approve", PLAN_ID], input="\n"
+    )
+    assert json.loads(empty.output.splitlines()[-1])["kwargs"] == {"approver_name": "approver"}
+
+
+def test_stop_asks_for_no_name(config, clients, monkeypatch):
+    config_path, _ = config
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": TYPED)
+    monkeypatch.setattr(cli, "_prompt_approver_name", lambda: pytest.fail("asked for a name"))
+    result = CliRunner().invoke(main, ["--config", str(config_path), "stop", PLAN_ID])
+    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("command", ["approve", "stop", "continue"])
@@ -273,7 +299,10 @@ def test_continue_passes_override_flags(config, clients, tty):
         ["--config", str(config_path), "continue", PLAN_ID, "--override", "completed"],
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["kwargs"] == {"override_flags": ["completed"]}
+    assert json.loads(result.output)["kwargs"] == {
+        "override_flags": ["completed"],
+        "approver_name": NAME,
+    }
 
 
 def test_view_passes_name_and_typed_parameters(config, clients):

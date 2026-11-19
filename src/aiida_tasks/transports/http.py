@@ -17,10 +17,16 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from aiida_tasks.auth import Principal, Tokens, authenticate, permits
 from aiida_tasks.models import (
+    APPROVED_VIA_CLI,
+    APPROVED_VIA_HTTP,
+    APPROVED_VIA_PAGE,
+    CLIENT_HEADER,
     EVENTS_DEFAULT_LIMIT,
+    ApproveRequest,
     Capabilities,
     ChainSummary,
     CheckResponse,
+    ContinueRequest,
     Envelope,
     ErrorResponse,
     EventsResponse,
@@ -230,20 +236,43 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
         return core.get_view(uuid, name, dict(request.query_params) or None)
 
     @route("approve", response_model=CheckResponse)
-    def approve(plan_id: str) -> CheckResponse:
-        return core.approve(plan_id)
+    def approve(
+        plan_id: str,
+        body: ApproveRequest | None = None,
+        client: str | None = Header(default=None, alias=CLIENT_HEADER),
+    ) -> CheckResponse:
+        request = body or ApproveRequest()
+        return core.approve(
+            plan_id, approver_name=request.approver_name, approved_via=_approved_via(client)
+        )
 
     @route("continue_", response_model=CheckResponse)
     def continue_(
-        plan_id: str, override_flags: list[str] | None = Body(default=None, embed=True)
+        plan_id: str,
+        body: ContinueRequest | None = None,
+        client: str | None = Header(default=None, alias=CLIENT_HEADER),
     ) -> CheckResponse:
-        return core.continue_(plan_id, override_flags=override_flags)
+        request = body or ContinueRequest()
+        return core.continue_(
+            plan_id,
+            override_flags=request.override_flags,
+            approver_name=request.approver_name,
+            approved_via=_approved_via(client),
+        )
 
     @route("stop", response_model=CheckResponse)
     def stop(plan_id: str) -> CheckResponse:
         return core.stop(plan_id)
 
     return app
+
+
+def _approved_via(client: str | None) -> str:
+    """How an approval arrived: the CLI and the approve page say so in `CLIENT_HEADER`; any other
+    or missing value is plain HTTP. The header is a label for the record, not an authentication."""
+    if client in (APPROVED_VIA_CLI, APPROVED_VIA_PAGE):
+        return client
+    return APPROVED_VIA_HTTP
 
 
 def _error_response(status: int, issues: list[Issue]) -> JSONResponse:

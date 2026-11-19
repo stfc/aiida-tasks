@@ -13,10 +13,12 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from aiida_tasks import capabilities, investigations, lifecycle, sessions, transcripts
+from aiida_tasks import approvals, capabilities, investigations, lifecycle, sessions, transcripts
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
+    APPROVED_VIA_HTTP,
+    DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
     Capabilities,
@@ -66,7 +68,13 @@ class Execution(Protocol):
 
     def check(self, plan_id: str) -> CheckResponse: ...
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None) -> CheckResponse: ...
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None,
+        approver_name: str,
+        approved_via: str,
+    ) -> CheckResponse: ...
 
     def stop(self, plan_id: str) -> CheckResponse: ...
 
@@ -119,8 +127,15 @@ class AiidaTasks:
     def get_proposal(self, plan_id: str) -> ProposeResponse:
         return self.worker.run(self._get_proposal, plan_id)
 
-    def approve(self, plan_id: str) -> CheckResponse:
-        return self.worker.run(self._approve, plan_id)
+    def approve(
+        self,
+        plan_id: str,
+        approver_name: str = DEFAULT_APPROVER_NAME,
+        approved_via: str = APPROVED_VIA_HTTP,
+    ) -> CheckResponse:
+        """Approve a plan. `approver_name` is stored as `approved_by`; `approved_via` is how the
+        request arrived (set by the transport, see `models.APPROVED_VIA_*`)."""
+        return self.worker.run(self._approve, plan_id, approver_name, approved_via)
 
     # ---- running plans ----------------------------------------------------------------
 
@@ -130,8 +145,16 @@ class AiidaTasks:
     def advance(self, plan_id: str) -> CheckResponse:
         return self.worker.run(self._advance, plan_id)
 
-    def continue_(self, plan_id: str, override_flags: list[str] | None = None) -> CheckResponse:
-        return self.worker.run(self.execution.continue_, plan_id, override_flags)
+    def continue_(
+        self,
+        plan_id: str,
+        override_flags: list[str] | None = None,
+        approver_name: str = DEFAULT_APPROVER_NAME,
+        approved_via: str = APPROVED_VIA_HTTP,
+    ) -> CheckResponse:
+        return self.worker.run(
+            self.execution.continue_, plan_id, override_flags, approver_name, approved_via
+        )
 
     def stop(self, plan_id: str) -> CheckResponse:
         return self.worker.run(self.execution.stop, plan_id)
@@ -267,7 +290,7 @@ class AiidaTasks:
             session_id=plan.session_id,
         )
 
-    def _approve(self, plan_id: str) -> CheckResponse:
+    def _approve(self, plan_id: str, approver_name: str, approved_via: str) -> CheckResponse:
         plan = self._plan(plan_id)
         lifecycle.check_approvable(plan)
         issues = self.planner.approval_issues(plan)
@@ -280,11 +303,31 @@ class AiidaTasks:
             lifecycle.check_supersedable(plan.supersedes, old, live=live)
 
         node_uuids = self.planner.materialise(plan)
+        at = lifecycle.now()
+        approval = approvals.store(
+            self.settings,
+            self.policy,
+            plan,
+            covers=list(range(len(plan.resolved))),
+            approved_by=approver_name,
+            approved_via=approved_via,
+            at=at,
+            structure_nodes=node_uuids,
+        )
         self.plans.update(
             plan_id,
-            **lifecycle.approved_updates(plan, at=lifecycle.now(), node_uuids=node_uuids),
+            **lifecycle.approved_updates(plan, at=at, node_uuids=node_uuids, approval=approval),
         )
-        self.plans.add_event(plan_id, "approved", {"structure_nodes": node_uuids})
+        self.plans.add_event(
+            plan_id,
+            "approved",
+            {
+                "structure_nodes": node_uuids,
+                "approval": approval.approval_uuid,
+                "approved_by": approval.approved_by,
+                "approved_via": approval.approved_via,
+            },
+        )
         if old is not None:
             self.plans.update(old.plan_id, **lifecycle.superseded_updates(plan_id))
             self.plans.add_event(old.plan_id, "superseded", {"by": plan_id})
