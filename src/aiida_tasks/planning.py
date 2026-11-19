@@ -184,9 +184,10 @@ class Planner:
 
         The source is resolved again. If its formula or natoms differ from the proposal, the
         approval is refused, because the structure would not be the one the approver saw.
-        Returns the node uuid per step index for those structures only.
+        Every source is resolved and compared before any node is stored, so a refusal stores
+        nothing. Returns the node uuid per step index for those structures only.
         """
-        nodes: dict[str, str] = {}
+        resolved_by_key = {}
         for key, entry in plan.structures.items():
             if is_step_ref(entry["source"]):
                 continue
@@ -217,9 +218,11 @@ class Planner:
                     ],
                     status=409,
                 )
-            node = materialise_structure(resolved, extras={"plan_id": plan.plan_id})
-            nodes[key] = node.uuid
-        return nodes
+            resolved_by_key[key] = resolved
+        return {
+            key: materialise_structure(resolved, extras={"plan_id": plan.plan_id}).uuid
+            for key, resolved in resolved_by_key.items()
+        }
 
     # ---- one step ------------------------------------------------------------------
 

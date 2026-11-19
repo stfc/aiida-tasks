@@ -371,6 +371,23 @@ def test_a_missing_group_leaves_no_orphan_structure_nodes(harness_factory):
     assert structures_of_plan(harness, proposed.plan_id) == []
 
 
+def test_a_changed_later_structure_stores_no_structure_at_all(harness_factory):
+    harness = harness_factory([StructureConsumer], mp={"mp-1": si_cubic(), "mp-2": si_cubic()})
+    steps = [
+        StepSpec(task_id="stub.consume.v1", version=1, inputs={"structure": {"mp_id": mp}})
+        for mp in ("mp-1", "mp-2")
+    ]
+    proposed = harness.api.propose_run(plan_of(harness, *steps))
+    harness.mp["mp-2"] = si_cubic().repeat(2)
+
+    with pytest.raises(TaskError) as excinfo:
+        harness.api.approve(proposed.plan_id)
+
+    assert excinfo.value.issues[0].code == "structure_changed"
+    assert structures_of_plan(harness, proposed.plan_id) == []
+    assert harness.plans.get(proposed.plan_id).state == "awaiting_approval"
+
+
 def test_the_structures_stored_at_approval_join_the_investigation_group(harness_factory):
     harness = harness_factory([StructureConsumer], mp={"mp-1": si_cubic()})
     proposed = harness.api.propose_run(structure_plan(harness))
