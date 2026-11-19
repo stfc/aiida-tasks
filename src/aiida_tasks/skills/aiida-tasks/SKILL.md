@@ -43,7 +43,8 @@ Do the steps in order. Each ends on a criterion.
    ask for or pass that token.
 7. **Follow.** `what-changed SLUG --after N --session SESSION_ID` / `what_changed`: start at `0`, then pass
    the reply's `next_after` as the next `after`. Always pass the session id: polling with it keeps your session
-   from timing out while a long run goes on. It returns every event of the investigation in order: plan, session and
+   from timing out while a long run goes on; if the reply shows `session_ended` for your session, the timeout
+   closed it: start a new one. It returns every event of the investigation in order: plan, session and
    investigation events. `check PLAN_ID` / `check` gives one plan's state and its `next_actions`; do what they
    say. Done when the plan is `finished`, `failed` or `stopped`.
 8. **Pauses.** A paused plan waits for a person. Read `pause_code` and `pause_reason`, tell the person, and

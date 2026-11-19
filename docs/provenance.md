@@ -191,7 +191,10 @@ on export is planned for Phase 5.
 
 `what_changed(investigation, after_seq, limit, session_id)` returns every event of the investigation with `seq`
 above the cursor, in order, and `next_after` for the next call. An optional `session_id` counts as activity, so
-polling with it keeps the session from timing out. Events are plan events (`proposed`, `approved`, `submitted`,
+polling with it keeps the session from timing out. If the session has already ended (for example the
+timeout closed it while the agent was polling), the events are still returned and the session is not touched,
+so the agent sees the `session_ended` event and can start a new session; an unknown session is a 404 and one of
+another investigation a 409. Events are plan events (`proposed`, `approved`, `submitted`,
 `paused`, `continued`, `state_changed`, ...) and the events that have no plan: `investigation_created`,
 `investigation_updated`, `session_started` and `session_ended`. The cursor is the global `seq`, not a
 timestamp. A client merges events for display if it wants a state view.

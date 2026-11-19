@@ -222,7 +222,9 @@ class AiidaTasks:
         session_id: str | None = None,
     ) -> WhatChanged:
         """Events of one investigation after a cursor. A `session_id` of an open session of this
-        investigation counts as activity (`last_seen`), so a polling agent is not timed out."""
+        investigation counts as activity (`last_seen`), so a polling agent is not timed out. An
+        ended session (a timed-out agent still polling) gets the events and is not touched; an
+        unknown session is a 404 and one of another investigation a 409."""
         return self.worker.run(self._what_changed, investigation, after_seq, limit, session_id)
 
     # ---- results ----------------------------------------------------------------------
@@ -463,11 +465,11 @@ class AiidaTasks:
         investigations.get_group(investigation)
         session = None
         if session_id is not None:
-            session = sessions.require(session_id, investigation)
+            session = sessions.require_for_poll(session_id, investigation)
         page = _events_page(
             self.plans, after_seq, limit, investigation=investigation, cursor="after_seq"
         )
-        if session is not None:
+        if session is not None and session.base.extras.get("state", None) == "open":
             sessions.touch(session)
         return WhatChanged(
             investigation=investigation, events=page.events, next_after=page.next_after
