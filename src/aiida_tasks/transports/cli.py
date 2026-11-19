@@ -24,7 +24,13 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from aiida_tasks.auth import Tokens, generate_token, hash_token, load_tokens
-from aiida_tasks.config import DEFAULT_CONFIG_PATH, PLACEHOLDER_SHA256, Settings, load_settings
+from aiida_tasks.config import (
+    CONFIG_ENV,
+    DEFAULT_CONFIG_PATH,
+    PLACEHOLDER_SHA256,
+    Settings,
+    load_settings,
+)
 from aiida_tasks.models import (
     APPROVED_VIA_CLI,
     DEFAULT_APPROVER_NAME,
@@ -769,7 +775,7 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
     except (FileNotFoundError, ValueError) as exc:
         add("config", False, str(exc))
         return checks
-    add("config", True, str(config_path or DEFAULT_CONFIG_PATH))
+    add("config", True, str(config_path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG_PATH))
     try:
         if settings.approver_token_sha256 == PLACEHOLDER_SHA256:
             raise ValueError(

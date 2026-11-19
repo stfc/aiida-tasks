@@ -679,6 +679,14 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
     assert "boom" in delisted["detail"]
 
 
+def test_doctor_names_the_config_file_it_read(config, monkeypatch):
+    config_path, _ = config
+    monkeypatch.setenv("AIIDA_TASKS_CONFIG", str(config_path))
+    result = CliRunner().invoke(main, ["doctor"])
+    checks = json.loads(result.output)
+    assert next(item for item in checks if item["check"] == "config")["detail"] == str(config_path)
+
+
 def test_skill_prints_the_runtime_skill_without_config():
     result = CliRunner().invoke(main, ["skill"])
     assert result.exit_code == 0
