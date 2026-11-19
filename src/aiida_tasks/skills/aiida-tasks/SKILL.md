@@ -67,7 +67,7 @@ Do the steps in order. Each ends on a criterion.
     timeout closed the session first, call `session_end` with the transcript anyway: it is stored once.
 
 When the goal is reached, `update-investigation SLUG --status done`. A status is a label for readers, not a
-record. To archive an investigation (`verdi archive create --groups investigation/SLUG`), wait until its
+record. To archive an investigation (`verdi archive create OUT.aiida --groups investigation/SLUG`), wait until its
 processes have finished: the export needs sealed processes and refuses a running one.
 
 ## Citing

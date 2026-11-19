@@ -55,7 +55,7 @@ scheduler options, a larger predicted size, a limit now exceeded) pauses with `d
 continues, which stores a new approval for that step only: later steps keep their approved values and pause in
 turn if they differ, and a `continue` whose differences changed since they were shown is refused.
 The environment record (installed versions, lock hash, image digest, task set) is stored once per distinct
-environment. `verdi archive create --groups investigation/<slug>` exports the whole record, once the processes have
+environment. `verdi archive create <file>.aiida --groups investigation/<slug>` exports the whole record, once the processes have
 finished (it needs sealed processes). Results are cited
 as `[[aiida:<uuid>]]`; views are for display and not citable. See `docs/provenance.md`.
 

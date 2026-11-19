@@ -321,6 +321,8 @@ curl -fsS -H "Authorization: Bearer $AGENT" \
 | Approve refused, or `paused` with `fingerprint_changed` | A task's code or declarations changed (a service or plugin upgrade) after the proposal. Propose the plan again. |
 | MD or EXAFS step cannot write its folder | The work folder is not writable by the aiida uid (`AIIDA_UID`:`AIIDA_GID`, default 1000:1000): `sudo chown -R $AIIDA_UID:$AIIDA_GID "$AIIDA_WORK_DIR"`, or set `AIIDA_UID`/`AIIDA_GID` to the owner and rebuild. |
 | RabbitMQ "delivery acknowledgement timed out" | `consumer_timeout` not applied. Check that `deploy/rabbitmq.conf` is mounted and restart `rabbitmq`. |
+| EXAFS step fails with exit 310 and an empty `log.dat` on an arm64 host | The bundled FEFF binary is x86_64-only. Under qemu-user (binfmt) the arm64 image lacks the x86_64 loader. Extract an amd64 glibc sysroot (e.g. `/lib64` and `/lib/x86_64-linux-gnu` from an amd64 `python:3.12-slim`) into a folder the daemon can read and set `QEMU_LD_PREFIX` to it on the daemon (a local compose override). Slow, for testing only. |
+| Local Podman (Mac): `permission denied` on the socket even with `DOCKER_GID` set | The Podman VM enforces SELinux. Add `security_opt: ["label=disable"]` to daemon and service in a local override file; with rootless Podman `DOCKER_GID=0` reaches the socket. Compose cannot use `additional_contexts` without buildx: build the runtime image with `podman build --build-context feff=… --build-context mlip=… --build-context mdexafs=… -f deploy/Dockerfile.service`. |
 
 ## Not included on purpose
 
