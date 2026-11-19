@@ -118,7 +118,8 @@ per role, scheduler options per role, the step's note and the predicted quantiti
   **paused step only**: the approver is shown the differences in the `paused` event, and `continue` evaluates
   the step again and is refused (409 `differences_changed`, the plan paused again with the new differences)
   when they are no longer the ones shown. Otherwise it stores a **new approval node** with a
-  `supersedes_approval` extra naming the previous one. The new node covers the paused step and those after it,
+  `supersedes_approval` extra naming the previous one, and holds the accepted `differences` (the `continued`
+  event repeats them). The new node covers the paused step and those after it,
   but later steps keep the values they were approved with, so each is evaluated when due and pauses with its
   own `differs` if it differs. Processes carry the uuid of the approval they ran under in `approval`. A limit
   that is exceeded cannot be approved: the plan must be proposed again, or the operator raises the limit and

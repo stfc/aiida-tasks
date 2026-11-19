@@ -8,7 +8,8 @@ the worker thread. The Dict holds `plan_id`, `investigation`, `correlation_id`, 
 ResolvedStep of each covered step, with transport, computer, codes and options), `fingerprints`
 (step index as a string -> task fingerprint), `taskset_hash`, `structure_nodes` (step index ->
 uuid, for the structures stored at approval), `policy` and `policy_mode` (the operator policy as it
-stood), `approved_by`, `approved_via`, `at` and `supersedes_approval`. The extras
+stood), `differences` (what the approver accepted in a re-approval, empty for a first approval),
+`approved_by`, `approved_via`, `at` and `supersedes_approval`. The extras
 `aiida_tasks_kind: "approval"`, `plan_id` and `investigation` find it, and `supersedes_approval`
 names the approval a re-approval replaces. Processes point at it with their `approval` extra.
 
@@ -42,6 +43,7 @@ def store(
     at: str,
     structure_nodes: dict[str, str] | None = None,
     supersedes: str | None = None,
+    differences: list[dict[str, Any]] | None = None,
 ) -> ApprovalRecord:
     """Store the approval of steps `covers` of `plan`, as `plan.resolved` holds them, and add it,
     with the structure nodes stored for it, to the plan's investigation Group. Raises TaskError 404
@@ -63,6 +65,7 @@ def store(
             "structure_nodes": structure_nodes or {},
             "policy": policy.describe(),
             "policy_mode": settings.policy_mode,
+            "differences": differences or [],
             "approved_by": approved_by,
             "approved_via": approved_via,
             "at": at,

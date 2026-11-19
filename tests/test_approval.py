@@ -241,6 +241,7 @@ def test_approve_stores_an_immutable_node_with_everything_the_approver_saw(harne
         "structure_nodes": {},
         "policy": harness.policy.describe(),
         "policy_mode": "locked",
+        "differences": [],
         "approved_by": "Ada",
         "approved_via": "cli",
         "at": plan.approved_at,
@@ -811,6 +812,11 @@ def test_continue_on_a_differing_step_stores_a_superseding_approval(harness_fact
     assert event["detail"]["approved_by"] == "Grace"
     assert event["detail"]["supersedes_approval"] == first
     assert event["detail"]["step"] == 1
+    shown = events(harness, proposed.plan_id, "paused")[-1]["detail"]["differences"]
+    assert [d["field"] for d in shown] == ["options"]
+    assert event["detail"]["differences"] == shown
+    assert content["differences"] == shown
+    assert node_content(harness, first)["differences"] == []
 
 
 def test_later_steps_are_stamped_with_the_new_approval(harness_factory):

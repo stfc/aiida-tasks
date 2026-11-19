@@ -309,11 +309,14 @@ class Execution:
         detail: dict[str, Any] = {"step": last, "overridden": requested}
         if plan.pause_code == PAUSE_DIFFERS:
             index = 0 if last is None else last + 1
-            approval, resolved = self._reapprove(plan, index, approver_name, approved_via)
+            approval, resolved, accepted = self._reapprove(
+                plan, index, approver_name, approved_via
+            )
             updates.update(lifecycle.reapproved_updates(plan, resolved, approval))
             detail = {
                 "step": index,
                 "overridden": requested,
+                "differences": accepted,
                 "approval": approval.approval_uuid,
                 "approved_by": approval.approved_by,
                 "approved_via": approval.approved_via,
@@ -326,8 +329,9 @@ class Execution:
 
     def _reapprove(
         self, plan: PlanRecord, index: int, approver_name: str, approved_via: str
-    ) -> tuple[ApprovalRecord, list[dict[str, Any]]]:
-        """Store the approval that supersedes the plan's current one for steps `index` onward.
+    ) -> tuple[ApprovalRecord, list[dict[str, Any]], list[dict[str, Any]]]:
+        """Store the approval that supersedes the plan's current one for steps `index` onward, and
+        return it with the resolved steps and the differences the approver accepted.
 
         Step `index` takes the transport, computer, codes, options and prediction it would run with
         now; later steps keep what was approved. Raises TaskError 409 when step `index` cannot be
@@ -381,8 +385,9 @@ class Execution:
             approved_via=approved_via,
             at=lifecycle.now(),
             supersedes=plan.approval_uuid,
+            differences=found,
         )
-        return approval, resolved
+        return approval, resolved, found
 
     def _shown_differences(self, plan_id: str) -> list[dict[str, Any]] | None:
         """The differences of the plan's latest `paused` event, which is what an approver was
