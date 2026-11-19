@@ -133,8 +133,9 @@ entry point, `Settings.environment_packages`, their direct requirements, and the
 are AiiDA plugins; an editable install adds `editable: true` and a `source_sha256` of its source tree);
 `lock_sha256` (the file named by `AIIDA_TASKS_LOCK_PATH`); `image_digest` (`AIIDA_TASKS_IMAGE_DIGEST`); and
 `taskset_hash`. A missing lock or digest is null, and a missing digest logs a warning. An editable install's
-`source_sha256` covers source-like files only (`*.py`, `*.toml`, `*.yaml`, `*.yml`, `*.json`, `*.cfg`, `*.html`,
-`*.md`) and skips `build`, `dist` and `*.egg-info`.
+`source_sha256` covers every file of the tree except `.git`, `.venv`, caches, `build`, `dist`, `*.egg-info`,
+`node_modules` and `*.pyc`, so a changed log or data file changes it too; keep generated files out of the source
+directory of an editable install.
 
 The record is computed in the service process. The daemon runs the processes but does not compute it, so the
 service and the daemon must run the same image; the compose stack uses one image for both. A daemon on another
