@@ -74,6 +74,12 @@ def tty(monkeypatch):
     monkeypatch.setattr(cli, "_prompt_approver_name", lambda: NAME)
 
 
+@pytest.fixture
+def tty_out(monkeypatch):
+    """stdout is a terminal, so `approver-token` may print."""
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: True)
+
+
 def _agent_token(base):
     return (base / "agent.token").read_text().strip()
 
@@ -414,6 +420,30 @@ def test_serve_accepts_non_loopback_with_container_override(monkeypatch, caplog,
     assert any("without TLS" in record.message for record in caplog.records)
 
 
+def _serve_with(monkeypatch, caplog, config_path):
+    import aiida_tasks.service as service
+
+    def fake_build(settings, **kwargs):
+        raise RuntimeError("reached build_service")
+
+    monkeypatch.setattr(service, "build_service", fake_build)
+    with caplog.at_level(logging.WARNING, logger="aiida_tasks.transports.cli"):
+        CliRunner().invoke(main, ["--config", str(config_path), "serve"])
+
+
+def test_serve_warns_when_the_approver_hash_is_the_placeholder(monkeypatch, caplog, config):
+    config_path, _ = config
+    _serve_with(monkeypatch, caplog, config_path)
+    assert any("placeholder" in record.message for record in caplog.records)
+
+
+def test_serve_does_not_warn_once_a_real_hash_is_set(monkeypatch, caplog, config, tty_out):
+    config_path, _ = config
+    CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])
+    _serve_with(monkeypatch, caplog, config_path)
+    assert not any("placeholder" in record.message for record in caplog.records)
+
+
 def test_serve_requires_both_tls_files(tmp_path):
     cert = tmp_path / "cert.pem"
     cert.write_text("x")
@@ -468,7 +498,9 @@ def _token_and_hash(output: str) -> tuple[str, str]:
     return lines[-2], lines[-1].split(": ", 1)[1]
 
 
-def test_approver_token_prints_the_token_and_its_hash_and_writes_nothing(tmp_path, monkeypatch):
+def test_approver_token_prints_the_token_and_its_hash_and_writes_nothing(
+    tmp_path, monkeypatch, tty_out
+):
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(main, ["approver-token"])
     assert result.exit_code == 0, result.output
@@ -477,7 +509,7 @@ def test_approver_token_prints_the_token_and_its_hash_and_writes_nothing(tmp_pat
     assert list(tmp_path.iterdir()) == []
 
 
-def test_approver_token_writes_the_hash_into_the_config_in_place(config):
+def test_approver_token_writes_the_hash_into_the_config_in_place(config, tty_out):
     config_path, base = config
     before = config_path.read_text()
     result = CliRunner().invoke(
@@ -500,7 +532,24 @@ def test_approver_token_writes_the_hash_into_the_config_in_place(config):
     assert without_hash(text) == without_hash(before)
 
 
-def test_approver_token_replaces_a_previous_credential(config):
+def test_approver_token_refuses_when_stdout_is_not_a_terminal(config):
+    config_path, _ = config
+    before = config_path.read_text()
+    result = CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])
+    assert result.exit_code == 1
+    assert "terminal" in result.output
+    assert len(result.stdout.strip().splitlines()) <= 1
+    assert config_path.read_text() == before
+
+
+def test_stdout_is_tty_follows_sys_stdout(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    assert cli._stdout_is_tty() is True
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False)
+    assert cli._stdout_is_tty() is False
+
+
+def test_approver_token_replaces_a_previous_credential(config, tty_out):
     config_path, _ = config
     first = CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])
     second = CliRunner().invoke(main, ["approver-token", "--config", str(config_path)])

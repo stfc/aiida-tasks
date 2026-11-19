@@ -63,15 +63,16 @@ if [ ! -s "$CONFIG_DIR/agent.token" ]; then
 fi
 chmod 0600 "$CONFIG_DIR/agent.token"
 
-# The server keeps only the SHA-256 of the approver token. A config without one (or with the all-zero placeholder
-# from the example) gets a fresh token: its hash goes into config.yaml and the token is printed here, once.
+# The approver token is never generated here: an init log is readable by anyone who can read container logs, and
+# the token authorises approvals. A config without a real hash keeps the all-zero placeholder, which no token
+# matches, so nothing can approve until the operator runs `aiida-tasks approver-token` in a terminal.
 if grep -Eq '^approver_token_sha256: *"?[0-9a-f]{64}"?' "$CONFIG_DIR/config.yaml" \
     && ! grep -Eq '^approver_token_sha256: *"?0{64}"?' "$CONFIG_DIR/config.yaml"; then
     echo "init: approver token hash present in config.yaml, skipping"
 else
-    echo "init: creating the approver token. It is printed once below and stored nowhere: keep it, and keep it"
-    echo "init: away from agents. To replace it later, run: aiida-tasks approver-token --config $CONFIG_DIR/config.yaml"
-    aiida-tasks approver-token --config "$CONFIG_DIR/config.yaml"
+    echo "init: no approver token is set, so nothing can be approved yet. Create one in a terminal:"
+    echo "init:   docker compose run --rm -it service aiida-tasks approver-token --config $CONFIG_DIR/config.yaml"
+    echo "init: then restart the service."
 fi
 
 aiida-tasks compute apply

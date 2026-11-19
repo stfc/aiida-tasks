@@ -75,7 +75,8 @@ docker compose -f deploy/docker-compose.yml up -d
 
 This builds the runtime image (several minutes the first time), starts PostgreSQL and RabbitMQ, then runs
 the one-shot `init` job. `init` creates the AiiDA profile, the aiida-tasks config and tokens, and the compute
-presets. Then it starts the daemon and the service. Re-running `up -d` is safe.
+presets. Then it starts the daemon and the service. Re-running `up -d` is safe. Nothing can be approved until you
+create the approver token (see Tokens).
 
 Check the state:
 
@@ -117,11 +118,24 @@ Read the agent token only when you need it:
 docker compose -f deploy/docker-compose.yml exec service cat /config/agent.token
 ```
 
-No approver token file exists. The first `init` run generates the approver token, writes its hash into
-`config.yaml` and prints the token once in its log (`docker compose -f deploy/docker-compose.yml logs init`). Copy it
-somewhere only you can read, then clear the log. It is not shown again. To replace it (this revokes the old one),
-run `docker compose -f deploy/docker-compose.yml exec service aiida-tasks approver-token --config /config/config.yaml`
-and restart `service`. Without `--config` the command only prints the token and the `approver_token_sha256` line.
+No approver token file exists, and `init` creates no approver token: an init log is readable by anyone who can read
+container logs, and the token authorises approvals. After the first `init` the config holds the all-zero
+placeholder hash, which no token matches, so nothing can be approved yet (`serve` logs a warning while it is the
+placeholder, and `doctor` fails the `tokens` check). Create the credential yourself, in a terminal:
+
+```bash
+docker compose -f deploy/docker-compose.yml run --rm -it service aiida-tasks approver-token --config /config/config.yaml
+docker compose -f deploy/docker-compose.yml restart service
+```
+
+The command prints the token once and writes only its hash into `config.yaml`. Copy the token somewhere only you
+can read; it is not shown again. It refuses to run unless stdout is a terminal (`-it` gives it one), so the token
+cannot end up in a log, a pipe or a file. Running it again replaces the hash and revokes the old token. Without
+`--config` it only prints the token and the `approver_token_sha256` line.
+
+If you set `approver_token_sha256` by hand instead, the hash must be of a high-entropy random token, such as the
+output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`. The server keeps only a SHA-256, so a
+hash of a guessable string can be reversed offline.
 
 Never put the approver token in an agent's config, a chat, or a tool argument. `approve`, `continue` and `stop`
 prompt for it and refuse to run without a terminal.

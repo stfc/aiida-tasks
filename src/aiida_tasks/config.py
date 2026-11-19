@@ -19,6 +19,7 @@ DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+PLACEHOLDER_SHA256 = "0" * 64
 
 
 class TargetConfig(Model):

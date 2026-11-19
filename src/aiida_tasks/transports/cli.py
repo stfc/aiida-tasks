@@ -2,7 +2,8 @@
 
 `serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi`, `skill` and `mcp`
 run in this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt
-and refuse to run without one; `approve` and `continue` then ask for the approver's name. Output is
+and refuse to run without one; `approve` and `continue` then ask for the approver's name.
+`approver-token` prints a token and refuses unless stdout is a terminal. Output is
 JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table). Errors are
 JSON on stderr with exit code 1.
 """
@@ -23,7 +24,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from aiida_tasks.auth import Tokens, generate_token, hash_token, load_tokens
-from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
+from aiida_tasks.config import DEFAULT_CONFIG_PATH, PLACEHOLDER_SHA256, Settings, load_settings
 from aiida_tasks.models import (
     APPROVED_VIA_CLI,
     DEFAULT_APPROVER_NAME,
@@ -105,6 +106,12 @@ def serve(
             CONTAINER_BIND_ENV,
         )
     settings = _settings(ctx)
+    if settings.approver_token_sha256 == PLACEHOLDER_SHA256:
+        log.warning(
+            "approver_token_sha256 is the placeholder: no approver token matches, so nothing can "
+            "be approved. Create one in a terminal with `aiida-tasks approver-token --config <file>` "
+            "and restart"
+        )
     import uvicorn
 
     from aiida_tasks.service import build_service
@@ -420,8 +427,15 @@ def approver_token(config_file: str | None) -> None:
 
     The server stores only the hash. Keep the token away from agents; it is typed at the
     `approve`, `continue` and `stop` prompts and on the approval page. Replacing the hash in
-    the config revokes the old token (restart the service to apply it).
+    the config revokes the old token (restart the service to apply it). Refuses unless stdout is a
+    terminal, so the token never lands in a log, a pipe or a file.
     """
+    if not _stdout_is_tty():
+        raise click.ClickException(
+            "approver-token prints the token and needs an interactive terminal: run it with a "
+            "TTY (docker compose run --rm -it service aiida-tasks approver-token --config "
+            "/config/config.yaml), not through a pipe, a redirect or a log"
+        )
     approver = generate_token()
     digest = hash_token(approver)
     if config_file is not None:
@@ -604,6 +618,10 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def _stdout_is_tty() -> bool:
+    return sys.stdout.isatty()
+
+
 def _prompt_approver_token() -> str:
     """Read the approver token from the terminal. Refuses when stdin is not a TTY, so a script or
     an agent's shell cannot supply it through a pipe, a file or the environment."""
@@ -743,7 +761,7 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
         return checks
     add("config", True, str(config_path or DEFAULT_CONFIG_PATH))
     try:
-        if set(settings.approver_token_sha256) == {"0"}:
+        if settings.approver_token_sha256 == PLACEHOLDER_SHA256:
             raise ValueError(
                 "approver_token_sha256 is the placeholder; run aiida-tasks approver-token"
             )

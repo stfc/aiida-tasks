@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from aiida_tasks.auth import hash_token
-from aiida_tasks.config import load_settings
+from aiida_tasks.config import PLACEHOLDER_SHA256, load_settings
 
 DEPLOY = Path(__file__).parent.parent / "deploy"
 
@@ -236,7 +236,7 @@ def test_janus_threads_can_differ_from_the_core_cap(tmp_path):
 
 def _run_init(tmp_path: Path) -> subprocess.CompletedProcess:
     """entrypoint-init.sh against fake verdi, aiida-pseudo and `compute apply`; the real
-    `aiida-tasks init-config` and `approver-token` run."""
+    `aiida-tasks init-config` runs."""
     real = shutil.which("aiida-tasks")
     assert real is not None
     _fake_bin(tmp_path, "verdi", "exit 0")
@@ -258,19 +258,29 @@ def _run_init(tmp_path: Path) -> subprocess.CompletedProcess:
     )
 
 
-def test_init_creates_an_approver_hash_and_prints_the_token_once(tmp_path):
+def test_init_leaves_the_placeholder_hash_and_prints_no_token(tmp_path):
     config_dir = tmp_path / "config"
-    first = _run_init(tmp_path)
-    assert first.returncode == 0, first.stderr
-    assert not (config_dir / "approver.token").exists()
+    result = _run_init(tmp_path)
+    assert result.returncode == 0, result.stderr
     assert stat.S_IMODE((config_dir / "agent.token").stat().st_mode) == 0o600
+    assert not (config_dir / "approver.token").exists()
 
-    digest = load_settings(config_dir / "config.yaml").approver_token_sha256
-    assert set(digest) != {"0"}
-    printed = [line for line in first.stdout.splitlines() if hash_token(line.strip()) == digest]
-    assert len(printed) == 1
+    assert load_settings(config_dir / "config.yaml").approver_token_sha256 == PLACEHOLDER_SHA256
+    assert "approver-token" in result.stdout
+    output = result.stdout + result.stderr
+    agent = (config_dir / "agent.token").read_text().strip()
+    assert agent not in output
 
-    second = _run_init(tmp_path)
-    assert second.returncode == 0, second.stderr
-    assert load_settings(config_dir / "config.yaml").approver_token_sha256 == digest
-    assert printed[0] not in second.stdout
+
+def test_init_keeps_a_real_hash_set_by_the_operator(tmp_path):
+    config_dir = tmp_path / "config"
+    _run_init(tmp_path)
+    digest = hash_token("operator-chosen-token")
+    config = config_dir / "config.yaml"
+    config.write_text(config.read_text().replace(PLACEHOLDER_SHA256, digest))
+
+    again = _run_init(tmp_path)
+
+    assert again.returncode == 0, again.stderr
+    assert load_settings(config).approver_token_sha256 == digest
+    assert "approver-token" not in again.stdout

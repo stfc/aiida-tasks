@@ -23,7 +23,7 @@ The `aiida-tasks` console script (`aiida_tasks.transports.cli:main`):
 | `skill [--install DIR]` | agent client | Prints the runtime skill for agents (`src/aiida_tasks/skills/aiida-tasks/SKILL.md`), or writes `DIR/aiida-tasks/SKILL.md`. |
 | `mcp` | agent client | The agent tools over stdio, proxying to the HTTP API. |
 | `token generate` | operator | Creates the agent token file (0600) if missing. |
-| `approver-token [--config FILE]` | operator | Makes an approver token, prints it once with its `approver_token_sha256` line, and with `--config` writes the hash into that file. The server stores only the hash. |
+| `approver-token [--config FILE]` | operator | Makes an approver token, prints it once with its `approver_token_sha256` line, and with `--config` writes the hash into that file. The server stores only the hash. Refuses unless stdout is a terminal. A hash set by hand must be of a high-entropy token. |
 | `init-config [--dir DIR]` | operator | Writes `config.yaml` and `policy.yaml` from the presets, creates a missing agent token. |
 | `compute apply`, `compute configure scarf` | operator | Applies the compute presets; sets up SSH access to SCARF. |
 | `doctor` | operator | Checks config, tokens, tasks, policy, profile, daemon, broker, target codes and each task on each target. |
