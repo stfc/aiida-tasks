@@ -538,11 +538,12 @@ class Execution:
             issue = Issue(
                 code="unapproved",
                 message=f"plan {plan.plan_id} has no approval node",
-                hint="steps run only under a stored approval; propose again and approve",
+                hint="steps run only under a stored approval, and continue cannot supply one: "
+                "stop this plan, propose again and approve",
             )
             self._pause(
                 plan.plan_id,
-                f"step {index} cannot be submitted: {issue.message}",
+                f"step {index} cannot be submitted: {issue.message}; {issue.hint}",
                 PAUSE_BLOCKED,
                 {"issues": [issue.model_dump(mode="json")]},
             )

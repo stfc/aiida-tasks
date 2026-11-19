@@ -662,4 +662,6 @@ def test_a_plan_without_an_approval_node_never_submits(harness_factory, slug):
     plan = harness.plans.get(proposed.plan_id)
     assert plan.pause_code == "step_blocked"
     paused = [e for e in harness.plans.events(proposed.plan_id) if e["kind"] == "paused"]
-    assert paused[-1]["detail"]["issues"][0]["code"] == "unapproved"
+    issue = paused[-1]["detail"]["issues"][0]
+    assert issue["code"] == "unapproved"
+    assert "stop" in issue["hint"] and issue["hint"] in plan.pause_reason
