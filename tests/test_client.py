@@ -7,6 +7,7 @@ from transport_fakes import (
     DONE_PLAN_ID,
     PLAN_ID,
     RESULT_UUID,
+    SESSION_ID,
     VIEW_NAME,
     FakeApi,
     make_tokens,
@@ -18,9 +19,12 @@ from aiida_tasks.models import (
     CheckResponse,
     Envelope,
     EventsResponse,
+    InvestigationSpec,
+    InvestigationUpdate,
     NodeDescriptor,
     PlanSpec,
     ProposeResponse,
+    SessionStart,
     StepSpec,
     TaskError,
     TaskInfo,
@@ -31,7 +35,13 @@ from aiida_tasks.transports.http import create_app
 AGENT_TOKEN = "agent-secret"
 APPROVER_TOKEN = "approver-secret"
 FORWARDED_HEADERS = ("host", "content-length")
-PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
+PATH_VALUES = {
+    "plan_id": PLAN_ID,
+    "uuid": RESULT_UUID,
+    "name": VIEW_NAME,
+    "slug": INVESTIGATION,
+    "session_id": SESSION_ID,
+}
 
 
 def _asgi_transport(app, sent: list[tuple[str, str]] | None = None) -> httpx.MockTransport:
@@ -73,6 +83,20 @@ SAMPLE_CALLS = {
     "list_chains": lambda c: c.list_chains(active=True),
     "get_result": lambda c: c.get_result(RESULT_UUID),
     "get_view": lambda c: c.get_view(RESULT_UUID, VIEW_NAME, {"max_frames": 4}),
+    "capabilities": lambda c: c.capabilities(),
+    "create_investigation": lambda c: c.create_investigation(
+        InvestigationSpec(slug=INVESTIGATION, goal="g")
+    ),
+    "list_investigations": lambda c: c.list_investigations(),
+    "get_investigation": lambda c: c.get_investigation(INVESTIGATION),
+    "update_investigation": lambda c: c.update_investigation(
+        INVESTIGATION, InvestigationUpdate(status="done")
+    ),
+    "session_start": lambda c: c.session_start(
+        SessionStart(investigation=INVESTIGATION, harness="opencode")
+    ),
+    "session_end": lambda c: c.session_end(SESSION_ID, "hello"),
+    "what_changed": lambda c: c.what_changed(INVESTIGATION, after_seq=3, limit=5),
     "approve": lambda c: c.approve(PLAN_ID),
     "continue_": lambda c: c.continue_(PLAN_ID, override_flags=["converged"]),
     "stop": lambda c: c.stop(PLAN_ID),
@@ -282,3 +306,27 @@ def test_client_sends_bearer_token(core):
     with TasksClient("http://testserver/", "tok", transport=httpx.MockTransport(handle)) as c:
         c.check(PLAN_ID)
     assert seen == ["Bearer tok"]
+
+
+def test_investigation_and_session_methods_return_models_and_send_the_arguments(agent, core):
+    created = agent.create_investigation(InvestigationSpec(slug=INVESTIGATION, goal="why"))
+    assert created.goal == "why"
+    assert agent.list_investigations()[0].slug == INVESTIGATION
+    assert agent.get_investigation(INVESTIGATION).slug == INVESTIGATION
+    assert agent.update_investigation(INVESTIGATION, InvestigationUpdate(status="done")).status == (
+        "done"
+    )
+    started = agent.session_start(SessionStart(investigation=INVESTIGATION, harness="h"))
+    assert started.state == "open"
+    assert agent.session_end(SESSION_ID, "log").state == "ended"
+    page = agent.what_changed(INVESTIGATION, after_seq=3, limit=5)
+    assert page.next_after == 7
+    assert agent.capabilities().policy_mode == "locked"
+    assert core.calls[-2] == ("what_changed", (INVESTIGATION,), {"after_seq": 3, "limit": 5})
+    assert ("session_end", (SESSION_ID, "log"), {}) in core.calls
+
+
+def test_an_unknown_investigation_raises_task_error(agent):
+    with pytest.raises(TaskError) as caught:
+        agent.get_investigation("nope")
+    assert caught.value.status == 404

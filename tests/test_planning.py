@@ -27,7 +27,7 @@ from stubs import (
 )
 
 from aiida_tasks.api import AiidaTasks
-from aiida_tasks.models import PlanSpec, StepSpec, TaskError
+from aiida_tasks.models import InvestigationSpec, PlanSpec, SessionStart, StepSpec, TaskError
 from aiida_tasks.planning import Availability
 
 MP_OK = {"mp-1": si_cubic()}
@@ -131,20 +131,23 @@ def test_propose_resolves_the_step_and_stores_the_plan(harness_factory):
 def test_propose_carries_investigation_session_and_note_onto_the_plan(harness_factory):
     harness = harness_factory([StructureProducer], mp=MP_OK)
     step = PRODUCE.model_copy(update={"note": "why this one"})
+    harness.api.create_investigation(InvestigationSpec(slug="si-study"))
+    session = harness.api.session_start(SessionStart(investigation="si-study", harness="h"))
+    sid = session.session_id
     response = harness.api.propose_run(
-        PlanSpec(investigation="si-study", session_id="sess-1", steps=[step])
+        PlanSpec(investigation="si-study", session_id=sid, steps=[step])
     )
 
-    assert (response.investigation, response.session_id) == ("si-study", "sess-1")
+    assert (response.investigation, response.session_id) == ("si-study", sid)
     stored = harness.plans.get(response.plan_id)
-    assert (stored.investigation, stored.session_id) == ("si-study", "sess-1")
+    assert (stored.investigation, stored.session_id) == ("si-study", sid)
     assert stored.spec["investigation"] == "si-study"
     assert stored.spec["steps"][0]["note"] == "why this one"
     (event,) = harness.plans.events(response.plan_id)
     assert event["kind"] == "proposed"
     assert event["investigation"] == "si-study"
     assert harness.api.get_proposal(response.plan_id).investigation == "si-study"
-    assert harness.api.events(0, 10).events[0].investigation == "si-study"
+    assert harness.api.plan_events(response.plan_id).events[0].investigation == "si-study"
 
 
 def test_propose_without_a_session_leaves_it_empty(harness_factory):

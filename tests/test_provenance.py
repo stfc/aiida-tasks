@@ -24,7 +24,7 @@ from stubs import (
 )
 
 from aiida_tasks import provenance
-from aiida_tasks.investigations import group_label
+from aiida_tasks.investigations import get_group, group_label
 from aiida_tasks.models import PlanSpec, StepSpec
 from aiida_tasks.plans import PlanRecord
 from aiida_tasks.provenance import TaskRecord, environment_hash, environment_record, stamps
@@ -546,7 +546,9 @@ def test_a_plan_without_approval_or_environment_stamps_none_and_adds_only_the_pr
 
 def test_a_missing_investigation_group_pauses_the_step_without_submitting(harness_factory):
     harness = harness_factory([NoopTask], environment=ENVIRONMENT)
-    proposed = harness.api.propose_run(spec("no-such-group", step()))
+    harness.run(ensure_investigation_group, "deleted-group")
+    proposed = harness.api.propose_run(spec("deleted-group", step()))
+    harness.run(lambda: orm.Group.collection.delete(get_group("deleted-group").pk))
     harness.api.approve(proposed.plan_id)
 
     assert harness.submitter.calls == []

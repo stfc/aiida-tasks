@@ -18,18 +18,26 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from aiida_tasks.auth import Principal, Tokens, authenticate, permits
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationUpdate,
     Issue,
     NodeDescriptor,
     PlanSpec,
     PlanState,
     ProposeResponse,
+    Session,
+    SessionEnd,
+    SessionStart,
     TaskError,
     TaskInfo,
+    WhatChanged,
 )
 from aiida_tasks.ops import Operation, by_name
 
@@ -174,6 +182,40 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     @route("events", response_model=EventsResponse)
     def events(after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT) -> EventsResponse:
         return core.events(after=after, limit=limit)
+
+    @route("capabilities", response_model=Capabilities)
+    def capabilities() -> Capabilities:
+        return core.capabilities()
+
+    @route("create_investigation", response_model=Investigation)
+    def create_investigation(spec: InvestigationSpec) -> Investigation:
+        return core.create_investigation(spec)
+
+    @route("list_investigations", response_model=list[Investigation])
+    def list_investigations() -> list[Investigation]:
+        return core.list_investigations()
+
+    @route("get_investigation", response_model=Investigation)
+    def get_investigation(slug: str) -> Investigation:
+        return core.get_investigation(slug)
+
+    @route("update_investigation", response_model=Investigation)
+    def update_investigation(slug: str, update: InvestigationUpdate) -> Investigation:
+        return core.update_investigation(slug, update)
+
+    @route("session_start", response_model=Session)
+    def session_start(start: SessionStart) -> Session:
+        return core.session_start(start)
+
+    @route("session_end", response_model=Session)
+    def session_end(session_id: str, end: SessionEnd | None = None) -> Session:
+        return core.session_end(session_id, end.transcript if end is not None else None)
+
+    @route("what_changed", response_model=WhatChanged)
+    def what_changed(
+        slug: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> WhatChanged:
+        return core.what_changed(slug, after_seq=after_seq, limit=limit)
 
     @route("get_result", response_model=Envelope | NodeDescriptor)
     def get_result(uuid: str) -> Envelope | NodeDescriptor:

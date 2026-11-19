@@ -23,15 +23,18 @@ from aiida_tasks.api import AiidaTasks
 from aiida_tasks.auth import hash_token
 from aiida_tasks.config import Settings
 from aiida_tasks.execution import Execution
-from aiida_tasks.investigations import group_label
+from aiida_tasks.investigations import create as create_investigation
+from aiida_tasks.investigations import get_group
 from aiida_tasks.models import (
     CheckResponse,
     Envelope,
+    InvestigationSpec,
     Issue,
     Model,
     NodeRef,
     StepRef,
     StructureInput,
+    TaskError,
 )
 from aiida_tasks.plans import PlanRecord, PlanStore
 from aiida_tasks.policy import Policy
@@ -581,6 +584,7 @@ def build_harness(
     settings = make_settings(tmp_path, **(settings_overrides or {}))
     worker = AiiDAWorker()
     worker.run(_reset_default_user)
+    worker.run(ensure_investigation, INVESTIGATION)
     mp = {} if mp is None else mp
     mp_threads: list[str] = []
 
@@ -636,6 +640,7 @@ def build_execution_harness(
     settings = make_settings(tmp_path, **(settings_overrides or {}))
     worker = AiiDAWorker()
     worker.run(_reset_default_user)
+    worker.run(ensure_investigation, INVESTIGATION)
     mp = {} if mp is None else mp
     mp_threads: list[str] = []
 
@@ -687,10 +692,18 @@ def build_execution_harness(
     )
 
 
+def ensure_investigation(slug: str = INVESTIGATION, workspace: str = "test-workspace") -> None:
+    """Create the investigation Group unless an earlier test in this profile already did."""
+    try:
+        get_group(slug)
+    except TaskError:
+        create_investigation(InvestigationSpec(slug=slug), workspace=workspace)
+
+
 def ensure_investigation_group(slug: str = INVESTIGATION) -> orm.Group:
     """The investigation Group of `slug`, created when absent. Call on the worker thread."""
-    group, _ = orm.Group.collection.get_or_create(label=group_label(slug))
-    return group
+    ensure_investigation(slug)
+    return get_group(slug)
 
 
 def _reset_default_user() -> None:

@@ -7,20 +7,26 @@ result reads to `Results`.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from aiida_tasks import lifecycle
+from aiida_tasks import capabilities, investigations, lifecycle, sessions, transcripts
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationUpdate,
     Issue,
     NodeDescriptor,
     PlanEvent,
@@ -28,8 +34,11 @@ from aiida_tasks.models import (
     PlanState,
     ProposeResponse,
     ResolvedStep,
+    Session,
+    SessionStart,
     TaskError,
     TaskInfo,
+    WhatChanged,
 )
 from aiida_tasks.planning import Availability, Planner
 from aiida_tasks.plans import PlanRecord, PlanStore, new_plan_id
@@ -39,6 +48,8 @@ from aiida_tasks.worker import AiiDAWorker
 
 if TYPE_CHECKING:
     from aiida_tasks.results import Results
+
+log = logging.getLogger(__name__)
 
 
 class Execution(Protocol):
@@ -143,7 +154,35 @@ class AiidaTasks:
         return self.worker.run(self._list_chains, states, task_id, since, active)
 
     def reconcile(self) -> dict[str, Any]:
-        return self.worker.run(self.execution.reconcile)
+        return self.worker.run(self._reconcile)
+
+    # ---- investigations, sessions and polling -------------------------------------------
+
+    def capabilities(self) -> Capabilities:
+        return self.worker.run(capabilities.describe, self.settings, self.policy)
+
+    def create_investigation(self, spec: InvestigationSpec) -> Investigation:
+        return self.worker.run(self._create_investigation, spec)
+
+    def list_investigations(self) -> list[Investigation]:
+        return self.worker.run(investigations.list_all)
+
+    def get_investigation(self, slug: str) -> Investigation:
+        return self.worker.run(investigations.get, slug)
+
+    def update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation:
+        return self.worker.run(self._update_investigation, slug, update)
+
+    def session_start(self, start: SessionStart) -> Session:
+        return self.worker.run(self._session_start, start)
+
+    def session_end(self, session_id: str, transcript: str | None = None) -> Session:
+        return self.worker.run(self._session_end, session_id, transcript)
+
+    def what_changed(
+        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> WhatChanged:
+        return self.worker.run(self._what_changed, investigation, after_seq, limit)
 
     # ---- results ----------------------------------------------------------------------
 
@@ -159,6 +198,15 @@ class AiidaTasks:
 
     def _propose(self, spec: PlanSpec) -> ProposeResponse:
         checked = self.planner.check(spec)
+        try:
+            investigations.get_group(spec.investigation)
+        except TaskError as exc:
+            checked.issues.extend(exc.issues)
+        session = None
+        if spec.session_id is not None:
+            session, issue = sessions.check(spec.session_id, spec.investigation)
+            if issue is not None:
+                checked.issues.append(issue)
         if spec.supersedes is not None and self.plans.get(spec.supersedes) is None:
             checked.issues.append(
                 Issue(
@@ -193,6 +241,8 @@ class AiidaTasks:
             )
         )
         self.plans.add_event(plan_id, "proposed", {"steps": n, "correlation_id": correlation_id})
+        if session is not None:
+            sessions.touch(session)
         return self._proposal_view(self._plan(plan_id))
 
     def _get_proposal(self, plan_id: str) -> ProposeResponse:
@@ -248,6 +298,112 @@ class AiidaTasks:
         self.execution.advance(plan_id)
         return self.execution.check(plan_id)
 
+    def _reconcile(self) -> dict[str, Any]:
+        summary = self.execution.reconcile()
+        try:
+            summary["sessions_closed"] = self._close_idle_sessions()
+        except Exception as exc:
+            log.exception("closing idle sessions failed")
+            summary.setdefault("errors", {})["sessions"] = str(exc)
+        return summary
+
+    def _close_idle_sessions(self) -> list[str]:
+        at = datetime.now(timezone.utc)
+        closed = []
+        for node in sessions.idle(self.settings.session_idle_timeout, at):
+            sessions.end(node, "timeout")
+            self.plans.add_event(
+                None,
+                "session_ended",
+                {"session_id": node.uuid, "ended_by": "timeout", "transcript": None},
+                investigation=node.base.extras.get("investigation", None),
+            )
+            closed.append(node.uuid)
+        return closed
+
+    def _create_investigation(self, spec: InvestigationSpec) -> Investigation:
+        session = None
+        if spec.session_id is not None:
+            session = sessions.require(spec.session_id)
+        created = investigations.create(spec, workspace=self.settings.workspace)
+        self.plans.add_event(
+            None,
+            "investigation_created",
+            {"slug": created.slug, "goal": created.goal, "session_id": spec.session_id},
+            investigation=created.slug,
+        )
+        if session is not None:
+            sessions.touch(session)
+        return created
+
+    def _update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation:
+        investigations.get_group(slug)
+        session = None
+        if update.session_id is not None:
+            session = sessions.require(update.session_id, slug)
+        updated, changes = investigations.update(slug, update)
+        if changes:
+            self.plans.add_event(
+                None,
+                "investigation_updated",
+                {"slug": slug, "changes": changes, "session_id": update.session_id},
+                investigation=slug,
+            )
+        if session is not None:
+            sessions.touch(session)
+        return updated
+
+    def _session_start(self, start: SessionStart) -> Session:
+        session = sessions.start(start, workspace=self.settings.workspace)
+        self.plans.add_event(
+            None,
+            "session_started",
+            {
+                "session_id": session.session_id,
+                "harness": session.harness,
+                "model": session.model,
+                "goal": session.goal,
+            },
+            investigation=session.investigation,
+        )
+        return session
+
+    def _session_end(self, session_id: str, transcript: str | None) -> Session:
+        node = sessions.require(session_id)
+        slug = node.base.extras.get("investigation", None)
+        transcript_uuid = None
+        if transcript is not None:
+            text = transcripts.redact(
+                transcript,
+                transcripts.known_secrets(self.settings),
+                self.settings.transcript_max_tool_output,
+            )
+            stored = transcripts.store(
+                text,
+                session=node,
+                investigation=slug,
+                group=investigations.get_group(slug),
+            )
+            transcript_uuid = stored.uuid
+        sessions.end(node, "client", transcript_uuid)
+        sessions.touch(node)
+        self.plans.add_event(
+            None,
+            "session_ended",
+            {"session_id": session_id, "ended_by": "client", "transcript": transcript_uuid},
+            investigation=slug,
+        )
+        return sessions.describe(node)
+
+    def _what_changed(self, investigation: str, after_seq: int, limit: int) -> WhatChanged:
+        investigations.get_group(investigation)
+        page = _events_page(
+            self.plans, after_seq, limit, investigation=investigation, cursor="after_seq"
+        )
+        return WhatChanged(
+            investigation=investigation, events=page.events, next_after=page.next_after
+        )
+
     def _plan_events(self, plan_id: str, after: int, limit: int) -> EventsResponse:
         self._plan(plan_id)
         return _events_page(self.plans, after, limit, plan_id=plan_id)
@@ -295,12 +451,18 @@ class AiidaTasks:
 
 
 def _events_page(
-    plans: PlanStore, after: int, limit: int, plan_id: str | None = None
+    plans: PlanStore,
+    after: int,
+    limit: int,
+    plan_id: str | None = None,
+    investigation: str | None = None,
+    cursor: str = "after",
 ) -> EventsResponse:
-    """One page of the event log after the cursor `after`, validated here for every transport."""
+    """One page of the event log after the cursor `after`, validated here for every transport.
+    `cursor` names the cursor parameter in errors."""
     if after < 0:
         raise TaskError(
-            [Issue(code="invalid_cursor", message="after must be 0 or more", field="after")],
+            [Issue(code="invalid_cursor", message=f"{cursor} must be 0 or more", field=cursor)],
             status=422,
         )
     if not 1 <= limit <= EVENTS_MAX_LIMIT:
@@ -316,6 +478,8 @@ def _events_page(
         )
     events = [
         PlanEvent.model_validate(row)
-        for row in plans.events_after(after=after, limit=limit, plan_id=plan_id)
+        for row in plans.events_after(
+            after=after, limit=limit, plan_id=plan_id, investigation=investigation
+        )
     ]
     return EventsResponse(events=events, next_after=events[-1].seq if events else after)

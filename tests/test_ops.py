@@ -74,3 +74,23 @@ def test_events_are_agent_reads_with_tools_and_one_command():
 def test_by_name_rejects_unknown_operations():
     with pytest.raises(KeyError):
         by_name("get_series")
+
+
+NEW_AGENT_OPERATIONS = {
+    "capabilities": ("GET", "/capabilities"),
+    "create_investigation": ("POST", "/investigations"),
+    "list_investigations": ("GET", "/investigations"),
+    "get_investigation": ("GET", "/investigations/{slug}"),
+    "update_investigation": ("PATCH", "/investigations/{slug}"),
+    "session_start": ("POST", "/sessions"),
+    "session_end": ("POST", "/sessions/{session_id}/end"),
+    "what_changed": ("GET", "/investigations/{slug}/changes"),
+}
+
+
+def test_investigation_session_and_polling_operations_are_agent_operations_with_tools():
+    for name, (method, path) in NEW_AGENT_OPERATIONS.items():
+        op = by_name(name)
+        assert (op.scope, op.method, op.path) == ("agent", method, path)
+        assert op.mcp_name == name
+        assert op.cli_name == name.replace("_", "-")
