@@ -13,17 +13,25 @@ from pydantic import ValidationError
 
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationUpdate,
     Issue,
     NodeDescriptor,
     PlanSpec,
     ProposeResponse,
+    Session,
+    SessionEnd,
+    SessionStart,
     TaskError,
     TaskInfo,
+    WhatChanged,
 )
 from aiida_tasks.ops import by_name
 
@@ -106,6 +114,44 @@ class TasksClient:
             params["since"] = since
         data = self._call("list_chains", params=params)
         return [ChainSummary.model_validate(item) for item in data]
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities.model_validate(self._call("capabilities"))
+
+    def create_investigation(self, spec: InvestigationSpec) -> Investigation:
+        data = self._call("create_investigation", json=spec.model_dump(mode="json"))
+        return Investigation.model_validate(data)
+
+    def list_investigations(self) -> list[Investigation]:
+        data = self._call("list_investigations")
+        return [Investigation.model_validate(item) for item in data]
+
+    def get_investigation(self, slug: str) -> Investigation:
+        return Investigation.model_validate(self._call("get_investigation", slug=slug))
+
+    def update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation:
+        data = self._call(
+            "update_investigation", slug=slug, json=update.model_dump(mode="json")
+        )
+        return Investigation.model_validate(data)
+
+    def session_start(self, start: SessionStart) -> Session:
+        data = self._call("session_start", json=start.model_dump(mode="json"))
+        return Session.model_validate(data)
+
+    def session_end(self, session_id: str, transcript: str | None = None) -> Session:
+        body = SessionEnd(transcript=transcript).model_dump(mode="json")
+        return Session.model_validate(self._call("session_end", session_id=session_id, json=body))
+
+    def what_changed(
+        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> WhatChanged:
+        data = self._call(
+            "what_changed",
+            params={"after_seq": after_seq, "limit": limit},
+            slug=investigation,
+        )
+        return WhatChanged.model_validate(data)
 
     def get_result(self, uuid: str) -> Envelope | NodeDescriptor:
         data = self._call("get_result", uuid=uuid)

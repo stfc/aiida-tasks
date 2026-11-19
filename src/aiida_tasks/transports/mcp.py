@@ -21,24 +21,42 @@ from aiida_tasks.guidance import render_guide
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
+    INVESTIGATION_SLUG_PATTERN,
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     ErrorResponse,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationStatus,
+    InvestigationUpdate,
     Issue,
     NodeDescriptor,
     PlanSpec,
     PlanState,
     ProposeResponse,
+    Session,
+    SessionStart,
     StepSpec,
     TaskError,
     TaskInfo,
+    WhatChanged,
 )
 
 T = TypeVar("T")
 
 PlanId = Annotated[str, Field(pattern=r"^plan_[0-9a-f]{12}$", description="e.g. plan_0a1b2c3d4e5f")]
+Slug = Annotated[
+    str,
+    Field(pattern=INVESTIGATION_SLUG_PATTERN, description="Investigation slug, e.g. cu-strain-1."),
+]
+SessionId = Annotated[str, Field(description="The session_id returned by session_start.")]
+OptionalSessionId = Annotated[
+    str | None,
+    Field(description="Your session_id from session_start. Pass it on every call you can."),
+]
 
 INPUTS_HELP = (
     "Task inputs, as listed by search_tasks. A structure input takes exactly one of: "
@@ -69,6 +87,14 @@ class ProposePlan(PlanSpec):
             "Ordered steps. Each step runs after the previous one finished and its flags "
             "passed. A step may reference an earlier step's output with {step, output}."
         ),
+    )
+    investigation: str = Field(
+        pattern=INVESTIGATION_SLUG_PATTERN,
+        description="Slug of an existing investigation that this plan belongs to.",
+    )
+    session_id: str | None = Field(
+        default=None,
+        description="Your session_id from session_start, an open session of this investigation.",
     )
     correlation_id: str | None = Field(
         default=None, description="Caller's own label for this run, echoed back in every reply."
@@ -108,6 +134,24 @@ class TasksBackend(Protocol):
     def get_view(
         self, uuid: str, name: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]: ...
+
+    def capabilities(self) -> Capabilities: ...
+
+    def create_investigation(self, spec: InvestigationSpec) -> Investigation: ...
+
+    def list_investigations(self) -> list[Investigation]: ...
+
+    def get_investigation(self, slug: str) -> Investigation: ...
+
+    def update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation: ...
+
+    def session_start(self, start: SessionStart) -> Session: ...
+
+    def session_end(self, session_id: str, transcript: str | None = None) -> Session: ...
+
+    def what_changed(
+        self, investigation: str, after_seq: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
+    ) -> WhatChanged: ...
 
 
 SEARCH_DESCRIPTION = (
@@ -174,15 +218,57 @@ GET_VIEW_DESCRIPTION = (
     "values only). The view is data for you to report, not a plan or a submission."
 )
 
+CAPABILITIES_DESCRIPTION = (
+    "Read what this deployment lets you do: the workspace, the policy mode (set by the "
+    "operator; you cannot change it), the action kinds you may take, the approval rule per "
+    "transport ('plan' means a person approves the plan first) and the policy limits. Call it "
+    "first."
+)
+
+CREATE_INVESTIGATION_DESCRIPTION = (
+    "Create an investigation: the named, persistent record that groups your sessions, plans and "
+    "results around one goal. Every plan belongs to one. The slug is lowercase letters, digits, "
+    "'.', '_' or '-'. An existing slug is an error: use get_investigation to see it."
+)
+
+LIST_INVESTIGATIONS_DESCRIPTION = "List the investigations, oldest first, with goal and status."
+
+GET_INVESTIGATION_DESCRIPTION = "Read one investigation by slug: goal, status and creation."
+
+UPDATE_INVESTIGATION_DESCRIPTION = (
+    "Change an investigation's goal and/or status (active, paused, done). The status is a "
+    "label for people and agents to read, not a record of what happened; events are."
+)
+
+SESSION_START_DESCRIPTION = (
+    "Start a session in an existing investigation and get its session_id. Declare your harness, "
+    "model, and the versions of the skills and MCP tools you use. Pass the session_id on every "
+    "later call. A session ends with session_end, or by itself after it has been idle too long."
+)
+
+SESSION_END_DESCRIPTION = (
+    "End a session. Optionally upload your transcript: JSONL with one {role, content, tool?} "
+    "per line, or plain text. Long tool output is shortened and known secrets are removed "
+    "before it is stored. An ended session cannot be used again."
+)
+
+WHAT_CHANGED_DESCRIPTION = (
+    "Read every event of one investigation after a cursor, in order: plan events and "
+    "investigation and session events. Pass the next_after of a reply as after_seq to read what "
+    "follows; an empty page means you are up to date. Use it to poll an investigation."
+)
+
 
 def build_mcp(backend: TasksBackend) -> MCPServer:
     """Build the MCP server with the agent tools over `backend`."""
     server = MCPServer(
         name="aiida-tasks",
         instructions=(
-            "Plan and run AiiDA computational chains. Workflow: search_tasks, then "
-            "propose_run, then show the approve_url to the user. A person approves; you never "
-            "can. Use events or check to follow progress, get_result and get_view to read "
+            "Plan and run AiiDA computational chains. Workflow: capabilities, then "
+            "create_investigation (or get_investigation) and session_start, then search_tasks, "
+            "propose_run with the investigation and your session_id, then show the approve_url "
+            "to the user. A person approves; you never can. At the end call session_end. Use "
+            "what_changed, events or check to follow progress, get_result and get_view to read "
             "results, and quote results with their PK. The aiida_tasks_guide prompt has the full "
             "guidance, including the task catalogue and what to do when a plan pauses."
         ),
@@ -278,6 +364,83 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         ] = None,
     ) -> dict[str, Any]:
         return _guard(lambda: backend.get_view(uuid, name, params))
+
+    @server.tool(name="capabilities", description=CAPABILITIES_DESCRIPTION)
+    def capabilities() -> Capabilities:
+        return _guard(backend.capabilities)
+
+    @server.tool(name="create_investigation", description=CREATE_INVESTIGATION_DESCRIPTION)
+    def create_investigation(
+        slug: Slug,
+        goal: Annotated[str, Field(description="What this investigation is for.")] = "",
+        session_id: OptionalSessionId = None,
+    ) -> Investigation:
+        spec = InvestigationSpec(slug=slug, goal=goal, session_id=session_id)
+        return _guard(lambda: backend.create_investigation(spec))
+
+    @server.tool(name="list_investigations", description=LIST_INVESTIGATIONS_DESCRIPTION)
+    def list_investigations() -> list[Investigation]:
+        return _guard(backend.list_investigations)
+
+    @server.tool(name="get_investigation", description=GET_INVESTIGATION_DESCRIPTION)
+    def get_investigation(slug: Slug) -> Investigation:
+        return _guard(lambda: backend.get_investigation(slug))
+
+    @server.tool(name="update_investigation", description=UPDATE_INVESTIGATION_DESCRIPTION)
+    def update_investigation(
+        slug: Slug,
+        goal: Annotated[str | None, Field(description="New goal; omit to keep it.")] = None,
+        status: Annotated[
+            InvestigationStatus | None, Field(description="New status; omit to keep it.")
+        ] = None,
+        session_id: OptionalSessionId = None,
+    ) -> Investigation:
+        update = InvestigationUpdate(goal=goal, status=status, session_id=session_id)
+        return _guard(lambda: backend.update_investigation(slug, update))
+
+    @server.tool(name="session_start", description=SESSION_START_DESCRIPTION)
+    def session_start(
+        investigation: Slug,
+        harness: Annotated[str, Field(description="The agent harness, e.g. 'opencode'.")],
+        harness_version: Annotated[str, Field(description="Harness version.")] = "",
+        model: Annotated[str, Field(description="Model name or id.")] = "",
+        skills: Annotated[
+            dict[str, str] | None, Field(description="Skills in use: name to version.")
+        ] = None,
+        mcp: Annotated[
+            dict[str, str] | None, Field(description="MCP servers in use: name to version.")
+        ] = None,
+        goal: Annotated[str | None, Field(description="What this session is for.")] = None,
+    ) -> Session:
+        start = SessionStart(
+            investigation=investigation,
+            harness=harness,
+            harness_version=harness_version,
+            model=model,
+            skills=skills or {},
+            mcp=mcp or {},
+            goal=goal,
+        )
+        return _guard(lambda: backend.session_start(start))
+
+    @server.tool(name="session_end", description=SESSION_END_DESCRIPTION)
+    def session_end(
+        session_id: SessionId,
+        transcript: Annotated[
+            str | None, Field(description="Transcript text: JSONL or plain text.")
+        ] = None,
+    ) -> Session:
+        return _guard(lambda: backend.session_end(session_id, transcript))
+
+    @server.tool(name="what_changed", description=WHAT_CHANGED_DESCRIPTION)
+    def what_changed(
+        investigation: Slug,
+        after_seq: Annotated[int, Field(ge=0, description="Read events with seq above this.")] = 0,
+        limit: Annotated[
+            int, Field(ge=1, le=EVENTS_MAX_LIMIT, description="Most events to return.")
+        ] = EVENTS_DEFAULT_LIMIT,
+    ) -> WhatChanged:
+        return _guard(lambda: backend.what_changed(investigation, after_seq, limit))
 
     return server
 

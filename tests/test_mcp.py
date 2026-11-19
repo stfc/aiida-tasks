@@ -11,22 +11,30 @@ from stubs import INVESTIGATION
 from aiida_tasks.auth import Tokens, hash_token
 from aiida_tasks.models import (
     PAUSE_CODES,
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationUpdate,
     Issue,
     PlanEvent,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
+    Session,
+    SessionStart,
     TaskError,
     TaskInfo,
+    WhatChanged,
 )
 from aiida_tasks.ops import agent_ops, approver_ops
 from aiida_tasks.transports.mcp import build_mcp, mounted_app
 
 PLAN_ID = "plan_0a1b2c3d4e5f"
+SESSION_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 TOKENS = Tokens(agent="agent-secret-token", approver_sha256=hash_token("approver-secret-token"))
 TOOL_NAMES = {op.mcp_name for op in agent_ops() if op.mcp_name is not None}
 
@@ -134,6 +142,72 @@ class FakeBackend:
         self.calls.append(("get_view", (uuid, name, params)))
         return {"view": name, "data": {"k": [1.0]}}
 
+    def capabilities(self) -> Capabilities:
+        self.calls.append(("capabilities", None))
+        return Capabilities(
+            workspace="w",
+            policy_mode="locked",
+            actions=["propose_registered_tasks"],
+            approval={"*": "plan"},
+        )
+
+    def _investigation(self, slug: str, goal: str = "", status: str = "active") -> Investigation:
+        return Investigation(
+            slug=slug,
+            uuid="99999999-7777-8888-9999-000000000000",
+            pk=3,
+            goal=goal,
+            status=status,
+            workspace="w",
+            created="2026-11-05T09:00:00+00:00",
+        )
+
+    def create_investigation(self, spec: InvestigationSpec) -> Investigation:
+        self.calls.append(("create_investigation", spec))
+        return self._investigation(spec.slug, spec.goal)
+
+    def list_investigations(self) -> list[Investigation]:
+        self.calls.append(("list_investigations", None))
+        return [self._investigation(INVESTIGATION)]
+
+    def get_investigation(self, slug: str) -> Investigation:
+        self.calls.append(("get_investigation", slug))
+        return self._investigation(slug)
+
+    def update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation:
+        self.calls.append(("update_investigation", (slug, update)))
+        return self._investigation(slug, update.goal or "", update.status or "active")
+
+    def _session(self, state: str) -> Session:
+        return Session(
+            session_id=SESSION_ID,
+            investigation=INVESTIGATION,
+            harness="opencode",
+            harness_version="",
+            model="",
+            skills={},
+            mcp={},
+            goal=None,
+            started_at="2026-11-05T09:30:00+00:00",
+            state=state,
+        )
+
+    def session_start(self, start: SessionStart) -> Session:
+        self.calls.append(("session_start", start))
+        return self._session("open")
+
+    def session_end(self, session_id: str, transcript: str | None = None) -> Session:
+        self.calls.append(("session_end", (session_id, transcript)))
+        return self._session("ended")
+
+    def what_changed(
+        self, investigation: str, after_seq: int = 0, limit: int = 100
+    ) -> WhatChanged:
+        self.calls.append(("what_changed", (investigation, after_seq, limit)))
+        return WhatChanged(
+            investigation=investigation, events=[_event(PLAN_ID)], next_after=4
+        )
+
 
 def _event(plan_id: str) -> PlanEvent:
     return PlanEvent(
@@ -201,6 +275,14 @@ def test_tools_are_exactly_the_agent_operations_that_name_a_tool():
         "list_chains",
         "get_result",
         "get_view",
+        "capabilities",
+        "create_investigation",
+        "list_investigations",
+        "get_investigation",
+        "update_investigation",
+        "session_start",
+        "session_end",
+        "what_changed",
     }
 
 
@@ -431,3 +513,65 @@ def test_http_mount_host_allowlist():
         rejected = http.post("/", json=initialize, headers={**headers, "Host": "evil.example:8765"})
     assert allowed.status_code == 200
     assert rejected.status_code == 421
+
+
+def test_investigation_and_session_tools_build_the_wire_models():
+    backend = FakeBackend()
+
+    async def body(client):
+        await client.call_tool("capabilities", {})
+        await client.call_tool(
+            "create_investigation", {"slug": INVESTIGATION, "goal": "why", "session_id": SESSION_ID}
+        )
+        await client.call_tool("list_investigations", {})
+        await client.call_tool("get_investigation", {"slug": INVESTIGATION})
+        await client.call_tool(
+            "update_investigation", {"slug": INVESTIGATION, "status": "done"}
+        )
+        started = await client.call_tool(
+            "session_start",
+            {
+                "investigation": INVESTIGATION,
+                "harness": "opencode",
+                "skills": {"aiida-tasks": "1"},
+            },
+        )
+        await client.call_tool("session_end", {"session_id": SESSION_ID, "transcript": "log"})
+        changed = await client.call_tool(
+            "what_changed", {"investigation": INVESTIGATION, "after_seq": 2, "limit": 10}
+        )
+        return started, changed
+
+    started, changed = _run(backend, body)
+    assert started.structured_content["session_id"] == SESSION_ID
+    assert changed.structured_content["next_after"] == 4
+    calls = dict(backend.calls)
+    assert calls["create_investigation"].session_id == SESSION_ID
+    assert calls["update_investigation"][1].status == "done"
+    assert calls["session_start"].skills == {"aiida-tasks": "1"}
+    assert calls["session_start"].mcp == {}
+    assert calls["session_end"] == (SESSION_ID, "log")
+    assert calls["what_changed"] == (INVESTIGATION, 2, 10)
+
+
+def test_a_bad_slug_or_status_is_refused_before_the_backend():
+    backend = FakeBackend()
+
+    async def body(client):
+        bad_slug = await client.call_tool("get_investigation", {"slug": "Bad Slug"})
+        bad_status = await client.call_tool(
+            "update_investigation", {"slug": INVESTIGATION, "status": "bogus"}
+        )
+        return bad_slug, bad_status
+
+    bad_slug, bad_status = _run(backend, body)
+    assert bad_slug.is_error and bad_status.is_error
+    assert backend.calls == []
+
+
+def test_propose_run_schema_requires_an_investigation():
+    propose = next(tool for tool in _list_tools() if tool.name == "propose_run")
+    root = propose.input_schema
+    plan = _resolve(root["properties"]["plan"], root)
+    assert "investigation" in plan["required"]
+    assert "session_id" in plan["properties"]

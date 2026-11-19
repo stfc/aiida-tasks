@@ -15,24 +15,32 @@ from stubs import INVESTIGATION
 from aiida_tasks.auth import Tokens, hash_token, load_tokens
 from aiida_tasks.config import Settings
 from aiida_tasks.models import (
+    Capabilities,
     ChainSummary,
     CheckResponse,
     Envelope,
     EventsResponse,
+    Investigation,
+    InvestigationSpec,
+    InvestigationUpdate,
     Issue,
     NodeDescriptor,
     PlanEvent,
     PlanSpec,
     ProposeResponse,
     ResolvedStep,
+    Session,
+    SessionStart,
     StepStatus,
     TaskError,
     TaskInfo,
     ViewRef,
+    WhatChanged,
 )
 
 PLAN_ID = "plan_0123456789ab"
 DONE_PLAN_ID = "plan_stopped00000"
+SESSION_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 RESULT_UUID = "11111111-2222-3333-4444-555555555555"
 DATA_UUID = "66666666-7777-8888-9999-000000000000"
 VIEW_NAME = "chi_k"
@@ -55,6 +63,34 @@ EVENT = PlanEvent(
 
 def _events_response(events: list[PlanEvent], after: int) -> EventsResponse:
     return EventsResponse(events=events, next_after=events[-1].seq if events else after)
+
+
+def investigation(slug: str = INVESTIGATION, goal: str = "g", status: str = "active"):
+    return Investigation(
+        slug=slug,
+        uuid="99999999-7777-8888-9999-000000000000",
+        pk=3,
+        goal=goal,
+        status=status,
+        workspace="test-workspace",
+        created="2026-11-05T09:00:00+00:00",
+    )
+
+
+def session(state: str = "open", transcript_uuid: str | None = None) -> Session:
+    return Session(
+        session_id=SESSION_ID,
+        investigation=INVESTIGATION,
+        harness="opencode",
+        harness_version="1",
+        model="m",
+        skills={},
+        mcp={},
+        goal=None,
+        started_at="2026-11-05T09:30:00+00:00",
+        state=state,
+        transcript_uuid=transcript_uuid,
+    )
 
 
 def proposal(plan_id: str = PLAN_ID) -> ProposeResponse:
@@ -227,6 +263,50 @@ class FakeApi:
         self._plan_state(plan_id)
         self.states[plan_id] = "stopped"
         return self._check(plan_id)
+
+    def capabilities(self) -> Capabilities:
+        self._record("capabilities")
+        return Capabilities(
+            workspace="test-workspace",
+            policy_mode="locked",
+            actions=["propose_registered_tasks"],
+            approval={"*": "plan"},
+        )
+
+    def create_investigation(self, spec: InvestigationSpec) -> Investigation:
+        self._record("create_investigation", spec)
+        return investigation(spec.slug, spec.goal)
+
+    def list_investigations(self) -> list[Investigation]:
+        self._record("list_investigations")
+        return [investigation()]
+
+    def get_investigation(self, slug: str) -> Investigation:
+        self._record("get_investigation", slug)
+        if slug != INVESTIGATION:
+            raise TaskError(
+                [Issue(code="unknown_investigation", message=f"no investigation {slug}")],
+                status=404,
+            )
+        return investigation()
+
+    def update_investigation(self, slug: str, update: InvestigationUpdate) -> Investigation:
+        self._record("update_investigation", slug, update)
+        return investigation(slug, update.goal or "g", update.status or "active")
+
+    def session_start(self, start: SessionStart) -> Session:
+        self._record("session_start", start)
+        return session()
+
+    def session_end(self, session_id: str, transcript: str | None = None) -> Session:
+        self._record("session_end", session_id, transcript)
+        return session("ended")
+
+    def what_changed(
+        self, investigation: str, after_seq: int = 0, limit: int = 100
+    ) -> WhatChanged:
+        self._record("what_changed", investigation, after_seq=after_seq, limit=limit)
+        return WhatChanged(investigation=investigation, events=[EVENT], next_after=EVENT.seq)
 
     def approver_calls(self) -> list[str]:
         return [name for name, _, _ in self.calls if name in ("approve", "continue_", "stop")]

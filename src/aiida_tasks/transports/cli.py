@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, get_args
 
 import click
 import httpx
@@ -26,8 +26,12 @@ from aiida_tasks.config import DEFAULT_CONFIG_PATH, Settings, load_settings
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
+    InvestigationSpec,
+    InvestigationStatus,
+    InvestigationUpdate,
     Issue,
     PlanSpec,
+    SessionStart,
     TaskError,
 )
 from aiida_tasks.policy import Policy
@@ -119,12 +123,24 @@ def search(ctx: click.Context, query: str | None) -> None:
 
 @main.command()
 @click.argument("plan_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--investigation", default=None, help="Investigation slug; overrides the file's.")
+@click.option("--session", "session_id", default=None, help="Session id; overrides the file's.")
 @click.pass_context
-def propose(ctx: click.Context, plan_file: str) -> None:
-    """Propose a plan from a JSON file (a PlanSpec)."""
+def propose(
+    ctx: click.Context, plan_file: str, investigation: str | None, session_id: str | None
+) -> None:
+    """Propose a plan from a JSON file (a PlanSpec). The file may leave out the investigation
+    and session when --investigation and --session give them."""
     try:
-        spec = PlanSpec.model_validate_json(Path(plan_file).read_text())
-    except ValidationError as exc:
+        data = json.loads(Path(plan_file).read_text())
+        if not isinstance(data, dict):
+            raise click.ClickException(f"{plan_file}: top level must be a JSON object")
+        if investigation is not None:
+            data["investigation"] = investigation
+        if session_id is not None:
+            data["session_id"] = session_id
+        spec = PlanSpec.model_validate(data)
+    except (ValueError, ValidationError) as exc:
         raise click.ClickException(str(exc)) from exc
     _run(ctx, "agent", lambda client: client.propose_run(spec))
 
@@ -196,6 +212,128 @@ def events(ctx: click.Context, plan_id: str | None, after: int, limit: int) -> N
         _run(ctx, "agent", lambda client: client.events(after=after, limit=limit))
     else:
         _run(ctx, "agent", lambda client: client.plan_events(plan_id, after=after, limit=limit))
+
+
+@main.command()
+@click.pass_context
+def capabilities(ctx: click.Context) -> None:
+    """Show the workspace, policy mode, allowed actions, approval rule per transport and limits."""
+    _run(ctx, "agent", lambda client: client.capabilities())
+
+
+@main.command("create-investigation")
+@click.argument("slug")
+@click.option("--goal", default="", help="What the investigation is for.")
+@click.option("--session", "session_id", default=None, help="Your session id.")
+@click.pass_context
+def create_investigation(ctx: click.Context, slug: str, goal: str, session_id: str | None) -> None:
+    """Create an investigation."""
+    spec = _model(InvestigationSpec, slug=slug, goal=goal, session_id=session_id)
+    _run(ctx, "agent", lambda client: client.create_investigation(spec))
+
+
+@main.command("list-investigations")
+@click.pass_context
+def list_investigations(ctx: click.Context) -> None:
+    """List investigations, oldest first."""
+    _run(ctx, "agent", lambda client: client.list_investigations())
+
+
+@main.command("get-investigation")
+@click.argument("slug")
+@click.pass_context
+def get_investigation(ctx: click.Context, slug: str) -> None:
+    """Show one investigation."""
+    _run(ctx, "agent", lambda client: client.get_investigation(slug))
+
+
+@main.command("update-investigation")
+@click.argument("slug")
+@click.option("--goal", default=None, help="New goal.")
+@click.option("--status", type=click.Choice(get_args(InvestigationStatus)), default=None)
+@click.option("--session", "session_id", default=None, help="Your session id.")
+@click.pass_context
+def update_investigation(
+    ctx: click.Context, slug: str, goal: str | None, status: str | None, session_id: str | None
+) -> None:
+    """Change an investigation's goal or status."""
+    update = _model(InvestigationUpdate, goal=goal, status=status, session_id=session_id)
+    _run(ctx, "agent", lambda client: client.update_investigation(slug, update))
+
+
+@main.command("session-start")
+@click.argument("investigation")
+@click.option("--harness", required=True, help="The agent harness, e.g. opencode.")
+@click.option("--harness-version", default="")
+@click.option("--model", default="")
+@click.option("--skill", "skills", multiple=True, metavar="NAME=VERSION", help="Repeatable.")
+@click.option("--mcp", "mcp_servers", multiple=True, metavar="NAME=VERSION", help="Repeatable.")
+@click.option("--goal", default=None, help="What the session is for.")
+@click.pass_context
+def session_start(
+    ctx: click.Context,
+    investigation: str,
+    harness: str,
+    harness_version: str,
+    model: str,
+    skills: tuple[str, ...],
+    mcp_servers: tuple[str, ...],
+    goal: str | None,
+) -> None:
+    """Start a session in an investigation and print its session_id."""
+    start = _model(
+        SessionStart,
+        investigation=investigation,
+        harness=harness,
+        harness_version=harness_version,
+        model=model,
+        skills=dict(_parse_param(item, "--skill") for item in skills),
+        mcp=dict(_parse_param(item, "--mcp") for item in mcp_servers),
+        goal=goal,
+    )
+    _run(ctx, "agent", lambda client: client.session_start(start))
+
+
+@main.command("session-end")
+@click.argument("session_id")
+@click.option(
+    "--transcript",
+    "transcript_file",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="Transcript to store: JSONL of {role, content, tool?} lines, or plain text.",
+)
+@click.pass_context
+def session_end(ctx: click.Context, session_id: str, transcript_file: str | None) -> None:
+    """End a session, storing its transcript if given."""
+    transcript = Path(transcript_file).read_text() if transcript_file else None
+    _run(ctx, "agent", lambda client: client.session_end(session_id, transcript))
+
+
+@main.command("what-changed")
+@click.argument("investigation")
+@click.option(
+    "--after",
+    "after_seq",
+    default=0,
+    type=click.IntRange(min=0),
+    show_default=True,
+    help="Return events with a seq above this (the next_after of the previous page).",
+)
+@click.option(
+    "--limit",
+    default=EVENTS_DEFAULT_LIMIT,
+    type=click.IntRange(min=1, max=EVENTS_MAX_LIMIT),
+    show_default=True,
+)
+@click.pass_context
+def what_changed(ctx: click.Context, investigation: str, after_seq: int, limit: int) -> None:
+    """List the events of one investigation in seq order."""
+    _run(
+        ctx,
+        "agent",
+        lambda client: client.what_changed(investigation, after_seq=after_seq, limit=limit),
+    )
 
 
 @main.command()
@@ -461,11 +599,18 @@ def _run(ctx: click.Context, principal: str, call: Callable[[Any], Any]) -> None
     _emit(ctx, result_value)
 
 
-def _parse_param(item: str) -> tuple[str, str]:
+def _parse_param(item: str, hint: str = "--param") -> tuple[str, str]:
     key, sep, value = item.partition("=")
     if not sep or not key:
-        raise click.BadParameter(f"expected KEY=VALUE, got {item!r}", param_hint="--param")
+        raise click.BadParameter(f"expected KEY=VALUE, got {item!r}", param_hint=hint)
     return key, value
+
+
+def _model(cls: type[BaseModel], /, **values: Any) -> Any:
+    try:
+        return cls.model_validate(values)
+    except ValidationError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _emit(ctx: click.Context, payload: Any) -> None:

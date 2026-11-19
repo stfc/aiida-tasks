@@ -91,6 +91,14 @@ def _argv(tmp_path) -> dict[str, list[str]]:
         "stop": ["stop", PLAN_ID],
         "advance": ["advance", PLAN_ID],
         "events": ["events"],
+        "capabilities": ["capabilities"],
+        "create-investigation": ["create-investigation", "inv-1", "--goal", "why"],
+        "list-investigations": ["list-investigations"],
+        "get-investigation": ["get-investigation", "inv-1"],
+        "update-investigation": ["update-investigation", "inv-1", "--status", "done"],
+        "session-start": ["session-start", "inv-1", "--harness", "opencode"],
+        "session-end": ["session-end", UUID],
+        "what-changed": ["what-changed", "inv-1"],
     }
 
 
@@ -108,6 +116,79 @@ def test_every_operation_with_a_command_is_invoked_with_its_scope_and_method(
         expected_token = approver if op.scope == "approver" else agent
         assert clients[-1].token == expected_token, op.name
         assert json.loads(result.output)["method"] == op.name
+
+
+def test_propose_takes_the_investigation_and_session_from_options(config, clients, tmp_path):
+    config_path, _ = config
+    plan = tmp_path / "bare.json"
+    plan.write_text(json.dumps({"steps": PLAN["steps"]}))
+    result = CliRunner().invoke(
+        main,
+        ["--config", str(config_path), "propose", str(plan), "--investigation", "inv-1"]
+        + ["--session", UUID],
+    )
+    assert result.exit_code == 0, result.output
+    spec = json.loads(result.output)["args"][0]
+    assert spec["investigation"] == "inv-1"
+    assert spec["session_id"] == UUID
+
+
+def test_propose_without_an_investigation_is_refused_before_any_call(config, clients, tmp_path):
+    config_path, _ = config
+    plan = tmp_path / "bare.json"
+    plan.write_text(json.dumps({"steps": PLAN["steps"]}))
+    result = CliRunner().invoke(main, ["--config", str(config_path), "propose", str(plan)])
+    assert result.exit_code == 1
+    assert clients == []
+
+
+def test_session_end_sends_the_transcript_file(config, clients, tmp_path):
+    config_path, _ = config
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text('{"role": "user", "content": "hi"}\n')
+    result = CliRunner().invoke(
+        main, ["--config", str(config_path), "session-end", UUID, "--transcript", str(transcript)]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["method"] == "session_end"
+    assert payload["args"] == [UUID, '{"role": "user", "content": "hi"}\n']
+
+
+def test_session_start_collects_skills_and_mcp_versions(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main,
+        ["--config", str(config_path), "session-start", "inv-1", "--harness", "opencode"]
+        + ["--skill", "aiida-tasks=1.2", "--skill", "other=3", "--mcp", "aiida-tasks=0.1"],
+    )
+    assert result.exit_code == 0, result.output
+    start = json.loads(result.output)["args"][0]
+    assert start["skills"] == {"aiida-tasks": "1.2", "other": "3"}
+    assert start["mcp"] == {"aiida-tasks": "0.1"}
+
+
+def test_session_start_rejects_a_malformed_skill(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main,
+        ["--config", str(config_path), "session-start", "inv-1", "--harness", "h"]
+        + ["--skill", "noversion"],
+    )
+    assert result.exit_code == 2
+    assert clients == []
+
+
+def test_what_changed_passes_the_cursor_and_limit(config, clients):
+    config_path, _ = config
+    result = CliRunner().invoke(
+        main,
+        ["--config", str(config_path), "what-changed", "inv-1", "--after", "4", "--limit", "9"],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["args"] == ["inv-1"]
+    assert payload["kwargs"] == {"after_seq": 4, "limit": 9}
 
 
 def test_events_pages_all_plans_or_one_plan_with_the_cursor(config, clients):

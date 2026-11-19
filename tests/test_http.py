@@ -4,10 +4,12 @@ import logging
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from stubs import INVESTIGATION
 from transport_fakes import (
     DONE_PLAN_ID,
     PLAN_ID,
     RESULT_UUID,
+    SESSION_ID,
     VIEW_NAME,
     FakeApi,
     make_tokens,
@@ -25,11 +27,21 @@ PLAN_BODY = {
     "steps": [{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}],
 }
 DOCS_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
-PATH_VALUES = {"plan_id": PLAN_ID, "uuid": RESULT_UUID, "name": VIEW_NAME}
+PATH_VALUES = {
+    "plan_id": PLAN_ID,
+    "uuid": RESULT_UUID,
+    "name": VIEW_NAME,
+    "slug": INVESTIGATION,
+    "session_id": SESSION_ID,
+}
 BODIES = {
     "search_tasks": {"query": "md"},
     "propose_run": PLAN_BODY,
     "continue_": {"override_flags": ["converged"]},
+    "create_investigation": {"slug": INVESTIGATION, "goal": "g"},
+    "update_investigation": {"status": "done"},
+    "session_start": {"investigation": INVESTIGATION, "harness": "opencode"},
+    "session_end": {"transcript": "hello"},
 }
 STATES = {"continue_": "paused"}
 
@@ -259,3 +271,58 @@ def test_view_route_does_not_run_without_a_valid_token(client, core):
     client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}")
     client.get(f"/results/{RESULT_UUID}/views/{VIEW_NAME}", headers=BAD)
     assert core.calls == []
+
+
+def test_investigation_routes_pass_their_arguments_to_the_api(client, core):
+    created = client.post(
+        "/investigations", json={"slug": INVESTIGATION, "goal": "g"}, headers=AGENT
+    )
+    assert created.status_code == 200
+    assert created.json()["slug"] == INVESTIGATION
+    assert client.get("/investigations", headers=AGENT).json()[0]["slug"] == INVESTIGATION
+    assert client.get(f"/investigations/{INVESTIGATION}", headers=AGENT).status_code == 200
+    updated = client.patch(
+        f"/investigations/{INVESTIGATION}", json={"status": "done"}, headers=AGENT
+    )
+    assert updated.json()["status"] == "done"
+    names = [name for name, _, _ in core.calls]
+    assert names == [
+        "create_investigation",
+        "list_investigations",
+        "get_investigation",
+        "update_investigation",
+    ]
+    assert core.calls[3][1][0] == INVESTIGATION
+    assert core.calls[3][1][1].status == "done"
+
+
+def test_an_unknown_investigation_is_404_and_a_bad_status_is_422(client):
+    assert client.get("/investigations/nope", headers=AGENT).status_code == 404
+    bad = client.patch(f"/investigations/{INVESTIGATION}", json={"status": "bogus"}, headers=AGENT)
+    assert bad.status_code == 422
+    bad_slug = client.post("/investigations", json={"slug": "Bad Slug"}, headers=AGENT)
+    assert bad_slug.status_code == 422
+
+
+def test_session_end_takes_an_optional_transcript_body(client, core):
+    url = f"/sessions/{SESSION_ID}/end"
+    assert client.post(url, headers=AGENT).status_code == 200
+    assert client.post(url, json={"transcript": "hi"}, headers=AGENT).status_code == 200
+    assert [call[1] for call in core.calls] == [(SESSION_ID, None), (SESSION_ID, "hi")]
+
+
+def test_what_changed_route_passes_the_cursor_and_limit(client, core):
+    response = client.get(
+        f"/investigations/{INVESTIGATION}/changes?after_seq=3&limit=5", headers=AGENT
+    )
+    assert response.status_code == 200
+    assert response.json()["investigation"] == INVESTIGATION
+    assert core.calls[-1] == ("what_changed", (INVESTIGATION,), {"after_seq": 3, "limit": 5})
+
+
+def test_session_start_and_capabilities_routes(client, core):
+    started = client.post(
+        "/sessions", json={"investigation": INVESTIGATION, "harness": "h"}, headers=AGENT
+    )
+    assert started.json()["session_id"] == SESSION_ID
+    assert client.get("/capabilities", headers=AGENT).json()["approval"] == {"*": "plan"}
