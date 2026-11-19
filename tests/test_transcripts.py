@@ -14,8 +14,8 @@ from aiida_tasks.models import TRANSCRIPT_MAX_LENGTH, TaskError
 from aiida_tasks.transcripts import (
     AGENT_TOKEN_NAME,
     check_size,
-    known_secrets,
     is_jsonl,
+    known_secrets,
     redact,
 )
 

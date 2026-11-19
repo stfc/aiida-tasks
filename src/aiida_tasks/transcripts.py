@@ -317,7 +317,7 @@ def _shrink_block(block: Any, limit: int, cap: int, tool_limit: int) -> Any:
 
 
 def _truncated_block(block: dict[str, Any], size: int) -> dict[str, Any]:
-    """The identity of an oversized block (`type`, `name`, `id`, when short strings) and the marker."""
+    """An oversized block's `type`, `name` and `id` (if short strings) and the marker."""
     kept = {
         key: block[key]
         for key in KEPT_BLOCK_KEYS

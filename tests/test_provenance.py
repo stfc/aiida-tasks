@@ -259,7 +259,8 @@ def test_the_source_hash_ignores_caches_and_version_control(world, settings, reg
     )
     before = packages(environment_record(settings, registry))["plugin"]
 
-    for name in (".git", ".venv", "__pycache__", "build", "dist", "plugin.egg-info", "node_modules"):
+    skipped = (".git", ".venv", "__pycache__", "build", "dist", "plugin.egg-info", "node_modules")
+    for name in skipped:
         (source / name).mkdir()
         (source / name / "noise.py").write_text(name)
     (source / "mod.cpython-312.pyc").write_bytes(b"\0")

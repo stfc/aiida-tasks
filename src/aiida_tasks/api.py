@@ -1,7 +1,8 @@
 """The `AiidaTasks` facade: the one API the transports call.
 
 Every AiiDA call and plan write runs on the AiiDA worker thread, so they are serialised there.
-Only the redaction of a transcript, which needs no AiiDA, runs on the caller's thread. The run-time operations (submit, advance, stop, reconcile) belong to the injected `Execution`, and
+Only the redaction of a transcript, which needs no AiiDA, runs on the caller's thread. The
+run-time operations (submit, advance, stop, reconcile) belong to the injected `Execution`, and
 result reads to `Results`.
 """
 

@@ -801,8 +801,8 @@ class Execution:
 
     def _structure_node(self, plan: PlanRecord, index: int, task: Task, model: Any) -> Any:
         """The stored StructureData a step runs on. A StepRef structure is derived now, from the
-        finished producer's output, by the task's `derive_structure`, recorded by provenance, and added
-        to the plan's investigation Group."""
+        finished producer's output, by the task's `derive_structure`, recorded by provenance, and
+        added to the plan's investigation Group."""
         entry = plan.structures[str(index)]
         if entry["node_uuid"] is not None:
             return orm.load_node(uuid=entry["node_uuid"])
