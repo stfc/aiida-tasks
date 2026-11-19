@@ -15,10 +15,11 @@ The `aiida-tasks` console script (`aiida_tasks.transports.cli:main`):
 |---|---|---|
 | `serve` | operator | HTTP API, approval page, `/mcp` and the reconciler (`--host`, `--port`, TLS flags). |
 | `search [QUERY]`, `propose FILE`, `check PLAN_ID`, `list [--active]`, `result UUID`, `view UUID NAME` | agent | Through the HTTP API with the agent token. |
-| `approve PLAN_ID`, `continue PLAN_ID [--override FLAG]`, `stop PLAN_ID` | approver | Through the HTTP API with the approver token. |
+| `approve PLAN_ID`, `continue PLAN_ID [--override FLAG]`, `stop PLAN_ID` | approver | Through the HTTP API. Prompt for the approver token and refuse to run without a terminal. |
 | `mcp` | agent client | The agent tools over stdio, proxying to the HTTP API. |
-| `token generate --role agent\|approver` | operator | Creates a token file (0600) if missing. |
-| `init-config [--dir DIR]` | operator | Writes `config.yaml` and `policy.yaml` from the presets, creates missing tokens. |
+| `token generate` | operator | Creates the agent token file (0600) if missing. |
+| `approver-token [--config FILE]` | operator | Makes an approver token, prints it once with its `approver_token_sha256` line, and with `--config` writes the hash into that file. The server stores only the hash. |
+| `init-config [--dir DIR]` | operator | Writes `config.yaml` and `policy.yaml` from the presets, creates a missing agent token. |
 | `compute apply`, `compute configure scarf` | operator | Applies the compute presets; sets up SSH access to SCARF. |
 | `doctor` | operator | Checks config, tokens, tasks, policy, profile, daemon, broker, target codes and each task on each target. |
 

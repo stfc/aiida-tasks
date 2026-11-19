@@ -70,25 +70,31 @@ The NVIDIA NGC QE image is a GPU build and does not run on a CPU host. The EXAFS
 
 ## Tokens
 
-Two bearer tokens live in the `aiida_config` volume, mode 0600:
+There are two bearer tokens:
 
-| File | Who holds it | Covers |
-|---|---|---|
-| `/config/agent.token` | the agent or MCP client | search, propose, check, list, results, views |
-| `/config/approver.token` | the person at the VM only | approve, continue, stop |
+| Token | Stored as | Who holds it | Covers |
+|---|---|---|---|
+| agent | `/config/agent.token` in the `aiida_config` volume, mode 0600 | the agent or MCP client | search, propose, check, list, results, views |
+| approver | only its SHA-256, as `approver_token_sha256` in `config.yaml` | the person at the VM only | approve, continue, stop |
 
-Read them only when you need them:
+Read the agent token only when you need it:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec service cat /config/agent.token
-docker compose -f deploy/docker-compose.yml exec service cat /config/approver.token
 ```
 
-Never put the approver token in an agent's config, a chat, or a tool argument.
+No approver token file exists. The first `init` run generates the approver token, writes its hash into
+`config.yaml` and prints the token once in its log (`docker compose -f deploy/docker-compose.yml logs init`). Copy it
+somewhere only you can read, then clear the log. It is not shown again. To replace it (this revokes the old one),
+run `docker compose -f deploy/docker-compose.yml exec service aiida-tasks approver-token --config /config/config.yaml`
+and restart `service`. Without `--config` the command only prints the token and the `approver_token_sha256` line.
+
+Never put the approver token in an agent's config, a chat, or a tool argument. `approve`, `continue` and `stop`
+prompt for it and refuse to run without a terminal.
 
 ## Targets and policy
 
-The operator owns two files in the `aiida_config` volume: `config.yaml` (targets, paths, token files) and
+The operator owns two files in the `aiida_config` volume: `config.yaml` (targets, paths, token settings) and
 `policy.yaml` (what each task version may do). `entrypoint-init.sh` writes them from the presets in
 `src/aiida_tasks/presets/` the first time, and never overwrites them. Edit them in the volume, then restart
 `service` and `daemon`. `doctor` checks both against the loaded tasks.
@@ -155,7 +161,7 @@ never touches the profile.
   ```
 
   `-T` is required: stdio cannot run with a TTY.
-- **Approver token** (`/config/approver.token`): only for a trusted, human-facing client that shows its own approval
+- **Approver token** (hash in `config.yaml`; the token is held by the person): only for a trusted, human-facing client that shows its own approval
   step, and for the CLI and the approval page. It also satisfies agent operations, so any client holding it can do
   everything. Never put it in an agent's config, a tool argument or a model's context.
 - **Approval**: `propose_run` returns `approve_url`. A person opens it and enters the approver token (see below).

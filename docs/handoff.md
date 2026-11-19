@@ -164,7 +164,7 @@ The wire models are in `models.py`. The enums are `Literal` types (`PlanState`, 
 
 Only a person approves. The service enforces this with credentials, whichever client is in use.
 
-Each deployment has two bearer tokens, both kept in `0600` config files. The agent token covers every agent operation: search, propose, check, advance, events, list, results and views. The approver credential covers approve, continue and stop, and also satisfies agent operations. The approver credential never appears in a tool schema and is never passed as an agent-supplied argument.
+Each deployment has two bearer tokens. The agent token is kept in a `0600` file and covers every agent operation: search, propose, check, advance, events, list, results and views. The approver token is never stored on the server: the config holds `approver_token_sha256`, and the server hashes the presented token and compares in constant time (`aiida-tasks approver-token` makes one). It covers approve, continue and stop, and also satisfies agent operations. The CLI prompts for it with `getpass` and refuses without a TTY. It never appears in a tool schema and is never passed as an agent-supplied argument.
 
 There are three ways to approve:
 

@@ -54,16 +54,25 @@ run_quiet "broker configuration" verdi -p "$PROFILE" profile configure-broker co
     --broker-username "$RABBITMQ_USER" \
     --broker-password "$RABBITMQ_PASSWORD"
 
-# Idempotent: creates missing files only. Token files are created 0600 and never rotated here.
+# Idempotent: creates missing files only. The agent token file is created 0600 and never rotated here.
 aiida-tasks init-config --dir "$CONFIG_DIR"
 
-for token in agent.token approver.token; do
-    if [ ! -s "$CONFIG_DIR/$token" ]; then
-        echo "init: $CONFIG_DIR/$token is missing after init-config" >&2
-        exit 1
-    fi
-    chmod 0600 "$CONFIG_DIR/$token"
-done
+if [ ! -s "$CONFIG_DIR/agent.token" ]; then
+    echo "init: $CONFIG_DIR/agent.token is missing after init-config" >&2
+    exit 1
+fi
+chmod 0600 "$CONFIG_DIR/agent.token"
+
+# The server keeps only the SHA-256 of the approver token. A config without one (or with the all-zero placeholder
+# from the example) gets a fresh token: its hash goes into config.yaml and the token is printed here, once.
+if grep -Eq '^approver_token_sha256: *"?[0-9a-f]{64}"?' "$CONFIG_DIR/config.yaml" \
+    && ! grep -Eq '^approver_token_sha256: *"?0{64}"?' "$CONFIG_DIR/config.yaml"; then
+    echo "init: approver token hash present in config.yaml, skipping"
+else
+    echo "init: creating the approver token. It is printed once below and stored nowhere: keep it, and keep it"
+    echo "init: away from agents. To replace it later, run: aiida-tasks approver-token --config $CONFIG_DIR/config.yaml"
+    aiida-tasks approver-token --config "$CONFIG_DIR/config.yaml"
+fi
 
 aiida-tasks compute apply
 

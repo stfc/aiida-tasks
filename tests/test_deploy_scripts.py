@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
+import stat
 import subprocess
 import time
 from pathlib import Path
+
+from aiida_tasks.auth import hash_token
+from aiida_tasks.config import load_settings
 
 DEPLOY = Path(__file__).parent.parent / "deploy"
 
@@ -227,3 +232,45 @@ def test_janus_threads_can_differ_from_the_core_cap(tmp_path):
     assert args[args.index("--cpus") + 1] == "6"
     assert "OMP_NUM_THREADS=2" in args
     assert "MKL_NUM_THREADS=2" in args
+
+
+def _run_init(tmp_path: Path) -> subprocess.CompletedProcess:
+    """entrypoint-init.sh against fake verdi, aiida-pseudo and `compute apply`; the real
+    `aiida-tasks init-config` and `approver-token` run."""
+    real = shutil.which("aiida-tasks")
+    assert real is not None
+    _fake_bin(tmp_path, "verdi", "exit 0")
+    _fake_bin(tmp_path, "aiida-pseudo", 'echo "SSSP/1.3/PBEsol/efficiency"')
+    _fake_bin(tmp_path, "aiida-tasks", f'[ "$1" = compute ] && exit 0\nexec {real} "$@"')
+    return subprocess.run(
+        ["sh", str(DEPLOY / "entrypoint-init.sh")],
+        env=_env(
+            tmp_path,
+            AIIDA_TASKS_CONFIG_DIR=str(tmp_path / "config"),
+            AIIDA_TASKS_WORK_DIR=str(tmp_path / "work"),
+            RABBITMQ_USER="u",
+            RABBITMQ_PASSWORD="p",
+            POSTGRES_PASSWORD="p",
+        ),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_init_creates_an_approver_hash_and_prints_the_token_once(tmp_path):
+    config_dir = tmp_path / "config"
+    first = _run_init(tmp_path)
+    assert first.returncode == 0, first.stderr
+    assert not (config_dir / "approver.token").exists()
+    assert stat.S_IMODE((config_dir / "agent.token").stat().st_mode) == 0o600
+
+    digest = load_settings(config_dir / "config.yaml").approver_token_sha256
+    assert set(digest) != {"0"}
+    printed = [line for line in first.stdout.splitlines() if hash_token(line.strip()) == digest]
+    assert len(printed) == 1
+
+    second = _run_init(tmp_path)
+    assert second.returncode == 0, second.stderr
+    assert load_settings(config_dir / "config.yaml").approver_token_sha256 == digest
+    assert printed[0] not in second.stdout
