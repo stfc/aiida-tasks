@@ -888,6 +888,27 @@
       "ResolvedStep": {
         "additionalProperties": false,
         "properties": {
+          "codes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Codes",
+            "type": "object"
+          },
+          "computer": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computer"
+          },
           "fingerprint": {
             "title": "Fingerprint",
             "type": "string"
@@ -900,6 +921,17 @@
             "additionalProperties": true,
             "title": "Inputs",
             "type": "object"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           },
           "options": {
             "additionalProperties": {

@@ -14,7 +14,7 @@ from aiida_tasks.config import Settings, TargetConfig
 from aiida_tasks.models import Issue, TaskError
 
 if TYPE_CHECKING:
-    from aiida.orm import AbstractCode
+    from aiida.orm import AbstractCode, Computer
 
     from aiida_tasks.task import Task
 
@@ -100,15 +100,14 @@ def load_codes(task: Task, target: TargetConfig) -> dict[str, AbstractCode]:
     return codes
 
 
-def transport_type(target: TargetConfig) -> str:
-    """The transport type of the target's computer (`core.local`, `core.ssh`, ...). Calls AiiDA:
-    run on the worker thread. Raises TaskError `unknown_computer` when the computer is not in the
-    profile."""
+def load_computer(target: TargetConfig) -> Computer:
+    """The AiiDA computer of `target`. Calls AiiDA: run on the worker thread. Raises TaskError
+    `unknown_computer` when the computer is not in the profile."""
     from aiida.common.exceptions import NotExistent
-    from aiida.orm import load_computer
+    from aiida.orm import load_computer as load
 
     try:
-        return load_computer(target.computer).transport_type
+        return load(target.computer)
     except NotExistent:
         raise TaskError(
             [
@@ -125,6 +124,24 @@ def transport_type(target: TargetConfig) -> str:
             ],
             status=422,
         ) from None
+
+
+def transport_type(target: TargetConfig) -> str:
+    """The transport type of the target's computer (`core.local`, `core.ssh`, ...). Calls AiiDA:
+    run on the worker thread. Raises TaskError `unknown_computer` when the computer is not in the
+    profile."""
+    return load_computer(target).transport_type
+
+
+def computer_record(computer: Computer) -> dict[str, str]:
+    """`{"label", "uuid"}` of a computer: the identity an approval pins, so a computer re-created
+    or re-pointed under the same label is a difference."""
+    return {"label": computer.label, "uuid": computer.uuid}
+
+
+def code_records(codes: dict[str, AbstractCode]) -> dict[str, str]:
+    """Code role -> uuid of the loaded code."""
+    return {role: code.uuid for role, code in codes.items()}
 
 
 def step_options(task: Task, inputs: Any, target: TargetConfig) -> dict[str, dict[str, Any]]:

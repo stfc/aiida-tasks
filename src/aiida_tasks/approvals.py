@@ -94,6 +94,8 @@ def differences(
     approved: ResolvedStep,
     *,
     transport: str | None,
+    computer: dict[str, str] | None,
+    codes: dict[str, str],
     options: dict[str, dict[str, Any]],
     quantities: dict[str, float],
     limit_issues: list[Any],
@@ -102,6 +104,9 @@ def differences(
     `{"field", "approved", "now"}`. Empty when nothing differs.
 
     - `transport`: the transport type of the target's computer differs.
+    - `computer`: the computer (label and uuid) differs, as when it was re-created or the label
+      now names another one.
+    - `codes`: the code (uuid) of any role differs, or a role gained or lost its code.
     - `options`: the role -> scheduler options differ in any way.
     - `predicted.<name>`: a quantity named in the approved prediction is now larger. A smaller
       value, and a quantity the approved prediction did not have, are not differences.
@@ -111,6 +116,10 @@ def differences(
     found: list[dict[str, Any]] = []
     if transport != approved.transport:
         found.append({"field": "transport", "approved": approved.transport, "now": transport})
+    if computer != approved.computer:
+        found.append({"field": "computer", "approved": approved.computer, "now": computer})
+    if codes != approved.codes:
+        found.append({"field": "codes", "approved": approved.codes, "now": codes})
     if options != approved.options:
         found.append({"field": "options", "approved": approved.options, "now": options})
     before = approved.predicted.get("quantities", {})

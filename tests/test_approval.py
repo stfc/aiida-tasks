@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import ClassVar
 
 import pytest
 from aiida import orm
@@ -16,6 +17,7 @@ from stubs import (
     TrajectoryProducer,
     build_execution_harness,
     close_harness,
+    ensure_code,
     ensure_investigation_group,
     finish,
     make_policy,
@@ -340,6 +342,8 @@ def approved_step(**changes) -> ResolvedStep:
         "fingerprint": "f",
         "predicted": {"quantities": {"jobs": 4.0, "calcjobs": 4.0}},
         "transport": "core.local",
+        "computer": {"label": "localhost", "uuid": "c-1"},
+        "codes": {"role": "code-1"},
         "options": {"role": {"max_wallclock_seconds": 60}},
     }
     return ResolvedStep(**{**values, **changes})
@@ -348,6 +352,8 @@ def approved_step(**changes) -> ResolvedStep:
 def compare(approved=None, **now):
     values = {
         "transport": "core.local",
+        "computer": {"label": "localhost", "uuid": "c-1"},
+        "codes": {"role": "code-1"},
         "options": {"role": {"max_wallclock_seconds": 60}},
         "quantities": {"jobs": 4.0, "calcjobs": 4.0},
         "limit_issues": [],
@@ -375,6 +381,22 @@ def test_another_transport_or_other_options_differ():
     [changed] = compare(options={"role": {"max_wallclock_seconds": 120}})
     assert changed["field"] == "options"
     assert changed["now"] == {"role": {"max_wallclock_seconds": 120}}
+
+
+def test_a_repointed_computer_differs_even_with_the_same_label():
+    [moved] = compare(computer={"label": "localhost", "uuid": "c-2"})
+    assert moved == {
+        "field": "computer",
+        "approved": {"label": "localhost", "uuid": "c-1"},
+        "now": {"label": "localhost", "uuid": "c-2"},
+    }
+
+
+def test_a_changed_gained_or_lost_code_differs():
+    [changed] = compare(codes={"role": "code-2"})
+    assert changed == {"field": "codes", "approved": {"role": "code-1"}, "now": {"role": "code-2"}}
+    assert [d["field"] for d in compare(codes={"role": "code-1", "other": "code-3"})] == ["codes"]
+    assert [d["field"] for d in compare(codes={})] == ["codes"]
 
 
 def test_an_exceeded_limit_differs():
@@ -451,6 +473,81 @@ def test_a_target_on_another_computer_pauses_the_step(harness_factory):
     assert found["transport"]["approved"] == "core.local"
     assert found["transport"]["now"] == "core.ssh"
     assert len(harness.submitter.calls) == 1
+
+
+class CodedTask(OptionsTask):
+    """The options stub with a code role, so a step pins the code its target maps `janus` to."""
+
+    id: ClassVar[str] = "stub.coded.v1"
+    code_roles: ClassVar[tuple[str, ...]] = ("janus",)
+
+
+CODED_POLICY = {
+    **POLICY["tasks"],
+    "stub.coded.v1@1": {"targets": ["local"], "default_target": "local"},
+}
+
+
+def coded_chain(harness) -> PlanSpec:
+    step = StepSpec(task_id="stub.coded.v1", version=1, inputs={"value": 1})
+    later = StepSpec(
+        task_id="stub.coded.v1",
+        version=1,
+        inputs={"value": 2, "reference": {"step": 0, "output": "result"}},
+    )
+    return plan_of(harness, step, later)
+
+
+def test_a_step_records_the_computer_and_the_code_it_was_approved_with(harness_factory):
+    harness = harness_factory([CodedTask], policy=make_policy(CODED_POLICY))
+    proposed = harness.api.propose_run(coded_chain(harness))
+
+    computer, code = harness.run(
+        lambda: (orm.load_computer("localhost"), orm.load_code("janus@localhost"))
+    )
+    for step in proposed.steps:
+        assert step.computer == {"label": "localhost", "uuid": computer.uuid}
+        assert step.codes == {"janus": code.uuid}
+    harness.api.approve(proposed.plan_id)
+    content = node_content(harness, harness.plans.get(proposed.plan_id).approval_uuid)
+    assert content["resolved"][0]["computer"] == {"label": "localhost", "uuid": computer.uuid}
+    assert content["resolved"][0]["codes"] == {"janus": code.uuid}
+
+
+def test_a_target_pointed_at_another_code_pauses_the_step(harness_factory):
+    harness = harness_factory([CodedTask], policy=make_policy(CODED_POLICY))
+    proposed, _ = propose_and_approve(harness, coded_chain(harness))
+    harness.run(ensure_code, "janus-2", "localhost")
+    harness.settings.targets["local"].codes["janus"] = "janus-2@localhost"
+
+    paused_differs(harness, proposed.plan_id, 1)
+
+    found = differences_of(harness, proposed.plan_id)
+    assert set(found) == {"codes"}
+    new = harness.run(lambda: orm.load_code("janus-2@localhost").uuid)
+    assert found["codes"]["now"] == {"janus": new}
+    assert len(harness.submitter.calls) == 1
+
+
+def test_a_target_pointed_at_another_computer_of_the_same_kind_pauses_the_step(harness_factory):
+    harness = harness_factory([OptionsTask])
+    proposed, _ = propose_and_approve(harness, options_chain(harness))
+
+    def second_local():
+        orm.Computer(
+            label="localhost-2",
+            hostname="localhost-2",
+            transport_type="core.local",
+            scheduler_type="core.direct",
+            workdir="/tmp/aiida-tasks-test",
+        ).store()
+
+    harness.run(second_local)
+    harness.settings.targets["local"].computer = "localhost-2"
+
+    paused_differs(harness, proposed.plan_id, 1)
+
+    assert set(differences_of(harness, proposed.plan_id)) == {"computer"}
 
 
 def trajectory_chain(harness, frames: int = 2) -> PlanSpec:

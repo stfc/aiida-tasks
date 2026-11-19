@@ -58,7 +58,14 @@ from aiida_tasks.structure import (
     resolve_node_structure,
     structure_from_node,
 )
-from aiida_tasks.targets import load_codes, resolve_target, step_options, transport_type
+from aiida_tasks.targets import (
+    code_records,
+    computer_record,
+    load_codes,
+    load_computer,
+    resolve_target,
+    step_options,
+)
 from aiida_tasks.task import BuildContext, Prediction, StepContext, Task
 
 log = logging.getLogger(__name__)
@@ -165,6 +172,8 @@ class _Evaluation:
     struct_node: Any
     prediction: Prediction
     transport: str
+    computer: dict[str, str]
+    code_uuids: dict[str, str]
     options: dict[str, dict[str, Any]]
     limit_issues: list[Issue]
 
@@ -331,6 +340,8 @@ class Execution:
         resolved[index] = evaluation.resolved.model_copy(
             update={
                 "transport": evaluation.transport,
+                "computer": evaluation.computer,
+                "codes": evaluation.code_uuids,
                 "options": evaluation.options,
                 "predicted": jsonable(asdict(evaluation.prediction)),
             }
@@ -359,7 +370,7 @@ class Execution:
             target = resolve_target(self.settings, resolved.target)
             resolved = resolved.model_copy(
                 update={
-                    "transport": transport_type(target),
+                    "transport": load_computer(target).transport_type,
                     "options": step_options(task, model, target),
                 }
             )
@@ -662,6 +673,8 @@ class Execution:
         found = approvals.differences(
             ev.resolved,
             transport=ev.transport,
+            computer=ev.computer,
+            codes=ev.code_uuids,
             options=ev.options,
             quantities=ev.prediction.quantities,
             limit_issues=ev.limit_issues,
@@ -707,8 +720,8 @@ class Execution:
             raise _Blocked("approved inputs no longer validate", validation_issues(exc)) from exc
         try:
             target = resolve_target(self.settings, resolved.target)
+            computer = load_computer(target)
             codes = load_codes(task, target)
-            transport = transport_type(target)
             options = step_options(task, model, target)
         except TaskError as exc:
             raise _Blocked(exc.issues[0].message, exc.issues) from exc
@@ -746,7 +759,9 @@ class Execution:
             refs=refs,
             struct_node=struct_node,
             prediction=prediction,
-            transport=transport,
+            transport=computer.transport_type,
+            computer=computer_record(computer),
+            code_uuids=code_records(codes),
             options=options,
             limit_issues=limits,
         )

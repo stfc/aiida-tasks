@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 from aiida import orm
+from aiida.common.exceptions import NotExistent
 from aiida.common.links import LinkType
 from aiida.engine import ProcessState, WorkChain
 from aiida.orm import CalcJobNode
@@ -722,7 +723,8 @@ def build_execution_harness(
 
 
 def ensure_computers() -> None:
-    """The computers the stub targets name: `localhost` (local transport) and `scarf` (ssh)."""
+    """The computers the stub targets name: `localhost` (local transport) and `scarf` (ssh), and
+    the `janus` code on `localhost` the stub target maps its code role to."""
     for label, transport in (("localhost", "core.local"), ("scarf", "core.ssh")):
         if not orm.Computer.collection.find(filters={"label": label}):
             orm.Computer(
@@ -732,6 +734,19 @@ def ensure_computers() -> None:
                 scheduler_type="core.direct",
                 workdir="/tmp/aiida-tasks-test",
             ).store()
+    ensure_code("janus", "localhost")
+
+
+def ensure_code(label: str, computer: str) -> orm.InstalledCode:
+    """The code `label@computer`, created when absent."""
+    try:
+        return orm.load_code(f"{label}@{computer}")
+    except NotExistent:
+        return orm.InstalledCode(
+            label=label,
+            computer=orm.load_computer(computer),
+            filepath_executable="/bin/true",
+        ).store()
 
 
 def ensure_investigation(slug: str = INVESTIGATION, workspace: str = "test-workspace") -> None:
