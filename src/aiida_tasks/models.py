@@ -314,6 +314,9 @@ class InvestigationUpdate(Model):
 
 
 class Investigation(Model):
+    """An investigation, read from its Group. `status` is a cache for clients, not provenance:
+    the record of what happened is the events, sessions and stamped processes."""
+
     slug: str
     uuid: str
     pk: int
