@@ -13,19 +13,28 @@ from collections.abc import Sequence
 from aiida_tasks.models import PAUSE_CODES, NextAction, PauseCode, PlanState, TaskInfo
 
 LIFECYCLE: tuple[str, ...] = (
-    "aiida-tasks runs chains of computational tasks. Nothing runs until a person approves "
-    "the plan.",
+    "aiida-tasks runs chains of computational tasks and records them in AiiDA. Nothing runs until "
+    "a person approves the plan.",
+    "0. capabilities says what this deployment allows. Work belongs to an investigation: "
+    "create_investigation (or choose one with list_investigations), then session_start to get "
+    "a session_id. Pass the session_id to propose_run, and end with session_end, uploading "
+    "your transcript.",
     "1. search_tasks lists the tasks with their version, targets, unavailable targets, "
     "input_schema, usage and examples. Build each step from them, and never use a target "
     "that is listed as unavailable.",
-    "2. propose_run validates the plan and stores it. It submits nothing. The reply has the "
-    "plan_id, the resolved steps with their predicted quantities, and approve_url.",
+    "2. propose_run validates the plan and stores it. It submits nothing. Name the investigation "
+    "and your session_id, and give every step a note saying why it is run and why its inputs are "
+    "set as they are. The reply has the plan_id, the resolved steps with their predicted "
+    "quantities, and approve_url.",
     "3. Give the person the approve_url. A person approves the plan there. You cannot approve, "
     "continue or stop a plan.",
     "4. After approval the service moves the plan on by itself, about every 30 seconds. Follow "
-    "it with events (pass next_after as after) or read it with check. Both report next_actions.",
+    "it with what_changed (pass next_after as after_seq), events or check. They report what "
+    "changed; check reports next_actions.",
     "5. Read results with get_result (the envelope of a task) and get_view (a named view listed "
-    "in the envelope). Quote every value with its PK and its cite string, exactly as given.",
+    "in the envelope). Quote every value from an envelope, and cite it with its cite string, "
+    "exactly as given: it carries the node's [[aiida:<uuid>]] link. A view is for display and "
+    "cannot be cited; cite a stored output instead.",
     "6. A paused plan waits for a person: do not retry, change inputs or move on by yourself. "
     "If propose_run returns errors, change the inputs they name and propose again. To replace a "
     "plan, propose with supersedes set to its plan_id.",
@@ -64,8 +73,8 @@ _TERMINAL: dict[str, tuple[NextAction, ...]] = {
         NextAction(
             action="get_result",
             description=(
-                "Summarise the results for the person, quoting every value with its PK and cite "
-                "string."
+                "Summarise the results for the person, quoting every value with its cite "
+                "string ([[aiida:<uuid>]])."
             ),
         ),
     ),
@@ -90,8 +99,8 @@ _PAUSED: dict[str, tuple[NextAction, ...]] = {
         NextAction(
             action="check",
             description=(
-                "Explain the failed flags to the person (failed_flags of each step, with the PK of "
-                "its result) and what they mean. Do not carry on yourself."
+                "Explain the failed flags to the person (failed_flags of each step, with the "
+                "process_uuid of its step) and what they mean. Do not carry on yourself."
             ),
         ),
         NextAction(

@@ -78,6 +78,13 @@ class ProposeStep(StepSpec):
         default=None,
         description="Target name from search_tasks' targets. Omit for the task's default target.",
     )
+    note: str | None = Field(
+        default=None,
+        description=(
+            "Why this step is run and why its inputs are set as they are, in a sentence or two. "
+            "Always give one: it is stored on the step's process."
+        ),
+    )
 
 
 class ProposePlan(PlanSpec):
@@ -163,12 +170,14 @@ SEARCH_DESCRIPTION = (
 
 PROPOSE_DESCRIPTION = (
     "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
-    "until a person approves it. Every step names its task_id and exact version. The usage and "
-    "examples of each task come from search_tasks. The reply contains plan_id, a list of "
-    "resolved steps with predicted outputs and warnings, and approve_url. Show the approve_url "
-    "to the user and tell them a person must open it and approve the plan. Do not treat the plan "
-    "as running. If the reply is an error, its errors list says what to change in the inputs; "
-    "fix them and propose again. Inputs: see the plan schema for the structure forms ({mp_id}, "
+    "until a person approves it. The plan names an existing investigation and, with it, your "
+    "session_id. Every step names its task_id and exact version and carries a note saying why. "
+    "The usage and examples of each task come from search_tasks. The reply contains plan_id, "
+    "a list of resolved steps with predicted outputs and warnings, and approve_url. Show the "
+    "approve_url to the user and tell them a person must open it and approve the plan. Do not "
+    "treat the plan as running. If the reply is an error, its errors list says what to change in "
+    "the inputs; fix them and propose again. Inputs: see the plan schema for the structure "
+    "forms ({mp_id}, "
     '{cif} or {uuid}) and for chaining with {"step": i, "output": "port"}.'
 )
 
@@ -176,10 +185,11 @@ CHECK_DESCRIPTION = (
     "Return the status of a plan: its state, each step's state, and the envelope of each "
     "finished step. Check only reads: the service moves plans on by itself, about every 30 "
     "seconds, so a step that just finished may still show as waiting for the next one. Use "
-    "events to see what changed. next_actions says what to do now for this state and pause, "
-    "and it is the guidance to follow; the usage and examples of each task come from "
-    "search_tasks. Quote every value from an envelope with its PK, using its cite string (for "
-    "example 'mlip.md.v1 pk=1234')."
+    "what_changed or events to see what changed. next_actions says what to do now for this "
+    "state and pause, and it is the guidance to follow; the usage and examples of each task "
+    "come from search_tasks. Quote every value from an envelope with its cite string, which "
+    "carries the node's [[aiida:<uuid>]] link (for example 'mlip.md.v1 [[aiida:<uuid>]] "
+    "(pk=1234)')."
 )
 
 GET_PROPOSAL_DESCRIPTION = (
@@ -207,15 +217,17 @@ LIST_CHAINS_DESCRIPTION = (
 
 GET_RESULT_DESCRIPTION = (
     "Fetch one result by its AiiDA node or process UUID. A task process gives its envelope "
-    "(headline values, flags, outputs, warnings: quote values with their PK and cite string). "
-    "The envelope's views list the named views of the result; read one with get_view. Any other "
+    "(headline values, flags, outputs, warnings: quote values with their cite string). "
+    "The envelope's views list the named views of the result; read one with get_view. A view is "
+    "for display: do not cite it, cite a stored output node by its uuid. Any other "
     "node gives a small descriptor (type, producer, array shapes, views); it never gives arrays."
 )
 
 GET_VIEW_DESCRIPTION = (
     "Read one view of a result: a read-only, plot-ready or tabular rendering. Name it as listed "
     "in the result's views, and pass params as listed in that view's params_schema (scalar "
-    "values only). The view is data for you to report, not a plan or a submission."
+    "values only). The view is data for you to report, not a plan or a submission. It is "
+    "computed on request and not stored: a value read from a view is not citable."
 )
 
 CAPABILITIES_DESCRIPTION = (
@@ -266,11 +278,13 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         instructions=(
             "Plan and run AiiDA computational chains. Workflow: capabilities, then "
             "create_investigation (or get_investigation) and session_start, then search_tasks, "
-            "propose_run with the investigation and your session_id, then show the approve_url "
-            "to the user. A person approves; you never can. At the end call session_end. Use "
-            "what_changed, events or check to follow progress, get_result and get_view to read "
-            "results, and quote results with their PK. The aiida_tasks_guide prompt has the full "
-            "guidance, including the task catalogue and what to do when a plan pauses."
+            "propose_run with the investigation, your session_id and a note for every step "
+            "saying why it is run, then show the approve_url to the user. A person approves; you "
+            "never can. Use what_changed (or events, check) to follow progress, get_result to "
+            "read results, and cite every value with its [[aiida:<uuid>]] cite string. A view "
+            "from get_view is for display and is not citable. At the end call session_end with "
+            "your transcript. The aiida_tasks_guide prompt has the full guidance, including the "
+            "task catalogue and what to do when a plan pauses."
         ),
     )
 

@@ -619,3 +619,30 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
     delisted = next(item for item in checks if item["check"] == "task broken.v1")
     assert delisted["ok"] is False
     assert "boom" in delisted["detail"]
+
+
+def test_skill_prints_the_runtime_skill_without_config():
+    result = CliRunner().invoke(main, ["skill"])
+    assert result.exit_code == 0
+    assert result.output.startswith("---\nname: aiida-tasks\n")
+
+
+def test_skill_installs_a_skill_directory(tmp_path):
+    result = CliRunner().invoke(main, ["skill", "--install", str(tmp_path)])
+    assert result.exit_code == 0
+    installed = tmp_path / "aiida-tasks" / "SKILL.md"
+    assert result.output.strip() == str(installed)
+    assert installed.read_text() == CliRunner().invoke(main, ["skill"]).output
+
+
+def test_the_skill_ships_with_the_package_and_names_every_agent_command():
+    import tomllib
+    from pathlib import Path
+
+    pyproject = tomllib.loads((Path(cli.__file__).parents[3] / "pyproject.toml").read_text())
+    assert "skills/*/SKILL.md" in pyproject["tool"]["setuptools"]["package-data"]["aiida_tasks"]
+    text = cli.SKILL_FILE.read_text()
+    for op in OPERATIONS:
+        if op.scope == "agent" and op.mcp_name is not None:
+            assert f"`{op.mcp_name}`" in text
+            assert op.cli_name is None or op.cli_name in text
