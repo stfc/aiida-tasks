@@ -167,6 +167,19 @@ def test_propose_stores_the_computer_transport_and_the_options_per_role(harness_
     assert stored.options == step.options
 
 
+def test_the_proposal_carries_each_steps_note_into_the_approval(harness_factory):
+    harness = harness_factory([NoopTask])
+    step = StepSpec(task_id="stub.noop.v1", version=1, note="because of the thing")
+    proposed = harness.api.propose_run(plan_of(harness, step))
+    assert proposed.steps[0].note == "because of the thing"
+    assert harness.api.get_proposal(proposed.plan_id).steps[0].note == "because of the thing"
+
+    harness.api.approve(proposed.plan_id)
+
+    content = node_content(harness, harness.plans.get(proposed.plan_id).approval_uuid)
+    assert content["resolved"][0]["note"] == "because of the thing"
+
+
 def test_a_task_without_scheduler_options_stores_none(harness_factory):
     harness = harness_factory([NoopTask])
     proposed = harness.api.propose_run(

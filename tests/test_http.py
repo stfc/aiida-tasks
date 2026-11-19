@@ -120,6 +120,12 @@ def test_approval_page_is_self_contained_and_not_framable(client):
     assert "localStorage" not in response.text
 
 
+def test_approval_page_shows_the_investigation_the_session_and_each_steps_note(client):
+    page = client.get(f"/approve/{PLAN_ID}").text
+    for shown in ("proposal.investigation", "proposal.session_id", "step.note"):
+        assert shown in page
+
+
 def test_openapi_lists_every_operation(client):
     spec = client.get("/openapi.json").json()
     listed = {(method, path) for path, ops in spec["paths"].items() for method in ops}

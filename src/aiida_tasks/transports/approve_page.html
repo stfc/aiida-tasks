@@ -165,6 +165,8 @@
     fillDefinitions($("status"), [
       ["State", check.state],
       ["Plan", planId],
+      ["Investigation", proposal.investigation],
+      ["Session", proposal.session_id],
       ["Correlation id", check.correlation_id],
       ["Task set hash", check.taskset_hash],
       ["Pause reason", check.pause_reason],
@@ -190,6 +192,7 @@
       article.append(node("h3", "Step " + step.index + ": " + step.task_id + " v" + step.version));
       const details = node("dl");
       fillDefinitions(details, [
+        ["Note", step.note],
         ["Target", step.target],
         ["Transport", step.transport],
         ["Status", status ? status.state : "not started"],
