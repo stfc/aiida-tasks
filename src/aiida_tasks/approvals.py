@@ -1,15 +1,16 @@
 """Approval evidence: the stored approval node, and the comparison that decides re-approval.
 
 `store` writes an immutable `orm.Dict` for one approval of a plan (the first, or a re-approval of
-the remaining steps) and adds it to the investigation Group. It runs on the worker thread. The Dict
-holds `plan_id`, `investigation`, `correlation_id`, `session_id`, `workspace`, `spec` (the pinned
-PlanSpec), `steps` (the indices it covers), `resolved` (the ResolvedStep of each covered step, with
-transport and options), `fingerprints` (step index as a string -> task fingerprint), `taskset_hash`,
-`structure_nodes` (step index -> uuid, for the structures stored at approval), `policy` and
-`policy_mode` (the operator policy as it stood), `approved_by`, `approved_via`, `at` and
-`supersedes_approval`. The extras `aiida_tasks_kind: "approval"`, `plan_id` and `investigation` find
-it, and `supersedes_approval` names the approval a re-approval replaces. Processes point at it with
-their `approval` extra.
+the remaining steps) and adds it, with the structure nodes stored at approval, to the investigation
+Group, so the structure of a step that never runs is archived with the investigation. It runs on
+the worker thread. The Dict holds `plan_id`, `investigation`, `correlation_id`, `session_id`,
+`workspace`, `spec` (the pinned PlanSpec), `steps` (the indices it covers), `resolved` (the
+ResolvedStep of each covered step, with transport, computer, codes and options), `fingerprints`
+(step index as a string -> task fingerprint), `taskset_hash`, `structure_nodes` (step index ->
+uuid, for the structures stored at approval), `policy` and `policy_mode` (the operator policy as it
+stood), `approved_by`, `approved_via`, `at` and `supersedes_approval`. The extras
+`aiida_tasks_kind: "approval"`, `plan_id` and `investigation` find it, and `supersedes_approval`
+names the approval a re-approval replaces. Processes point at it with their `approval` extra.
 
 `differences` is the pure comparison of a step as it would run now with the step as approved.
 """
@@ -42,9 +43,9 @@ def store(
     structure_nodes: dict[str, str] | None = None,
     supersedes: str | None = None,
 ) -> ApprovalRecord:
-    """Store the approval of steps `covers` of `plan`, as `plan.resolved` holds them, and add it to
-    the plan's investigation Group. Raises TaskError 404 when the Group is missing; nothing is
-    stored then."""
+    """Store the approval of steps `covers` of `plan`, as `plan.resolved` holds them, and add it,
+    with the structure nodes stored for it, to the plan's investigation Group. Raises TaskError 404
+    when the Group is missing; nothing is stored then."""
     group = investigations.get_group(plan.investigation)
     resolved = [plan.resolved[i] for i in covers]
     node = orm.Dict(
@@ -78,7 +79,7 @@ def store(
     if supersedes is not None:
         extras["supersedes_approval"] = supersedes
     node.base.extras.set_many(extras)
-    group.add_nodes(node)
+    group.add_nodes([node, *(orm.load_node(uuid=u) for u in (structure_nodes or {}).values())])
     return ApprovalRecord(
         approval_uuid=node.uuid,
         plan_id=plan.plan_id,

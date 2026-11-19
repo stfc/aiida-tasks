@@ -308,6 +308,7 @@ class AiidaTasks:
             live = old is not None and self.execution.is_live(old)
             lifecycle.check_supersedable(plan.supersedes, old, live=live)
 
+        investigations.get_group(plan.investigation)
         node_uuids = self.planner.materialise(plan)
         at = lifecycle.now()
         approval = approvals.store(

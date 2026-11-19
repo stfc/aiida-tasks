@@ -13,6 +13,7 @@ from stubs import (
     POLICY,
     NoopTask,
     OptionsTask,
+    StructureConsumer,
     TrajectoryConsumer,
     TrajectoryProducer,
     build_execution_harness,
@@ -22,6 +23,7 @@ from stubs import (
     finish,
     make_policy,
     make_trajectory,
+    si_cubic,
 )
 from transport_fakes import make_tokens
 
@@ -327,6 +329,45 @@ def test_a_missing_investigation_group_fails_the_approval_and_stores_nothing(har
     assert excinfo.value.issues[0].code == "unknown_investigation"
     assert harness.plans.get(proposed.plan_id).state == "awaiting_approval"
     assert approval_nodes(harness) == []
+
+
+def structures_of_plan(harness, plan_id: str) -> list[str]:
+    def query():
+        qb = orm.QueryBuilder()
+        qb.append(orm.StructureData, filters={"extras.plan_id": plan_id})
+        return [node.uuid for node in qb.all(flat=True)]
+
+    return harness.run(query)
+
+
+def structure_plan(harness) -> PlanSpec:
+    step = StepSpec(
+        task_id="stub.consume.v1", version=1, inputs={"structure": {"mp_id": "mp-1"}}
+    )
+    return plan_of(harness, step)
+
+
+def test_a_missing_group_leaves_no_orphan_structure_nodes(harness_factory):
+    harness = harness_factory([StructureConsumer], mp={"mp-1": si_cubic()})
+    proposed = harness.api.propose_run(structure_plan(harness))
+    harness.run(lambda: orm.Group.collection.delete(get_group(harness.slug).pk))
+
+    with pytest.raises(TaskError):
+        harness.api.approve(proposed.plan_id)
+
+    assert structures_of_plan(harness, proposed.plan_id) == []
+
+
+def test_the_structures_stored_at_approval_join_the_investigation_group(harness_factory):
+    harness = harness_factory([StructureConsumer], mp={"mp-1": si_cubic()})
+    proposed = harness.api.propose_run(structure_plan(harness))
+    harness.api.approve(proposed.plan_id)
+
+    plan = harness.plans.get(proposed.plan_id)
+    stored = plan.structures["0"]["node_uuid"]
+    assert stored is not None
+    assert stored in group_members(harness)
+    assert stored in node_content(harness, plan.approval_uuid)["structure_nodes"].values()
 
 
 # ---- the comparison --------------------------------------------------------------------
