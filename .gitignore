@@ -44,3 +44,6 @@ ENV/
 .vscode/
 *.swp
 .DS_Store
+
+# AiiDA archives exported locally
+*.aiida

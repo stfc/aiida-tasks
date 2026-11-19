@@ -3,6 +3,9 @@
 Everything runs in containers: PostgreSQL, RabbitMQ, the AiiDA daemon, the aiida-tasks service and
 (for the MD task) a janus/MACE image started by the daemon. The only host requirement is Docker.
 
+To try it on your own machine (Linux/Docker or macOS/Podman) with a worked demo run, start with
+`docs/quickstart.md`. This page is the reference for a VM deployment.
+
 ## Prerequisites
 
 - Ubuntu 22.04 or 24.04, **amd64** (x86_64). The FEFF binary from xraylarch is x86_64-only, so an arm64 VM

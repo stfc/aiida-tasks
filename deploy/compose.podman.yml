@@ -1,0 +1,15 @@
+# Local overrides for Podman on a Mac (arm64 VM with SELinux enforcing). Use together with the main file:
+#
+#   docker-compose -f deploy/docker-compose.yml -f deploy/compose.podman.yml up -d --no-build
+#
+# label=disable lets the daemon and service reach the rootless Podman socket (mounted as docker.sock).
+# QEMU_LD_PREFIX points qemu-user at an amd64 glibc sysroot so the x86_64-only FEFF binary runs in the arm64
+# image (slow; for trying things out). See docs/quickstart.md for how to make the sysroot. Leave it empty on
+# an amd64 host.
+services:
+  daemon:
+    security_opt: ["label=disable"]
+    environment:
+      QEMU_LD_PREFIX: ${QEMU_LD_PREFIX:-}
+  service:
+    security_opt: ["label=disable"]

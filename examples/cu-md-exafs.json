@@ -1,0 +1,35 @@
+{
+  "steps": [
+    {
+      "task_id": "mlip.md.v1",
+      "version": 1,
+      "target": "local",
+      "note": "Short NVT MD of fcc Cu (2x2x2, 32 atoms, 300 K) with MACE-MP-0 to get a trajectory cheaply.",
+      "inputs": {
+        "structure": {
+          "cif": "data_Cu\n_cell_length_a 3.615\n_cell_length_b 3.615\n_cell_length_c 3.615\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_space_group_name_H-M 'F m -3 m'\n_symmetry_Int_Tables_number 225\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nCu1 Cu 0 0 0\n"
+        },
+        "supercell": [2, 2, 2],
+        "ensemble": "nvt",
+        "temperature": 300,
+        "steps": 40,
+        "timestep": 1.0,
+        "traj_every": 10
+      }
+    },
+    {
+      "task_id": "exafs.ensemble.v1",
+      "version": 1,
+      "target": "local",
+      "note": "Cu K-edge EXAFS of one Cu atom on two frames with the fast protocol, so the demo runs two FEFF jobs.",
+      "inputs": {
+        "trajectory": {"step": 0, "output": "traj_output"},
+        "absorber": "Cu:0",
+        "edge": "K",
+        "protocol": "fast",
+        "skip_frames": 1,
+        "sample_interval": 2
+      }
+    }
+  ]
+}

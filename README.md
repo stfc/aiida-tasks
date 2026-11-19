@@ -5,7 +5,25 @@ phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`)
 and Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`), and operator-registered scripts
 (`script.shell.v1`). Design and the current contract:
 `docs/handoff.md`. What is recorded about a run: `docs/provenance.md`. Contributor rules: `AGENTS.md`.
-VM bring-up, targets and policy: `deploy/README.md`.
+Deployment, tokens, targets and policy: `deploy/README.md`.
+
+## Quick start
+
+To run it locally (Linux with Docker, or macOS with Podman), follow **`docs/quickstart.md`**: about 15 minutes
+from checkout to a finished, archived MD → EXAFS run. In short:
+
+```bash
+cp deploy/.env.example deploy/.env      # passwords, plugin checkout paths, work folder
+. deploy/quickstart.env.sh              # defines dc (Docker or Podman); re-source after building
+dc build && dc --profile build build janus-image   # Podman: make runtime-image janus-image
+dc up -d
+dc run --rm -it service aiida-tasks approver-token --config /config/config.yaml && dc restart service
+dc exec service aiida-tasks create-investigation cu-demo
+dc exec service aiida-tasks session-start cu-demo --harness manual
+dc exec service aiida-tasks propose /tmp/plan.json --investigation cu-demo --session <id>   # examples/cu-md-exafs.json
+dc exec service aiida-tasks approve <plan_id>      # you, the human, with the approver token
+dc exec service aiida-tasks check <plan_id>
+```
 
 ## Commands
 
@@ -68,9 +86,11 @@ view registries, targets, policy, planning, lifecycle, execution, results, the A
 the `series` view, investigations, sessions, approval nodes, stamps and the environment record, HTTP with the
 approval page, MCP, CLI, compute presets and the compose stack.
 
-**Not yet run anywhere:** the compose stack against a real RabbitMQ, Postgres and daemon; a real containerised
-janus/MACE run; a real FEFF run (the FEFF binary shipped with xraylarch is x86_64 only, so an amd64 VM is
-needed); a Quantum ESPRESSO run through the service (`pw.x` has run by hand in the CPU image on the VM, with 1 and 2 MPI ranks, but no `dft.*` plan has finished yet, and `dft.relax.v1` and `dft.bands.v1` have only been built against the plugin's spec); real `kill_processes` and `revive_processes`.
+**Run end to end locally:** the compose stack (real PostgreSQL, RabbitMQ and daemon) on Podman/arm64, with a
+containerised janus/MACE MD step and a real FEFF EXAFS step (under qemu emulation), approval, stamps, a redacted
+transcript and an archive imported into a fresh profile (the `docs/quickstart.md` demo).
+
+**Not yet run:** a Quantum ESPRESSO run through the service (`pw.x` has run by hand in the CPU image on the VM, with 1 and 2 MPI ranks, but no `dft.*` plan has finished yet, and `dft.relax.v1` and `dft.bands.v1` have only been built against the plugin's spec); real `kill_processes` and `revive_processes`.
 
 ## Dependencies
 
