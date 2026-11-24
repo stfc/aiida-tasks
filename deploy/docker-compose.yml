@@ -22,9 +22,9 @@ x-runtime-build: &runtime-build
     AIIDA_UID: ${AIIDA_UID:-1000}
     AIIDA_GID: ${AIIDA_GID:-1000}
   additional_contexts:
-    feff: ${FEFF_SRC:-../../stfc_aiida-feff}
-    mlip: ${MLIP_SRC:-../../aiida-mlip}
-    mdexafs: ${MDEXAFS_SRC:-../../md-exafs}
+    feff: ${FEFF_SRC:?set FEFF_SRC in deploy/.env}
+    mlip: ${MLIP_SRC:?set MLIP_SRC in deploy/.env}
+    mdexafs: ${MDEXAFS_SRC:?set MDEXAFS_SRC in deploy/.env}
 
 x-work-mount: &work-mount "${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}"
 
@@ -34,7 +34,10 @@ x-runtime-env: &runtime-env
   AIIDA_TASKS_CONFIG_DIR: /config
   AIIDA_TASKS_PROFILE: ${AIIDA_TASKS_PROFILE:-aiida-tasks}
   AIIDA_TASKS_WORK_DIR: ${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}
-  AIIDA_TASKS_BASE_URL: ${AIIDA_TASKS_BASE_URL:-http://127.0.0.1:8765}
+  # Where the service and its CLI reach the API from inside the container (the port it listens on).
+  AIIDA_TASKS_BASE_URL: http://127.0.0.1:8765
+  # The address a person's browser uses in approve_url (the published host port).
+  AIIDA_TASKS_APPROVE_BASE_URL: ${AIIDA_TASKS_BASE_URL:-http://127.0.0.1:8765}
   # The daemon touches this file while its worker runs; the service reads it (the daemon is in another container).
   AIIDA_TASKS_DAEMON_HEARTBEAT: /config/daemon.heartbeat
   MP_API_KEY: ${MP_API_KEY:-}
@@ -76,7 +79,7 @@ services:
   # One-shot. Creates the AiiDA profile, the aiida-tasks config and tokens, and the compute presets. Safe to re-run.
   init:
     build: *runtime-build
-    image: aiida-tasks-runtime:latest
+    image: ${AIIDA_TASKS_RUNTIME_IMAGE:-aiida-tasks-runtime:latest}
     entrypoint: ["/usr/local/bin/entrypoint-init.sh"]
     restart: "no"
     init: true
@@ -102,7 +105,7 @@ services:
   # Runs AiiDA's worker. Keep at least 8 GB RAM on the host (see README); a daemon killed for memory shows as exit 137.
   daemon:
     build: *runtime-build
-    image: aiida-tasks-runtime:latest
+    image: ${AIIDA_TASKS_RUNTIME_IMAGE:-aiida-tasks-runtime:latest}
     entrypoint: ["/usr/local/bin/entrypoint-daemon.sh"]
     restart: unless-stopped
     init: true
@@ -125,7 +128,7 @@ services:
   # The HTTP and MCP API (aiida-tasks serve). Published on loopback only; put TLS in front before exposing it.
   service:
     build: *runtime-build
-    image: aiida-tasks-runtime:latest
+    image: ${AIIDA_TASKS_RUNTIME_IMAGE:-aiida-tasks-runtime:latest}
     command: ["aiida-tasks", "serve", "--host", "0.0.0.0", "--port", "8765"]
     restart: unless-stopped
     init: true
@@ -156,7 +159,7 @@ services:
   # the compose network, never publish a port. The goldilocks backend proxies it.
   restapi:
     build: *runtime-build
-    image: aiida-tasks-runtime:latest
+    image: ${AIIDA_TASKS_RUNTIME_IMAGE:-aiida-tasks-runtime:latest}
     command: ["verdi", "-p", "${AIIDA_TASKS_PROFILE:-aiida-tasks}", "restapi", "--hostname", "0.0.0.0", "--port", "5000"]
     restart: unless-stopped
     init: true

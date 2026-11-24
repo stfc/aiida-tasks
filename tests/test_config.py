@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from aiida_tasks.config import (
+    APPROVE_BASE_URL_ENV,
     BASE_URL_ENV,
     CONFIG_ENV,
     DEFAULT_WORK_DIR,
@@ -163,6 +164,19 @@ def test_env_overrides_base_url_and_work_dir(tmp_path, monkeypatch):
     settings = load_settings(PRESET)
     assert settings.base_url == "https://vm.example:8765"
     assert settings.work_dir == tmp_path / "work"
+
+
+def test_approve_base_url_is_separate_from_base_url(monkeypatch):
+    monkeypatch.setenv(BASE_URL_ENV, "http://127.0.0.1:8765")
+    monkeypatch.setenv(APPROVE_BASE_URL_ENV, "http://127.0.0.1:8766")
+    settings = load_settings(PRESET)
+    assert settings.base_url == "http://127.0.0.1:8765"
+    assert settings.approve_base_url == "http://127.0.0.1:8766"
+
+
+def test_approve_base_url_defaults_to_none(monkeypatch):
+    monkeypatch.delenv(APPROVE_BASE_URL_ENV, raising=False)
+    assert load_settings(PRESET).approve_base_url is None
 
 
 def test_work_dir_defaults_to_host_bind_path(monkeypatch):

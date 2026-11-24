@@ -12,6 +12,7 @@ agent_token_file: ~/.config/aiida-tasks/agent.token
 # All zeros is a placeholder no token matches. Replace it: `aiida-tasks approver-token --config <this file>`.
 approver_token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 base_url: http://127.0.0.1:8765     # localhost by default; anything off-host needs TLS
+# approve_base_url: http://127.0.0.1:8765   # the approve_url base a person opens; defaults to base_url
 mp_api_key_env: MP_API_KEY          # name of the environment variable holding the MP API key
 daemon_check: true                  # report "delayed" when the daemon is not running
 session_idle_timeout: 86400         # seconds before an idle agent session is closed

@@ -298,9 +298,10 @@ class AiidaTasks:
             if entry["summary"] is not None:
                 structure = {"step": int(key), **entry["summary"]}
                 break
+        approve_base = self.settings.approve_base_url or self.settings.base_url
         return ProposeResponse(
             plan_id=plan.plan_id,
-            approve_url=f"{self.settings.base_url.rstrip('/')}/approve/{plan.plan_id}",
+            approve_url=f"{approve_base.rstrip('/')}/approve/{plan.plan_id}",
             state=plan.state,
             steps=[ResolvedStep.model_validate(r) for r in plan.resolved],
             structure=structure,

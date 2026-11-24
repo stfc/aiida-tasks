@@ -14,6 +14,7 @@ from aiida_tasks.models import Model
 
 CONFIG_ENV = "AIIDA_TASKS_CONFIG"
 BASE_URL_ENV = "AIIDA_TASKS_BASE_URL"
+APPROVE_BASE_URL_ENV = "AIIDA_TASKS_APPROVE_BASE_URL"
 WORK_DIR_ENV = "AIIDA_TASKS_WORK_DIR"
 DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
@@ -63,6 +64,9 @@ class Settings(Model):
     agent_token_file: Path
     approver_token_sha256: str
     base_url: str = "http://127.0.0.1:8765"
+    # Base of approve_url, the link a person opens. None: base_url. Set it when the service is
+    # reached on another address from the approver's browser (a published container port, a tunnel).
+    approve_base_url: str | None = None
     targets: dict[str, TargetConfig] = Field(default_factory=dict)
     mp_api_key_env: str = "MP_API_KEY"
     daemon_check: bool = True
@@ -112,9 +116,9 @@ class Settings(Model):
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     """Read the YAML at `path`, else `$AIIDA_TASKS_CONFIG`, else ~/.config/aiida-tasks/config.yaml.
 
-    `$AIIDA_TASKS_BASE_URL`, `$AIIDA_TASKS_WORK_DIR` and `$AIIDA_TASKS_DAEMON_HEARTBEAT`, when
-    set, override `base_url`, `work_dir` and `daemon_heartbeat_file` from the file (the container
-    deployment sets them).
+    `$AIIDA_TASKS_BASE_URL`, `$AIIDA_TASKS_APPROVE_BASE_URL`, `$AIIDA_TASKS_WORK_DIR` and
+    `$AIIDA_TASKS_DAEMON_HEARTBEAT`, when set, override `base_url`, `approve_base_url`,
+    `work_dir` and `daemon_heartbeat_file` from the file (the container deployment sets them).
     Raises FileNotFoundError when the file is missing and ValueError when it is invalid.
     """
     if path is None:
@@ -131,6 +135,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError(f"{config_path}: top level must be a mapping")
     overrides = (
         (BASE_URL_ENV, "base_url"),
+        (APPROVE_BASE_URL_ENV, "approve_base_url"),
         (WORK_DIR_ENV, "work_dir"),
         (DAEMON_HEARTBEAT_ENV, "daemon_heartbeat_file"),
     )
