@@ -12,7 +12,7 @@ from typing import Annotated, Any, Protocol, TypeVar
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -46,6 +46,7 @@ from aiida_tasks.models import (
     TaskInfo,
     WhatChanged,
 )
+from aiida_tasks.transports.mcp_apps import PLOT_VIEWER_URI, build_apps
 
 T = TypeVar("T")
 
@@ -58,6 +59,15 @@ SessionId = Annotated[str, Field(description="The session_id returned by session
 OptionalSessionId = Annotated[
     str | None,
     Field(description="Your session_id from session_start. Pass it on every call you can."),
+]
+
+# Declared as `str` rather than `str | None`: the SDK JSON-decodes a string argument whose
+# annotation is not exactly `str`, which would turn a one-line JSONL transcript into a dict.
+# An omitted or null transcript arrives as "".
+TranscriptText = Annotated[
+    str,
+    BeforeValidator(lambda value: "" if value is None else value),
+    Field(max_length=TRANSCRIPT_MAX_LENGTH, description="Transcript text: JSONL or text."),
 ]
 
 INPUTS_HELP = (
@@ -282,8 +292,22 @@ WHAT_CHANGED_DESCRIPTION = (
 
 def build_mcp(backend: TasksBackend) -> MCPServer:
     """Build the MCP server with the agent tools over `backend`."""
+    apps = build_apps()
+
+    @apps.tool(resource_uri=PLOT_VIEWER_URI, name="get_view", description=GET_VIEW_DESCRIPTION)
+    def get_view(
+        uuid: Annotated[str, Field(description="AiiDA node or process UUID of the result.")],
+        name: Annotated[str, Field(description="View name, from the result's views list.")],
+        params: Annotated[
+            dict[str, Any] | None,
+            Field(description="View parameters, as listed in its params_schema."),
+        ] = None,
+    ) -> dict[str, Any]:
+        return _guard(lambda: backend.get_view(uuid, name, params))
+
     server = MCPServer(
         name="aiida-tasks",
+        extensions=[apps],
         instructions=(
             "Plan and run AiiDA computational chains. Workflow: capabilities, then "
             "create_investigation (or get_investigation) and session_start, then search_tasks, "
@@ -377,17 +401,6 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     ) -> dict[str, Any]:
         return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
 
-    @server.tool(name="get_view", description=GET_VIEW_DESCRIPTION)
-    def get_view(
-        uuid: Annotated[str, Field(description="AiiDA node or process UUID of the result.")],
-        name: Annotated[str, Field(description="View name, from the result's views list.")],
-        params: Annotated[
-            dict[str, Any] | None,
-            Field(description="View parameters, as listed in its params_schema."),
-        ] = None,
-    ) -> dict[str, Any]:
-        return _guard(lambda: backend.get_view(uuid, name, params))
-
     @server.tool(name="capabilities", description=CAPABILITIES_DESCRIPTION)
     def capabilities() -> Capabilities:
         return _guard(backend.capabilities)
@@ -449,12 +462,9 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     @server.tool(name="session_end", description=SESSION_END_DESCRIPTION)
     def session_end(
         session_id: SessionId,
-        transcript: Annotated[
-            str | None,
-            Field(max_length=TRANSCRIPT_MAX_LENGTH, description="Transcript text: JSONL or text."),
-        ] = None,
+        transcript: TranscriptText = "",
     ) -> Session:
-        return _guard(lambda: backend.session_end(session_id, transcript))
+        return _guard(lambda: backend.session_end(session_id, transcript or None))
 
     @server.tool(name="what_changed", description=WHAT_CHANGED_DESCRIPTION)
     def what_changed(

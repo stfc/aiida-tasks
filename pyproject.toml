@@ -55,7 +55,7 @@ exafs-series = "aiida_tasks.tasks.exafs_series:ExafsSeriesView"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aiida_tasks = ["presets/*.yaml", "skills/*/SKILL.md", "transports/approve_page.html"]
+aiida_tasks = ["presets/*.yaml", "skills/*/SKILL.md", "transports/approve_page.html", "transports/plot_viewer.html"]
 
 [tool.uv]
 # pyFAI arrives through xraylarch and stopped publishing linux aarch64 wheels after 2025.1.0; without
