@@ -318,6 +318,8 @@ def test_installed_group_loads_the_in_repo_tasks():
         "mlip.relax.v1",
         "mlip.phonon.v1",
         "exafs.ensemble.v1",
+        "exafs.chir.v1",
+        "exafs.compare.v1",
         "dft.scf.v1",
         "dft.relax.v1",
         "dft.bands.v1",

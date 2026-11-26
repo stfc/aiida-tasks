@@ -141,6 +141,13 @@ def test_example_policy_matches_the_tasks(policy):
                 allowlisted_fields={},
             ),
             make_task(
+                "exafs.compare.v1",
+                1,
+                targets=("local",),
+                quantities=("calcjobs", "stored_bytes"),
+                allowlisted_fields={},
+            ),
+            make_task(
                 DFT,
                 1,
                 targets=("local",),
@@ -387,6 +394,13 @@ def test_problems_empty_when_consistent(policy):
             make_task(EXAFS, 1, quantities=("feff_jobs", "calcjobs"), allowlisted_fields={}),
             make_task(
                 "exafs.chir.v1",
+                1,
+                targets=("local",),
+                quantities=("calcjobs", "stored_bytes"),
+                allowlisted_fields={},
+            ),
+            make_task(
+                "exafs.compare.v1",
                 1,
                 targets=("local",),
                 quantities=("calcjobs", "stored_bytes"),

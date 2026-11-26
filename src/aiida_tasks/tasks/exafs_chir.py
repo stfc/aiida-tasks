@@ -86,22 +86,29 @@ def _window_issues(params: dict[str, Any]) -> list[Issue]:
     ]
 
 
-def _spectrum_issues(node: Any) -> list[Issue]:
+def spectrum_issues(
+    node: Any,
+    field: str = "xas_data",
+    *,
+    purpose: str = "a Fourier transform",
+    hint: str = "Use an averaged_xas output of an ensemble result.",
+) -> list[Issue]:
+    """Issues with a node that must hold a chi(k) spectrum: an XasData with k and chi_k."""
     if not isinstance(node, XasData):
         return [
             Issue(
                 code="wrong_node_type",
                 message=f"Node {node.uuid} is not an XasData.",
-                field="xas_data",
+                field=field,
             )
         ]
     if not {"k", "chi_k"} <= set(node.get_arraynames()):
         return [
             Issue(
                 code="no_chi_k",
-                message=f"Node {node.uuid} has no chi(k): a Fourier transform needs k and chi_k.",
-                field="xas_data",
-                hint="Use an averaged_xas output of an ensemble result.",
+                message=f"Node {node.uuid} has no chi(k): {purpose} needs k and chi_k.",
+                field=field,
+                hint=hint,
             )
         ]
     return []
@@ -160,14 +167,14 @@ class ExafsChirTask(WorkChainTask):
                 node = orm.load_node(uuid=inputs.xas_data.uuid)
             except (NotExistent, MultipleObjectsError, ValueError):
                 return issues
-            issues += _spectrum_issues(node)
+            issues += spectrum_issues(node)
         return issues
 
     def predict(self, inputs: ExafsChirInputs, ctx: StepContext) -> Prediction:
         return Prediction(quantities={"calcjobs": 0, "stored_bytes": _BYTES_PER_CHIR})
 
     def make_builder(self, inputs: ExafsChirInputs, ctx: BuildContext) -> Any:
-        issues = _spectrum_issues(ctx.refs["xas_data"])
+        issues = spectrum_issues(ctx.refs["xas_data"])
         if issues:
             raise TaskError(issues)
         params = _ft_params(inputs)

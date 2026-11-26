@@ -16,7 +16,7 @@ import yaml
 from aiida import orm
 from ase import Atoms
 from ase.build import bulk
-from task_fixtures import bcc_trajectory, sssp_family
+from task_fixtures import bcc_trajectory, ensemble_archive, spectrum_file, sssp_family
 
 from aiida_tasks.compute import PRESET_PATH
 from aiida_tasks.config import TargetConfig, load_settings
@@ -79,6 +79,13 @@ CASES: dict[str, Case] = {
     "dft.relax.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "dft.bands.v1": Case(atoms=_silicon, fixtures=("sssp",)),
     "exafs.chir.v1": Case(refs={"xas_data": _xas}),
+    "exafs.compare.v1": Case(
+        refs={
+            "archive": ensemble_archive,
+            "experiment": _xas,
+            "experiment_file": spectrum_file,
+        },
+    ),
     "exafs.ensemble.v1": Case(
         refs={"trajectory": lambda: bcc_trajectory(reps=TRAJ_REPS, n_frames=TRAJ_FRAMES)},
         upstream_shapes={

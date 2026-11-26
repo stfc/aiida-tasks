@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, a service that plans, approves and runs AiiDA task chains
 
-Status: the kernel, ten tasks, the EXAFS `series` view, the provenance layer (investigations, sessions, approval nodes, stamps, the environment record), and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `exafs.chir.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, `docs/openapi.json` is the HTTP contract, and `docs/provenance.md` describes what is recorded about a run.
+Status: the kernel, eleven tasks, the EXAFS `series` view, the provenance layer (investigations, sessions, approval nodes, stamps, the environment record), and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `exafs.chir.v1`, `exafs.compare.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, `docs/openapi.json` is the HTTP contract, and `docs/provenance.md` describes what is recorded about a run.
 
 Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all the tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
 
@@ -391,6 +391,8 @@ The four MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and
 
 **`exafs.chir.v1`** (`exafs_chir.py`). A stored chi(R) with chosen Fourier parameters, through aiida-feff's `feff.chir` workchain, which runs a calcfunction in the daemon. No CalcJob is launched (`calcjobs` is 0). Target `local` only, with no code role. Inputs: `xas_data` (a step reference `{step, output: averaged_xas__all}` or a `{uuid}` of a stored `XasData`, for example an `averaged_xas.all` or `averaged_xas.site_NNNN` output) and the optional `kmin`, `kmax`, `kweight`, `dk`, `rmax` and `window`; an unset one takes the plugin's default. The task validates that `kmin < kmax` and that the node is an `XasData` with `k` and `chi_k`, and computes nothing itself. Output `chir` (`ArrayData` with `r`, `chir_mag`, `chir_re`, `chir_im`; units Å^-(kweight+1)), with the parameters used recorded as `fourier_params`. The process records the parameters given as `overrides`. There is no headline: cite the `chir` node. Use it only for parameters other than the ones `exafs.ensemble.v1` already stored.
 
+**`exafs.compare.v1`** (`exafs_compare.py`). Compares an ensemble archive with one experimental spectrum, through aiida-feff's `feff.compare` workchain: Fit A (global S0² and ΔE0), optional site grouping, peak attribution and site-group weights. No CalcJob is launched (`calcjobs` is 0). Target `local` only, with no code role. Inputs: `archive` (a step reference `{step, output: archive}` or a stored `ExafsArchiveData` by `{uuid}`, which must be a consolidated ensemble, not a batch shard), exactly one of `experiment` (a chi(k) `XasData`, by `{uuid}` or a step output) or `experiment_file` (a stored `SinglefileData` by `{uuid}`, imported with `import_params`), the parameter dicts `fit_params`, `group_params` and `attribution_params`, and the flags `run_site_groups`, `run_attribution` and `run_site_weights`. The task checks the source choice, that `import_params` comes only with a file, and every parameter key against aiida-feff's own key sets; it computes nothing. Headlines, each cited to the compare node: `fit_s02` (dimensionless), `fit_e0_shift` (eV) and `fit_rfactor` (dimensionless), from Fit A. Outputs `experiment`, `fit_ensemble`, `site_groups`, `peak_attribution` and `site_group_weights` (Dicts, cited by UUID). The per-site groups, peaks and weights are in `extra`. It is tested end to end on a synthetic ensemble archive, for a stored spectrum and for an ASCII file.
+
 Known gaps in the hand-over between the two steps:
 
 - A non-periodic MD run produces an all-zero `cells` array, which aiida-feff's check does not catch. The EXAFS adapter rejects zero cells.
@@ -467,6 +469,10 @@ tasks:
     targets: [local]
     default_target: local
     limits: {feff_jobs: 2000, calcjobs: 2000}
+  exafs.compare.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {calcjobs: 0}
   dft.scf.v1@1:
     targets: [local]
     default_target: local

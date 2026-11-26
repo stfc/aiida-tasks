@@ -44,6 +44,10 @@ tasks:
     targets: [local]
     default_target: local
     limits: {calcjobs: 0, stored_bytes: 100000}  # a calcfunction in the daemon, no CalcJob
+  exafs.compare.v1@1:
+    targets: [local]
+    default_target: local
+    limits: {calcjobs: 0}  # a workchain of calcfunctions in the daemon, no CalcJob
   dft.scf.v1@1:
     targets: [local]
     default_target: local

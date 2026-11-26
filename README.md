@@ -1,7 +1,7 @@
 # aiida-tasks (prototype)
 
 Plan, approve and run AiiDA task chains for LLM agents. Tasks so far: MACE single point, relaxation, MD and
-phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`), MD-EXAFS (`exafs.ensemble.v1`, with `exafs.chir.v1` for a stored chi(R) at other Fourier parameters)
+phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`), MD-EXAFS (`exafs.ensemble.v1`, with `exafs.chir.v1` for a stored chi(R) at other Fourier parameters, and `exafs.compare.v1` to fit an ensemble archive to an experimental spectrum)
 and Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`), and operator-registered scripts
 (`script.shell.v1`). Design and the current contract:
 `docs/handoff.md`. What is recorded about a run: `docs/provenance.md`. Contributor rules: `AGENTS.md`.
