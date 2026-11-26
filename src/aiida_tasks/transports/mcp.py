@@ -64,6 +64,8 @@ from aiida_tasks.transports.mcp_apps import (
     WORKFLOW_VIEWER_URI,
     build_apps,
 )
+from aiida_tasks.transports.mcp_events import build_events_extension
+from aiida_tasks.transports.mcp_tasks import build_tasks_extension
 
 T = TypeVar("T")
 
@@ -312,8 +314,9 @@ WHAT_CHANGED_DESCRIPTION = (
 )
 
 
-def build_mcp(backend: TasksBackend) -> MCPServer:
-    """Build the MCP server with the agent tools over `backend`."""
+def build_mcp(backend: TasksBackend, approve_base_url: str | None = None) -> MCPServer:
+    """Build the MCP server with the agent tools over `backend`. `approve_base_url` is where an
+    approval link of an `events/poll` event or a refused `tasks/cancel` points."""
     apps = build_apps()
 
     @apps.tool(resource_uri=PLOT_VIEWER_URI, name="get_view", description=GET_VIEW_DESCRIPTION)
@@ -349,7 +352,11 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
 
     server = MCPServer(
         name="aiida-tasks",
-        extensions=[apps],
+        extensions=[
+            apps,
+            build_events_extension(backend, approve_base_url),
+            build_tasks_extension(backend, approve_base_url),
+        ],
         instructions=(
             "Plan and run AiiDA computational chains. Workflow: capabilities, then "
             "create_investigation (or get_investigation) and session_start, then search_tasks, "
@@ -612,6 +619,7 @@ def mounted_app(
     allowed_hosts: list[str] | None = None,
     verifier: OAuthVerifier | None = None,
     resource_metadata_url: str | None = None,
+    approve_base_url: str | None = None,
 ) -> Callable[..., Any]:
     """Streamable-HTTP ASGI app for the agent tools, guarded by the bearer token.
 
@@ -633,7 +641,7 @@ def mounted_app(
                 *(f"{scheme}://{host}" for host in allowed_hosts for scheme in ("http", "https")),
             ],
         )
-    inner = build_mcp(backend).streamable_http_app(
+    inner = build_mcp(backend, approve_base_url).streamable_http_app(
         streamable_http_path="/", transport_security=security
     )
     inner.add_middleware(

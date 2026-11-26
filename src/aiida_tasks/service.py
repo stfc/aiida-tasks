@@ -53,7 +53,12 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     execution = Execution(settings, registry, policy, plans, results, environment=environment)
     api = AiidaTasks(settings, registry, policy, plans, worker, execution, results)
     app = assemble_app(
-        api, tokens, allowed_hosts_from_env(), oauth=settings.oauth, base_url=settings.base_url
+        api,
+        tokens,
+        allowed_hosts_from_env(),
+        oauth=settings.oauth,
+        base_url=settings.base_url,
+        approve_base_url=settings.approve_base_url,
     )
     reconciler = Reconciler(api, interval_seconds=RECONCILE_INTERVAL_S)
     return api, app, reconciler
@@ -77,6 +82,7 @@ def assemble_app(
     oauth: OAuthSettings | None = None,
     verifier: OAuthVerifier | None = None,
     base_url: str | None = None,
+    approve_base_url: str | None = None,
 ) -> Any:
     """The HTTP app with the MCP app mounted at /mcp and both lifespans run.
 
@@ -108,7 +114,9 @@ def assemble_app(
                 resource_name="aiida-tasks",
             )
         )
-    mcp_app = mounted_app(core, tokens, allowed_hosts, verifier, resource_metadata_url)
+    mcp_app = mounted_app(
+        core, tokens, allowed_hosts, verifier, resource_metadata_url, approve_base_url or base_url
+    )
     app.mount("/mcp", mcp_app)
     http_lifespan = app.router.lifespan_context
 
