@@ -14,10 +14,15 @@ stood), `differences` (what the approver accepted in a re-approval, empty for a 
 names the approval a re-approval replaces. Processes point at it with their `approval` extra.
 
 `differences` is the pure comparison of a step as it would run now with the step as approved.
+
+`approval_decision` is the single gate that says whether a proposed plan needs a person. Phase 3
+open mode adds its eligibility rule (`auto_approvable`) there; transports only read the outcome
+(the proposal's state), never the policy mode.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from aiida import orm
@@ -30,6 +35,21 @@ from aiida_tasks.plans import PlanRecord
 from aiida_tasks.policy import Policy
 
 APPROVAL_KIND = "approval"
+
+
+@dataclass(frozen=True)
+class ApprovalDecision:
+    """Whether a person must approve a plan, and why. `approved_via` is set when `required` is
+    False: how the approval is recorded."""
+
+    required: bool
+    reason: str
+    approved_via: str | None = None
+
+
+def approval_decision(settings: Settings, plan: PlanRecord) -> ApprovalDecision:
+    """The approval rule for `plan` under `settings`. `locked` mode always needs a person."""
+    return ApprovalDecision(required=True, reason="locked_mode")
 
 
 def store(

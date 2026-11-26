@@ -15,7 +15,14 @@ from fastapi import Body, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from aiida_tasks.auth import Principal, Tokens, authenticate, permits
+from aiida_tasks.auth import (
+    AuthenticatedPrincipal,
+    OAuthVerifier,
+    Principal,
+    Tokens,
+    identify,
+    permits,
+)
 from aiida_tasks.models import (
     APPROVED_VIA_CLI,
     APPROVED_VIA_HTTP,
@@ -67,16 +74,25 @@ def openapi_document() -> dict[str, Any]:
     return create_app(cast("AiidaTasks", None), cast(Tokens, None)).openapi()
 
 
-def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
-    """Build the HTTP app. Endpoints are sync because the API blocks on the AiiDA worker."""
+def create_app(core: AiidaTasks, tokens: Tokens, verifier: OAuthVerifier | None = None) -> FastAPI:
+    """Build the HTTP app. Endpoints are sync because the API blocks on the AiiDA worker.
+
+    With a `verifier`, OAuth JWTs are accepted (and the static tokens too when it allows them).
+    An approval or continue by an OAuth principal is recorded under its verified subject.
+    """
     app = FastAPI(title="aiida-tasks", version="0.0.1")
     approve_page = (
         files("aiida_tasks.transports").joinpath("approve_page.html").read_text(encoding="utf-8")
     )
 
-    def require(required: Principal) -> Callable[..., Principal]:
-        def dependency(authorization: str | None = Header(default=None)) -> Principal:
-            principal = authenticate(authorization, tokens)
+    def require(required: Principal) -> Callable[..., AuthenticatedPrincipal]:
+        def dependency(
+            request: Request, authorization: str | None = Header(default=None)
+        ) -> AuthenticatedPrincipal:
+            if verifier is not None:
+                principal = verifier.authenticate_header(authorization)
+            else:
+                principal = identify(authorization, tokens)
             if principal is None:
                 raise TaskError(
                     [
@@ -88,12 +104,13 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
                     ],
                     status=401,
                 )
-            if not permits(principal, required):
+            request.state.principal = principal
+            if not permits(principal.role, required):
                 raise TaskError(
                     [
                         Issue(
                             code="forbidden",
-                            message=f"the {principal} token cannot perform this operation",
+                            message=f"the {principal.role} token cannot perform this operation",
                             hint="approve, continue and stop need the approver token",
                         )
                     ],
@@ -130,8 +147,9 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
 
     @app.middleware("http")
     async def _log_requests(request: Request, call_next: Any) -> Any:
-        principal = authenticate(request.headers.get("authorization"), tokens) or "none"
         response = await call_next(request)
+        authenticated = getattr(request.state, "principal", None)
+        principal = authenticated.role if authenticated is not None else "none"
         logger.info(
             "%s %s status=%s principal=%s correlation_id=%s",
             request.method,
@@ -241,17 +259,21 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
     @route("approve", response_model=CheckResponse)
     def approve(
         plan_id: str,
+        http_request: Request,
         body: ApproveRequest | None = None,
         client: str | None = Header(default=None, alias=CLIENT_HEADER),
     ) -> CheckResponse:
         request = body or ApproveRequest()
         return core.approve(
-            plan_id, approver_name=request.approver_name, approved_via=_approved_via(client)
+            plan_id,
+            approver_name=_approver_name(http_request, request.approver_name),
+            approved_via=_approved_via(client),
         )
 
     @route("continue_", response_model=CheckResponse)
     def continue_(
         plan_id: str,
+        http_request: Request,
         body: ContinueRequest | None = None,
         client: str | None = Header(default=None, alias=CLIENT_HEADER),
     ) -> CheckResponse:
@@ -259,7 +281,7 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
         return core.continue_(
             plan_id,
             override_flags=request.override_flags,
-            approver_name=request.approver_name,
+            approver_name=_approver_name(http_request, request.approver_name),
             approved_via=_approved_via(client),
         )
 
@@ -268,6 +290,14 @@ def create_app(core: AiidaTasks, tokens: Tokens) -> FastAPI:
         return core.stop(plan_id)
 
     return app
+
+
+def _approver_name(http_request: Request, requested: str) -> str:
+    """The name recorded as the approver: the verified OAuth subject, else the name in the body."""
+    principal: AuthenticatedPrincipal = http_request.state.principal
+    if principal.via == "oauth" and principal.subject:
+        return principal.subject
+    return requested
 
 
 def _approved_via(client: str | None) -> str:

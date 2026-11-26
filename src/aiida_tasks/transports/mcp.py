@@ -6,17 +6,29 @@ stop are never registered here. Targets the `mcp` 2.x SDK (`MCPServer`, formerly
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable, MutableMapping, Sequence
 from typing import Annotated, Any, Protocol, TypeVar
 
-from mcp.server.mcpserver import MCPServer
+import anyio.to_thread
+import pydantic_core
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import (
+    CallToolResult,
+    ElicitRequest,
+    ElicitRequestURLParams,
+    InputRequiredResult,
+    TextContent,
+)
+from mcp_types.version import is_version_at_least
 from pydantic import BeforeValidator, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from aiida_tasks.auth import Tokens, authenticate
+from aiida_tasks.auth import OAuthVerifier, Tokens, identify
 from aiida_tasks.guidance import render_guide
 from aiida_tasks.models import (
     EVENTS_DEFAULT_LIMIT,
@@ -50,7 +62,12 @@ from aiida_tasks.transports.mcp_apps import PLOT_VIEWER_URI, build_apps
 
 T = TypeVar("T")
 
-PlanId = Annotated[str, Field(pattern=r"^plan_[0-9a-f]{12}$", description="e.g. plan_0a1b2c3d4e5f")]
+PLAN_ID_PATTERN = r"^plan_[0-9a-f]{12}$"
+PlanId = Annotated[str, Field(pattern=PLAN_ID_PATTERN, description="e.g. plan_0a1b2c3d4e5f")]
+URL_ELICITATION_VERSION = "2026-07-28"
+APPROVAL_INPUT = "approval"
+# Plan states in which a person has approved the plan (it started, or ran and ended).
+APPROVED_STATES = frozenset({"running", "paused", "finished", "failed"})
 Slug = Annotated[
     str,
     Field(pattern=INVESTIGATION_SLUG_PATTERN, description="Investigation slug, e.g. cu-strain-1."),
@@ -340,9 +357,28 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
         return _guard(lambda: backend.search_tasks(query))
 
     @server.tool(name="propose_run", description=PROPOSE_DESCRIPTION)
-    def propose_run(plan: ProposePlan) -> ProposeResponse:
+    def propose_run(plan: ProposePlan, ctx: Context) -> CallToolResult | InputRequiredResult:
+        if ctx.request_state is not None:
+            return _approval_outcome(backend, ctx)
         spec = PlanSpec.model_validate(plan.model_dump())
-        return _guard(lambda: backend.propose_run(spec))
+        proposal = _guard(lambda: backend.propose_run(spec))
+        if proposal.state != "awaiting_approval" or not _client_opens_urls(ctx):
+            return _result(proposal.model_dump(mode="json"))
+        return InputRequiredResult(
+            input_requests={
+                APPROVAL_INPUT: ElicitRequest(
+                    params=ElicitRequestURLParams(
+                        message=(
+                            f"Plan {proposal.plan_id} ({len(proposal.steps)} step(s)) needs a "
+                            "person's approval before any compute runs. Open the approval page, "
+                            "review the plan and approve it."
+                        ),
+                        url=proposal.approve_url,
+                    )
+                )
+            },
+            request_state=json.dumps({"plan_id": proposal.plan_id}),
+        )
 
     @server.tool(name="check", description=CHECK_DESCRIPTION)
     def check(plan_id: PlanId) -> CheckResponse:
@@ -482,6 +518,74 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     return server
 
 
+def _client_opens_urls(ctx: Context) -> bool:
+    """True when the call is on 2026-07-28 or later and the client declared URL elicitation."""
+    capabilities = ctx.client_capabilities
+    return (
+        ctx.protocol_version is not None
+        and is_version_at_least(ctx.protocol_version, URL_ELICITATION_VERSION)
+        and capabilities is not None
+        and capabilities.elicitation is not None
+        and capabilities.elicitation.url is not None
+    )
+
+
+def _result(structured: dict[str, Any]) -> CallToolResult:
+    text = pydantic_core.to_json(structured, indent=2).decode()
+    return CallToolResult(content=[TextContent(text=text)], structured_content=structured)
+
+
+def _approval_outcome(backend: TasksBackend, ctx: Context) -> CallToolResult:
+    """The retry of `propose_run` after the approval-page elicitation. The plan is the one in the
+    request state, which the SDK sealed; it is never proposed again. The reply reports what the
+    plan's state says: the client's `accept` only means the person opened the page, so approval is
+    never inferred from it."""
+    try:
+        plan_id = json.loads(ctx.request_state or "")["plan_id"]
+    except (ValueError, KeyError, TypeError):
+        plan_id = None
+    if not isinstance(plan_id, str) or not re.fullmatch(PLAN_ID_PATTERN, plan_id):
+        raise ToolError("the approval state is invalid: call propose_run again")
+    response = (ctx.input_responses or {}).get(APPROVAL_INPUT)
+    action = getattr(response, "action", None)
+    check = _guard(lambda: backend.check(plan_id))
+    proposal = _guard(lambda: backend.get_proposal(plan_id))
+    approved = check.state in APPROVED_STATES
+    return _result(
+        {
+            "plan_id": plan_id,
+            "approved": approved,
+            "state": check.state,
+            "elicitation_action": action,
+            "guidance": _approval_guidance(check.state, action, approved, proposal.approve_url),
+            "proposal": proposal.model_dump(mode="json"),
+        }
+    )
+
+
+def _approval_guidance(state: str, action: str | None, approved: bool, approve_url: str) -> str:
+    if approved:
+        return (
+            f"A person approved the plan; it is {state}. Follow it with check, events or "
+            "what_changed. Do not propose it again."
+        )
+    if state == "awaiting_approval":
+        if action in ("decline", "cancel"):
+            return (
+                "The person did not open the approval page. The plan still waits for approval. "
+                f"Ask them whether to approve it at {approve_url} or change it. Do not propose "
+                "it again unless the plan itself changes."
+            )
+        return (
+            "The plan is still awaiting approval: the person has not approved it on the page, "
+            f"and your client's reply is not an approval. Ask them to approve at {approve_url}, "
+            "then call check. Do not propose it again."
+        )
+    return (
+        f"The plan is {state} and was not approved. Propose a new plan if the work is still wanted."
+    )
+
+
 def mcp_stdio_main(client: TasksBackend) -> None:
     """Serve the agent tools over stdio, backed by `client` (normally a `TasksClient`)."""
     build_mcp(client).run("stdio")
@@ -495,8 +599,13 @@ def mounted_app(
     backend: TasksBackend,
     tokens: Tokens,
     allowed_hosts: list[str] | None = None,
+    verifier: OAuthVerifier | None = None,
+    resource_metadata_url: str | None = None,
 ) -> Callable[..., Any]:
     """Streamable-HTTP ASGI app for the agent tools, guarded by the bearer token.
+
+    With a `verifier`, OAuth JWTs are accepted as well. A 401 then names the RFC 9728 protected
+    resource metadata in `WWW-Authenticate` when `resource_metadata_url` is set.
 
     Mount it at /mcp. The MCP session manager runs in the app's lifespan, which a parent
     Starlette or FastAPI app does not run for a mounted sub-app. The parent must enter it.
@@ -516,16 +625,31 @@ def mounted_app(
     inner = build_mcp(backend).streamable_http_app(
         streamable_http_path="/", transport_security=security
     )
-    inner.add_middleware(_BearerGuard, tokens=tokens)
+    inner.add_middleware(
+        _BearerGuard, tokens=tokens, verifier=verifier, resource_metadata_url=resource_metadata_url
+    )
     return inner
 
 
 class _BearerGuard:
     """ASGI middleware: HTTP requests need a valid agent or approver bearer token."""
 
-    def __init__(self, app: Callable[..., Any], *, tokens: Tokens) -> None:
+    def __init__(
+        self,
+        app: Callable[..., Any],
+        *,
+        tokens: Tokens,
+        verifier: OAuthVerifier | None = None,
+        resource_metadata_url: str | None = None,
+    ) -> None:
         self.app = app
         self.tokens = tokens
+        self.verifier = verifier
+        self.challenge = "Bearer"
+        if resource_metadata_url is not None:
+            self.challenge = (
+                f'Bearer error="invalid_token", resource_metadata="{resource_metadata_url}"'
+            )
 
     async def __call__(
         self,
@@ -536,8 +660,12 @@ class _BearerGuard:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        request = Request(scope)
-        if authenticate(request.headers.get("authorization"), self.tokens) is None:
+        header = Request(scope).headers.get("authorization")
+        if self.verifier is not None:
+            principal = await anyio.to_thread.run_sync(self.verifier.authenticate_header, header)
+        else:
+            principal = identify(header, self.tokens)
+        if principal is None:
             body = ErrorResponse(
                 errors=[
                     Issue(
@@ -548,7 +676,7 @@ class _BearerGuard:
                 ]
             )
             response = JSONResponse(
-                body.model_dump(), status_code=401, headers={"WWW-Authenticate": "Bearer"}
+                body.model_dump(), status_code=401, headers={"WWW-Authenticate": self.challenge}
             )
             await response(scope, receive, send)
             return

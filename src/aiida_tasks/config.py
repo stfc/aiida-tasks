@@ -47,13 +47,43 @@ class TargetConfig(Model):
         return value
 
 
+class OAuthSettings(Model):
+    """OAuth 2.1 resource-server settings: bearer JWTs from an external authorization server.
+
+    `issuer_url` is the authorization server (advertised in RFC 9728 protected-resource metadata and
+    checked as `iss`). `audience` is the `aud` a token must carry; None means this service's MCP
+    resource URL. Exactly one key source is configured: `jwks_url` (RS256/ES256, keys fetched and
+    cached) or `hs256_secret_env` (the name of an environment variable holding a shared HS256
+    secret). A token's `scope` (or `scp`) claim maps `approver_scope` to the approver role and
+    `agent_scope` to the agent role; `subject_claim` names the claim recorded as the approver.
+    `allow_static_tokens` keeps the loopback agent and approver tokens working beside OAuth.
+    """
+
+    issuer_url: str = Field(min_length=1)
+    audience: str | None = None
+    jwks_url: str | None = None
+    hs256_secret_env: str | None = None
+    scopes_supported: list[str] = Field(default_factory=lambda: ["aiida:agent", "aiida:approver"])
+    agent_scope: str = "aiida:agent"
+    approver_scope: str = "aiida:approver"
+    subject_claim: str = "sub"
+    allow_static_tokens: bool = True
+
+    @model_validator(mode="after")
+    def _one_key_source(self) -> OAuthSettings:
+        if (self.jwks_url is None) == (self.hs256_secret_env is None):
+            raise ValueError("oauth needs exactly one of jwks_url and hs256_secret_env")
+        return self
+
+
 class Settings(Model):
     """`workspace` names this deployment in provenance stamps. `policy_mode` is `locked`; `open`
     is a later phase and is rejected at load. `approver_token_sha256` is the hex
     SHA-256 of the approver's bearer token; the token itself is never stored on the server.
     `session_idle_timeout` (seconds) closes idle agent sessions, `transcript_max_tool_output`
     (bytes) cuts long tool output in stored transcripts, and `environment_packages` lists extra
-    distributions for the environment record (None: the default list).
+    distributions for the environment record (None: the default list). `oauth` turns on OAuth
+    bearer-token verification beside the static tokens.
     """
 
     profile: str
@@ -77,6 +107,7 @@ class Settings(Model):
     session_idle_timeout: int = Field(default=86400, ge=1)
     transcript_max_tool_output: int = Field(default=4096, ge=1)
     environment_packages: list[str] | None = None
+    oauth: OAuthSettings | None = None  # None: only the static agent and approver tokens
 
     @field_validator("policy_mode")
     @classmethod

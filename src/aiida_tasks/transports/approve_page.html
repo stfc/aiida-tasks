@@ -28,6 +28,21 @@
   fieldset { border: 1px solid GrayText; border-radius: 6px; margin-top: 1rem; }
   label { display: block; margin: 0.2rem 0; }
   .hint { font-size: 0.85rem; color: GrayText; }
+  .summary { border: 2px solid CanvasText; border-radius: 8px; padding: 0.75rem 1rem; }
+  .summary h3 { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; font-size: 1.05rem; }
+  .badge { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 999px; border: 1px solid GrayText; }
+  .badge.state-awaiting_approval { background: rgba(178, 106, 0, 0.18); border-color: #b26a00; }
+  .badge.state-running, .badge.state-finished { background: rgba(31, 135, 70, 0.18); border-color: #1f8746; }
+  .badge.state-paused { background: rgba(178, 106, 0, 0.18); border-color: #b26a00; }
+  .badge.state-failed, .badge.state-stopped, .badge.state-superseded { background: rgba(176, 0, 32, 0.15); border-color: #b00020; }
+  .badge.trust-registered { background: rgba(31, 135, 70, 0.18); border-color: #1f8746; }
+  .badge.trust-curated { background: rgba(31, 111, 235, 0.18); border-color: #1f6feb; }
+  .badge.trust-agent_authored { background: rgba(176, 0, 32, 0.15); border-color: #b00020; }
+  .verdict-ok { color: #1f8746; font-weight: 600; }
+  .verdict-bad { color: #b00020; font-weight: 600; }
+  details { margin: 0.4rem 0; }
+  summary { cursor: pointer; font-weight: 600; font-size: 0.9rem; }
+  .step-head { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 </style>
 </head>
 <body>
@@ -52,20 +67,25 @@
   <p id="message" role="status" aria-live="polite"></p>
 
   <section id="plan" hidden>
-    <h2>Status</h2>
-    <dl id="status"></dl>
-
-    <h2>Structure</h2>
-    <dl id="structure"></dl>
+    <h2>Summary</h2>
+    <div id="summary" class="summary"></div>
 
     <h2>Steps</h2>
     <div id="steps"></div>
 
-    <h2>Policy</h2>
-    <pre id="policy"></pre>
+    <details id="more">
+      <summary>Status, structure and full policy</summary>
+      <h4>Status</h4>
+      <dl id="status"></dl>
+      <h4>Structure</h4>
+      <dl id="structure"></dl>
+      <h4>Policy</h4>
+      <pre id="policy"></pre>
+    </details>
 
     <h2>Decision</h2>
-    <label for="approver-name">Your name (recorded with the approval)</label>
+    <label for="approver-name">Your name (recorded with the approval; an OAuth sign-in records
+      your verified identity instead)</label>
     <input id="approver-name" type="text" autocomplete="off" spellcheck="false" maxlength="100"
            placeholder="approver">
     <fieldset>
@@ -101,6 +121,7 @@
   let busy = false;
   let check = null;
   let proposal = null;
+  let policyMode = null;
 
   function node(tag, text) {
     const el = document.createElement(tag);
@@ -161,6 +182,88 @@
     $("refresh").disabled = busy;
   }
 
+  function badge(text, kind) {
+    const el = node("span", text);
+    el.className = "badge " + kind;
+    return el;
+  }
+
+  function trustOf(step) {
+    return step.trust || "registered";
+  }
+
+  function numericQuantities(step) {
+    const quantities = (step.predicted && step.predicted.quantities) || {};
+    const found = {};
+    for (const [name, value] of Object.entries(quantities)) {
+      if (typeof value === "number") found[name] = value;
+    }
+    return found;
+  }
+
+  function limitFindings() {
+    const tasks = (proposal.policy && proposal.policy.tasks) || {};
+    const exceeded = [];
+    for (const step of proposal.steps) {
+      const entry = tasks[step.task_id + "@" + step.version];
+      const limits = (entry && entry.limits) || {};
+      const predicted = numericQuantities(step);
+      for (const [name, limit] of Object.entries(limits)) {
+        if (name in predicted && predicted[name] > limit) {
+          exceeded.push("step " + step.index + " " + name + " " + predicted[name] + " > " + limit);
+        }
+      }
+    }
+    return exceeded;
+  }
+
+  function summaryRows() {
+    const steps = proposal.steps;
+    const compute = [...new Set(steps.map((s) => s.target + (s.transport ? " (" + s.transport + ")" : "")))];
+    const totals = {};
+    for (const step of steps) {
+      for (const [name, value] of Object.entries(numericQuantities(step))) {
+        totals[name] = (totals[name] || 0) + value;
+      }
+    }
+    const warnings = steps.reduce((n, s) => n + s.warnings.length, 0);
+    return { compute, totals, warnings };
+  }
+
+  function renderSummary() {
+    const box = $("summary");
+    box.replaceChildren();
+    const rows = summaryRows();
+    const title = node("h3");
+    title.append(node("span", "Plan " + planId), badge(check.state, "state-" + check.state));
+    title.append(badge("policy: " + (policyMode || "unknown"), "policy"));
+    box.append(title);
+
+    const trusts = [...new Set(proposal.steps.map(trustOf))];
+    const trustCell = node("dd");
+    for (const trust of trusts) trustCell.append(badge(trust, "trust-" + trust), document.createTextNode(" "));
+    const exceeded = limitFindings();
+    const verdict = node("dd", exceeded.length
+      ? "Exceeds operator limits: " + exceeded.join("; ")
+      : "Within the operator's limits for every step");
+    verdict.className = exceeded.length ? "verdict-bad" : "verdict-ok";
+    const predicted = Object.entries(rows.totals).map(([name, value]) => name + " " + value);
+    const structure = proposal.structure;
+    const list = node("dl");
+    list.append(
+      node("dt", "Steps"), node("dd", String(proposal.steps.length)),
+      node("dt", "Runs on"), node("dd", rows.compute.join(", ") || "none"),
+      node("dt", "Trust"), trustCell,
+      node("dt", "Predicted (all steps)"), node("dd", predicted.join(", ") || "none reported"),
+      node("dt", "Structure"), node("dd", structure ? formatValue(structure) : "not applicable"),
+      node("dt", "Policy check"), verdict,
+      node("dt", "Warnings"), node("dd", rows.warnings ? rows.warnings + " (see the steps)" : "none"),
+      node("dt", "Investigation"), node("dd", formatValue(proposal.investigation)),
+      node("dt", "Session"), node("dd", formatValue(proposal.session_id))
+    );
+    box.append(list);
+  }
+
   function renderStatus() {
     fillDefinitions($("status"), [
       ["State", check.state],
@@ -189,7 +292,13 @@
       const status = check.steps.find((s) => s.index === step.index);
       const article = node("article");
       article.className = "step";
-      article.append(node("h3", "Step " + step.index + ": " + step.task_id + " v" + step.version));
+      const head = node("div");
+      head.className = "step-head";
+      head.append(
+        node("h3", "Step " + step.index + ": " + step.task_id + " v" + step.version),
+        badge(trustOf(step), "trust-" + trustOf(step))
+      );
+      article.append(head);
       const details = node("dl");
       fillDefinitions(details, [
         ["Note", step.note],
@@ -199,9 +308,6 @@
         ["Failed flags", status && status.failed_flags.length ? status.failed_flags.join(", ") : "none"],
       ]);
       article.append(details);
-      article.append(...jsonBlock("Inputs", step.inputs));
-      article.append(...jsonBlock("Scheduler options by code role", step.options));
-      article.append(...jsonBlock("Predicted sizes and job counts", step.predicted));
       if (step.warnings.length) {
         article.append(node("h4", "Warnings"));
         const list = node("ul");
@@ -211,6 +317,18 @@
           list.append(node("li", text));
         }
         article.append(list);
+      }
+      const sections = [
+        ["Resolved inputs", step.inputs],
+        ["Predicted sizes and job counts", step.predicted],
+        ["Scheduler options by code role", step.options],
+        ["Computer and codes", { computer: step.computer, codes: step.codes }],
+        ["Task fingerprint", step.fingerprint],
+      ];
+      for (const [label, value] of sections) {
+        const section = node("details");
+        section.append(node("summary", label), node("pre", JSON.stringify(value, null, 2)));
+        article.append(section);
       }
       container.append(article);
     }
@@ -241,6 +359,7 @@
 
   function render() {
     $("plan").hidden = false;
+    renderSummary();
     renderStatus();
     renderStructure();
     renderSteps();
@@ -265,12 +384,14 @@
     updateButtons();
     setMessage("Loading plan...");
     try {
-      const [loadedProposal, loadedCheck] = await Promise.all([
+      const [loadedProposal, loadedCheck, capabilities] = await Promise.all([
         api("GET", planRoute + "/proposal"),
         api("GET", planRoute),
+        api("GET", "/capabilities").catch(() => null),
       ]);
       proposal = loadedProposal;
       check = loadedCheck;
+      policyMode = capabilities ? capabilities.policy_mode : null;
       setMessage("");
       render();
     } catch (err) {

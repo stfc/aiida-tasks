@@ -8,9 +8,12 @@ import os
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
+from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
+from pydantic import AnyHttpUrl
+
 from aiida_tasks.api import AiidaTasks
-from aiida_tasks.auth import Tokens, load_tokens
-from aiida_tasks.config import Settings
+from aiida_tasks.auth import OAuthVerifier, Tokens, load_tokens
+from aiida_tasks.config import OAuthSettings, Settings
 from aiida_tasks.execution import Execution
 from aiida_tasks.plans import PlanStore
 from aiida_tasks.policy import Policy
@@ -49,7 +52,9 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     environment = environment_record(settings, registry)
     execution = Execution(settings, registry, policy, plans, results, environment=environment)
     api = AiidaTasks(settings, registry, policy, plans, worker, execution, results)
-    app = assemble_app(api, tokens, allowed_hosts_from_env())
+    app = assemble_app(
+        api, tokens, allowed_hosts_from_env(), oauth=settings.oauth, base_url=settings.base_url
+    )
     reconciler = Reconciler(api, interval_seconds=RECONCILE_INTERVAL_S)
     return api, app, reconciler
 
@@ -64,14 +69,46 @@ def _check_policy_targets(policy: Policy, settings: Settings) -> None:
                 )
 
 
-def assemble_app(core: Any, tokens: Tokens, allowed_hosts: list[str] | None = None) -> Any:
+def assemble_app(
+    core: Any,
+    tokens: Tokens,
+    allowed_hosts: list[str] | None = None,
+    *,
+    oauth: OAuthSettings | None = None,
+    verifier: OAuthVerifier | None = None,
+    base_url: str | None = None,
+) -> Any:
     """The HTTP app with the MCP app mounted at /mcp and both lifespans run.
 
     A parent app does not run a mounted sub-app's lifespan, and the MCP session manager starts in
     that lifespan, so the parent's lifespan enters it.
+
+    With `oauth` (and `base_url`, where clients reach the service) the service is an OAuth 2.1
+    resource server: RFC 9728 metadata is served at `/.well-known/oauth-protected-resource/mcp`,
+    HTTP and MCP accept JWT bearer tokens through `verifier` (built from `oauth` when omitted), and
+    an MCP 401 points at the metadata. The static tokens stay unless `oauth.allow_static_tokens`
+    is off. The metadata route sits on the parent app, so `/mcp` stays one mounted app.
     """
-    app = create_app(core, tokens)
-    mcp_app = mounted_app(core, tokens, allowed_hosts)
+    resource_metadata_url = None
+    if oauth is not None:
+        if base_url is None:
+            raise ValueError("assemble_app needs base_url when oauth is configured")
+        resource_url = f"{base_url.rstrip('/')}/mcp"
+        if verifier is None:
+            verifier = OAuthVerifier(oauth, tokens, audience=oauth.audience or resource_url)
+        resource = AnyHttpUrl(resource_url)
+        resource_metadata_url = str(build_resource_metadata_url(resource))
+    app = create_app(core, tokens, verifier)
+    if oauth is not None:
+        app.router.routes.extend(
+            create_protected_resource_routes(
+                resource_url=resource,
+                authorization_servers=[AnyHttpUrl(oauth.issuer_url)],
+                scopes_supported=oauth.scopes_supported,
+                resource_name="aiida-tasks",
+            )
+        )
+    mcp_app = mounted_app(core, tokens, allowed_hosts, verifier, resource_metadata_url)
     app.mount("/mcp", mcp_app)
     http_lifespan = app.router.lifespan_context
 
