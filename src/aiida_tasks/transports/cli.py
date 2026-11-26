@@ -122,6 +122,9 @@ def serve(
 
     from aiida_tasks.service import build_service
 
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(name)s: %(message)s")
+    logging.getLogger("aiida_tasks").setLevel(logging.INFO)
+
     _api, app, reconciler = build_service(settings)
     reconciler.start()
     try:

@@ -9,10 +9,20 @@ from typing import Any
 
 import anyio
 import httpx2
+import jsonschema
 import pytest
+from live_server import live_client
 from mcp import Client, MCPError
+from mcp.client.extension import ClientExtension, NotificationBinding
 from mcp.client.streamable_http import streamable_http_client
-from mcp_types import INVALID_PARAMS, INVALID_REQUEST, Request, RequestParams, Result
+from mcp_types import (
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    NotificationParams,
+    Request,
+    RequestParams,
+    Result,
+)
 from pydantic import ConfigDict, Field
 from transport_fakes import make_tokens
 
@@ -196,18 +206,43 @@ def test_a_handshake_era_client_can_poll_too(tmp_path):
     assert (page.cursor, page.has_more) == ("7", True)
 
 
-def test_events_list_describes_the_six_typed_events_with_an_investigation_argument(tmp_path):
+def test_events_list_gives_one_sep_3415_descriptor_per_typed_event(tmp_path):
     async def body(client):
         return await call(client, "events/list")
 
     listed = run(tmp_path, body).events
-    assert {e["event"] for e in listed} == ALL_EVENTS
+    assert {e["name"] for e in listed} == ALL_EVENTS
     for entry in listed:
+        assert set(entry) == {"name", "description", "delivery", "inputSchema", "payloadSchema"}
         assert entry["description"]
-        schema = entry["argsSchema"]
-        assert schema["type"] == "object"
-        assert schema["properties"]["investigation"]["type"] == "string"
-        assert "required" not in schema
+        assert entry["delivery"] == ["poll", "push"]
+        arguments = entry["inputSchema"]
+        assert arguments["type"] == "object"
+        assert arguments["properties"]["investigation"]["type"] == "string"
+        assert arguments["additionalProperties"] is False
+        assert "required" not in arguments
+        payload = entry["payloadSchema"]
+        assert payload["required"] == ["kind", "detail"]
+        assert set(payload["properties"]) == {
+            "investigation",
+            "plan_id",
+            "kind",
+            "detail",
+            "approve_url",
+        }
+
+
+def test_the_data_of_every_polled_event_fits_its_payload_schema(tmp_path):
+    async def body(client):
+        listed = (await call(client, "events/list")).events
+        page = await call(client, "events/poll", events=sorted(ALL_EVENTS))
+        return listed, page
+
+    listed, page = run(tmp_path, body)
+    schemas = {e["name"]: e["payloadSchema"] for e in listed}
+    assert page.events
+    for event in page.events:
+        jsonschema.validate(event["data"], schemas[event["event"]])
 
 
 def test_poll_types_events_and_leaves_notebook_events_out_by_default(tmp_path):
@@ -450,6 +485,147 @@ def test_a_goldilocks_style_client_reads_the_feed(tmp_path):
     assert isinstance(page.cursor, str)
     assert all({"id", "seq", "event", "timestamp", "data"} <= set(e) for e in page.events)
     assert all(int(e["id"]) == e["seq"] for e in page.events)
+
+
+# ---- events/stream as a SEP-3415 push stream, over real Streamable HTTP ----
+
+SUBSCRIPTION_ID_KEY = "io.modelcontextprotocol/subscriptionId"
+PUSH_METHODS = (
+    "notifications/events/active",
+    "notifications/events/event",
+    "notifications/events/heartbeat",
+)
+
+
+class _Note(NotificationParams):
+    model_config = ConfigDict(extra="allow")
+
+
+class _EventNotes(ClientExtension):
+    """Collects the `notifications/events/*` a push stream sends, as (method, params)."""
+
+    identifier = "io.modelcontextprotocol/events"
+
+    def __init__(self) -> None:
+        self.received: list[tuple[str, _Note]] = []
+
+    def notifications(self):
+        return [
+            NotificationBinding(method=method, params_type=_Note, handler=self._keep(method))
+            for method in PUSH_METHODS
+        ]
+
+    def _keep(self, method: str):
+        async def handler(params: _Note) -> None:
+            self.received.append((method, params))
+
+        return handler
+
+    def of(self, method: str) -> list[_Note]:
+        return [params for name, params in self.received if name == method]
+
+
+async def until(predicate, seconds: float = 10.0) -> None:
+    with anyio.fail_after(seconds):
+        while not predicate():
+            await anyio.sleep(0.02)
+
+
+@contextlib.asynccontextmanager
+async def streaming(backend: EventBackend, tmp_path, **stream_params: Any):
+    """Open `events/stream` as a push stream and yield what it has sent so far; cancel on exit."""
+    notes = _EventNotes()
+    app = assemble_app(
+        backend, make_tokens(tmp_path), base_url=BASE_URL, approve_base_url=APPROVE_URL
+    )
+    async with live_client(app, extensions=[notes]) as client:
+        async with anyio.create_task_group() as tg:
+            params = {"heartbeatMs": 100, "pollIntervalSeconds": 0.05, **stream_params}
+
+            async def stream():
+                await client.session.send_request(
+                    _Call(method="events/stream", params=_Params(**params)), _Reply
+                )
+
+            tg.start_soon(stream)
+            try:
+                yield notes
+            finally:
+                tg.cancel_scope.cancel()
+
+
+def test_a_push_stream_confirms_then_delivers_matching_events_and_heartbeats(tmp_path):
+    backend = EventBackend()
+
+    async def main():
+        async with streaming(
+            backend,
+            tmp_path,
+            name="workflow.completed",
+            arguments={"investigation": "inv-a"},
+        ) as notes:
+            await until(lambda: notes.of("notifications/events/active"))
+            [active] = notes.of("notifications/events/active")
+            assert active.model_extra["cursor"] == "11"
+            assert active.model_extra["truncated"] is False
+            assert active.model_extra["heartbeatMs"] == 100
+            backend.log.append(_event(12, "state_changed", PLAN_A, "inv-a", to="running"))
+            backend.log.append(_event(13, "state_changed", PLAN_A, "inv-a", to="finished"))
+            await until(lambda: notes.of("notifications/events/event"))
+            await until(
+                lambda: any(
+                    h.model_extra["cursor"] == "13"
+                    for h in notes.of("notifications/events/heartbeat")
+                )
+            )
+            return list(notes.received)
+
+    received = anyio.run(main)
+    assert received[0][0] == "notifications/events/active"
+    [(_, event)] = [(m, p) for m, p in received if m == "notifications/events/event"]
+    fields = event.model_extra
+    assert (fields["eventId"], fields["name"], fields["cursor"]) == (
+        "13",
+        "workflow.completed",
+        "13",
+    )
+    assert fields["timestamp"] == "2026-11-05T10:00:13+00:00"
+    assert fields["data"] == {
+        "investigation": "inv-a",
+        "plan_id": PLAN_A,
+        "kind": "state_changed",
+        "detail": {"to": "finished"},
+    }
+    subscription_ids = {p.meta[SUBSCRIPTION_ID_KEY] for _, p in received}
+    assert len(subscription_ids) == 1
+    assert subscription_ids.pop() is not None
+
+
+def test_a_push_stream_with_a_cursor_replays_the_events_after_it(tmp_path):
+    async def main():
+        async with streaming(EventBackend(), tmp_path, name="workflow.failed", cursor="0") as notes:
+            await until(lambda: notes.of("notifications/events/event"))
+            await until(lambda: notes.of("notifications/events/heartbeat"))
+            return notes.of("notifications/events/event")
+
+    events = anyio.run(main)
+    assert [e.model_extra["eventId"] for e in events] == ["6", "8"]
+
+
+def test_a_push_stream_for_an_unknown_event_investigation_or_cursor_is_an_error(tmp_path):
+    async def body(client):
+        codes = []
+        for params in (
+            {"name": "no.such.event"},
+            {"name": "workflow.completed", "arguments": {"investigation": "nope"}},
+            {"name": "workflow.completed", "cursor": "abc"},
+        ):
+            with pytest.raises(MCPError) as caught:
+                await call(client, "events/stream", **params)
+            codes.append(caught.value.code)
+        return codes
+
+    assert run(tmp_path, body) == [INVALID_PARAMS] * 3
 
 
 # ---- io.modelcontextprotocol/tasks ----

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, MutableMapping
 from typing import Any, Literal
 
 from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
@@ -129,6 +129,7 @@ def assemble_app(
         approval_mode,
     )
     app.mount("/mcp", mcp_app)
+    app.add_middleware(_McpTrailingSlash)
     http_lifespan = app.router.lifespan_context
 
     @contextlib.asynccontextmanager
@@ -139,6 +140,29 @@ def assemble_app(
 
     app.router.lifespan_context = lifespan
     return app
+
+
+class _McpTrailingSlash:
+    """ASGI middleware: a request for `/mcp` is routed as `/mcp/`.
+
+    A Starlette `Mount` answers `/mcp` with `307 Temporary Redirect` to `/mcp/`, which MCP clients
+    pay for on every POST. Rewriting the path here serves both forms directly.
+    """
+
+    def __init__(self, app: Callable[..., Any]) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: Callable[..., Any],
+        send: Callable[..., Any],
+    ) -> None:
+        if scope["type"] == "http" and scope["path"] == f"{scope.get('root_path', '')}/mcp":
+            scope = {**scope, "path": f"{scope['path']}/"}
+            if "raw_path" in scope:
+                scope["raw_path"] = scope["raw_path"] + b"/"
+        await self.app(scope, receive, send)
 
 
 def allowed_hosts_from_env(environ: Mapping[str, str] | None = None) -> list[str] | None:

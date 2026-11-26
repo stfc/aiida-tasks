@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -16,6 +17,7 @@ from click.testing import CliRunner
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from live_server import live_client
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
@@ -30,6 +32,7 @@ from aiida_tasks.models import CheckResponse, PlanSpec, ProposeResponse, Resolve
 from aiida_tasks.service import assemble_app
 from aiida_tasks.transports.cli import main
 from aiida_tasks.transports.http import create_app
+from aiida_tasks.transports.mcp import _approval_outcome, build_mcp
 
 ISSUER = "https://auth.example/realms/aiida"
 BASE_URL = "http://127.0.0.1:8765"
@@ -701,16 +704,67 @@ def test_an_elicitation_mode_client_without_elicitation_gets_the_proposal(tmp_pa
     assert backend.approved == []
 
 
-def test_a_handshake_era_client_is_never_asked_to_confirm(tmp_path):
+def test_a_handshake_era_client_without_elicitation_gets_the_proposal(tmp_path):
+    backend = ApprovalBackend()
+    result = propose(backend, tmp_path, approval_mode="elicitation", mode="legacy")
+    assert backend.approved == []
+    assert result.structured_content["state"] == "awaiting_approval"
+    assert result.structured_content["approve_url"].endswith(f"/approve/{PLAN}")
+
+
+def propose_legacy(backend, tmp_path, typist, approval_mode: str = "elicitation"):
+    """propose_run from a 2025-11-25 client over real Streamable HTTP, where the server asks
+    through the request's back-channel."""
+
+    async def body():
+        app = assemble_app(backend, make_tokens(tmp_path), approval_mode=approval_mode)
+        async with live_client(app, mode="legacy", elicitation_callback=typist) as client:
+            return await client.call_tool("propose_run", PLAN_ARGS)
+
+    return anyio.run(body)
+
+
+def test_a_handshake_era_form_client_is_asked_over_the_back_channel_and_approves(tmp_path):
+    backend = ApprovalBackend()
+    typist = Typist(confirm="approve", approver_name="Ada")
+    result = propose_legacy(backend, tmp_path, typist)
+    [request] = typist.requests
+    assert request.mode == "form"
+    assert PLAN in request.message
+    assert set(request.requested_schema["properties"]) == {"confirm", "approver_name"}
+    assert backend.approved == [
+        {"plan_id": PLAN, "approver_name": "Ada", "approved_via": "elicitation"}
+    ]
+    content = result.structured_content
+    assert (content["approved"], content["state"], content["plan_id"]) == (True, "running", PLAN)
+    assert content["elicitation_action"] == "accept"
+    assert len(backend.proposed) == 1
+
+
+@pytest.mark.parametrize(
+    ("typist", "action"),
+    [
+        (Typist(confirm="yes"), "accept"),
+        (Typist("decline"), "decline"),
+        (Typist("cancel"), "cancel"),
+    ],
+)
+def test_a_handshake_era_form_that_does_not_confirm_leaves_the_plan_waiting(
+    tmp_path, typist, action
+):
+    backend = ApprovalBackend()
+    result = propose_legacy(backend, tmp_path, typist)
+    content = result.structured_content
+    assert backend.approved == []
+    assert (content["approved"], content["state"]) == (False, "awaiting_approval")
+    assert content["elicitation_action"] == action
+    assert not result.is_error
+
+
+def test_a_handshake_era_client_is_never_sent_to_a_url_in_url_mode(tmp_path):
     backend = ApprovalBackend()
     typist = Typist(confirm="approve")
-    result = propose(
-        backend,
-        tmp_path,
-        approval_mode="elicitation",
-        mode="legacy",
-        elicitation_callback=typist,
-    )
+    result = propose_legacy(backend, tmp_path, typist, approval_mode="url")
     assert typist.requests == []
     assert backend.approved == []
     assert result.structured_content["state"] == "awaiting_approval"
@@ -744,6 +798,155 @@ def test_a_forged_form_request_state_is_refused_and_approves_nothing(tmp_path):
 
     anyio.run(body)
     assert backend.approved == []
+
+
+def test_the_approver_name_field_defaults_to_an_empty_string_never_null(tmp_path):
+    backend = ApprovalBackend()
+    typist = Typist(confirm="approve")
+    propose_form(backend, tmp_path, typist)
+    [request] = typist.requests
+    assert request.requested_schema["properties"]["approver_name"]["default"] == ""
+
+
+def test_dict_shaped_input_responses_are_read_like_elicit_results():
+    backend = ApprovalBackend()
+    ctx = SimpleNamespace(
+        request_state=json.dumps({"plan_id": PLAN, "mode": "form"}),
+        input_responses={
+            "approval": {
+                "action": "accept",
+                "content": {"confirm": "approve", "approver_name": None},
+            }
+        },
+    )
+    content = _approval_outcome(backend, ctx).structured_content
+    assert (content["approved"], content["elicitation_action"]) == (True, "accept")
+    assert backend.approved == [
+        {"plan_id": PLAN, "approver_name": "approver", "approved_via": "elicitation"}
+    ]
+
+
+def test_a_dict_shaped_decline_does_not_approve():
+    backend = ApprovalBackend()
+    ctx = SimpleNamespace(
+        request_state=json.dumps({"plan_id": PLAN, "mode": "form"}),
+        input_responses={"approval": {"action": "decline"}},
+    )
+    content = _approval_outcome(backend, ctx).structured_content
+    assert (content["approved"], content["elicitation_action"]) == (False, "decline")
+    assert backend.approved == []
+
+
+# ---- the server's words follow the approval mode ----
+
+
+def server_words(approval_mode: str) -> tuple[str, str]:
+    async def body():
+        async with Client(build_mcp(ApprovalBackend(), approval_mode=approval_mode)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            return client.instructions or "", tools["propose_run"].description or ""
+
+    return anyio.run(body)
+
+
+def test_in_elicitation_mode_the_server_says_propose_run_asks_and_approved_means_running():
+    instructions, description = server_words("elicitation")
+    for words in (instructions, description):
+        assert "approved: true" in words
+        assert "do not ask the user to open approve_url" in words
+        assert "awaiting_approval" in words
+
+
+def test_in_url_mode_the_server_sends_the_user_to_the_approve_url():
+    instructions, description = server_words("url")
+    assert "show the approve_url to the user" in instructions
+    assert "Show the approve_url to the user" in description
+    for words in (instructions, description):
+        assert "approved: true" not in words
+
+
+# ---- a pending approval survives a restart ----
+
+
+@contextlib.asynccontextmanager
+async def asgi_client(app, token: str = "agent-secret", **client_kwargs: Any):
+    async with app.router.lifespan_context(app):
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers=bearer(token),
+        )
+        async with http:
+            transport = streamable_http_client(f"{BASE_URL}/mcp/", http_client=http)
+            async with Client(transport, **client_kwargs) as client:
+                yield client
+
+
+async def first_round_state(app) -> str:
+    """The sealed request_state of an approval left pending on `app`."""
+    async with asgi_client(
+        app, mode="2026-07-28", elicitation_callback=Typist(confirm="approve")
+    ) as client:
+        pending = await client.session.call_tool(
+            "propose_run", PLAN_ARGS, allow_input_required=True
+        )
+    return pending.request_state
+
+
+async def second_round(app, state: str, token: str = "agent-secret"):
+    async with asgi_client(
+        app, token, mode="2026-07-28", elicitation_callback=Typist(confirm="approve")
+    ) as client:
+        try:
+            return await client.session.call_tool(
+                "propose_run",
+                PLAN_ARGS,
+                request_state=state,
+                input_responses={
+                    "approval": ElicitResult(action="accept", content={"confirm": "approve"})
+                },
+            )
+        except MCPError as refused:
+            return refused
+
+
+def test_a_restarted_server_with_the_same_tokens_accepts_a_pending_approval(tmp_path):
+    tokens = make_tokens(tmp_path)
+    after_restart = ApprovalBackend()
+
+    async def body():
+        state = await first_round_state(assemble_app(ApprovalBackend(), tokens))
+        return await second_round(assemble_app(after_restart, tokens), state)
+
+    result = anyio.run(body)
+    assert after_restart.proposed == []
+    assert [a["plan_id"] for a in after_restart.approved] == [PLAN]
+    assert result.structured_content["approved"] is True
+
+
+def test_a_server_with_another_agent_token_refuses_a_pending_approval(tmp_path):
+    tokens = make_tokens(tmp_path)
+    other = Tokens(agent="another-agent-secret", approver_sha256=tokens.approver_sha256)
+
+    async def body():
+        state = await first_round_state(assemble_app(ApprovalBackend(), tokens))
+        return await second_round(assemble_app(ApprovalBackend(), other), state, other.agent)
+
+    refused = anyio.run(body)
+    assert isinstance(refused, MCPError)
+    assert "Invalid or expired requestState" in str(refused)
+
+
+def test_build_mcp_takes_an_explicit_request_state_key():
+    async def body():
+        async with Client(
+            build_mcp(ApprovalBackend(), request_state_key=b"k" * 32),
+            mode="2026-07-28",
+            elicitation_callback=Typist(confirm="approve"),
+        ) as client:
+            return await client.call_tool("propose_run", PLAN_ARGS)
+
+    assert anyio.run(body).structured_content["approved"] is True
 
 
 # ---- the approval page ----

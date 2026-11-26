@@ -6,16 +6,20 @@ stop are never registered here. Targets the `mcp` 2.x SDK (`MCPServer`, formerly
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import re
-from collections.abc import Callable, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Annotated, Any, Literal, Protocol, TypeVar
 
 import anyio.to_thread
 import pydantic_core
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.request_state import RequestStateSecurity
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import NoBackChannelError
 from mcp_types import (
     CallToolResult,
     ElicitRequest,
@@ -25,7 +29,7 @@ from mcp_types import (
     TextContent,
 )
 from mcp_types.version import is_version_at_least
-from pydantic import BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -72,6 +76,8 @@ from aiida_tasks.transports.mcp_tasks import build_tasks_extension
 
 T = TypeVar("T")
 
+log = logging.getLogger(__name__)
+
 PLAN_ID_PATTERN = r"^plan_[0-9a-f]{12}$"
 PlanId = Annotated[str, Field(pattern=PLAN_ID_PATTERN, description="e.g. plan_0a1b2c3d4e5f")]
 URL_ELICITATION_VERSION = "2026-07-28"
@@ -79,6 +85,8 @@ ApprovalMode = Literal["elicitation", "url"]
 RESERVED_APPROVER_NAMES = frozenset({"auto"})
 APPROVER_NAME_MAX_LENGTH = 100
 APPROVAL_INPUT = "approval"
+REQUEST_STATE_TTL_S = 86400.0
+REQUEST_STATE_KEY_LABEL = b"aiida-tasks-request-state-v1:"
 # Plan states in which a person has approved the plan (it started, or ran and ended).
 APPROVED_STATES = frozenset({"running", "paused", "finished", "failed"})
 Slug = Annotated[
@@ -215,17 +223,59 @@ SEARCH_DESCRIPTION = (
     "there yet."
 )
 
-PROPOSE_DESCRIPTION = (
+_PROPOSE_COMMON = (
     "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
     "until a person approves it. The plan names an existing investigation and, with it, your "
     "session_id. Every step names its task_id and exact version and carries a note saying why. "
-    "The usage and examples of each task come from search_tasks. The reply contains plan_id, "
-    "a list of resolved steps with predicted outputs and warnings, and approve_url. Show the "
-    "approve_url to the user and tell them a person must open it and approve the plan. Do not "
-    "treat the plan as running. If the reply is an error, its errors list says what to change in "
-    "the inputs; fix them and propose again. Inputs: see the plan schema for the structure "
-    "forms ({mp_id}, "
-    '{cif} or {uuid}) and for chaining with {"step": i, "output": "port"}.'
+    "The usage and examples of each task come from search_tasks. The reply contains plan_id and "
+    "a list of resolved steps with predicted outputs and warnings. "
+)
+_PROPOSE_INPUTS = (
+    "If the reply is an error, its errors list says what to change in the inputs; fix them and "
+    "propose again. Inputs: see the plan schema for the structure forms ({mp_id}, {cif} or "
+    '{uuid}) and for chaining with {"step": i, "output": "port"}.'
+)
+PROPOSE_DESCRIPTION_URL = (
+    _PROPOSE_COMMON
+    + "The reply also has approve_url. Show the approve_url to the user and tell them a person "
+    "must open it and approve the plan. Do not treat the plan as running. " + _PROPOSE_INPUTS
+)
+PROPOSE_DESCRIPTION_ELICITATION = (
+    _PROPOSE_COMMON
+    + "propose_run asks the user directly, through an inline confirmation form that shows the "
+    "plan. When the reply has approved: true, the person confirmed and the plan is already "
+    "approved and running: follow it with what_changed or check, and do not ask the user to "
+    "open approve_url. Only when the reply's state is still awaiting_approval (the user "
+    "declined, or the client cannot show the form) is the plan not running: then show the "
+    "approve_url in the reply to the user and tell them a person must open it and approve the "
+    "plan. " + _PROPOSE_INPUTS
+)
+
+_INSTRUCTIONS_START = (
+    "Plan and run AiiDA computational chains. Workflow: capabilities, then "
+    "create_investigation (or get_investigation) and session_start, then search_tasks, "
+    "propose_run with the investigation, your session_id and a note for every step "
+    "saying why it is run"
+)
+_INSTRUCTIONS_END = (
+    " Use what_changed (or events, check) to follow progress, get_result to "
+    "read results, and cite every value with its [[aiida:<uuid>]] cite string. A view "
+    "from get_view is for display and is not citable. At the end call session_end with "
+    "your transcript. The aiida_tasks_guide prompt has the full guidance, including the "
+    "task catalogue and what to do when a plan pauses."
+)
+INSTRUCTIONS_URL = (
+    _INSTRUCTIONS_START
+    + ", then show the approve_url to the user. A person approves; you never can."
+    + _INSTRUCTIONS_END
+)
+INSTRUCTIONS_ELICITATION = (
+    _INSTRUCTIONS_START
+    + ". propose_run asks the user directly with an inline confirmation form. When it returns "
+    "approved: true the plan is already approved and running: follow it with what_changed or "
+    "check and do not ask the user to open approve_url. Only if the returned state is still "
+    "awaiting_approval (the user declined, or the client cannot show the form) show the "
+    "approve_url to the user: a person approves; you never can." + _INSTRUCTIONS_END
 )
 
 CHECK_DESCRIPTION = (
@@ -324,9 +374,14 @@ def build_mcp(
     backend: TasksBackend,
     approve_base_url: str | None = None,
     approval_mode: ApprovalMode = "elicitation",
+    request_state_key: bytes | None = None,
 ) -> MCPServer:
     """Build the MCP server with the agent tools over `backend`. `approve_base_url` is where an
     approval link of an `events/poll` event or a refused `tasks/cancel` points.
+
+    `request_state_key` (at least 32 bytes) seals the `requestState` of a pending approval so that
+    any server built with the same key accepts it, which survives a restart. Without it the key is
+    random per process. The state lasts 24 hours either way.
 
     `approval_mode` is how `propose_run` asks a person to approve a plan. `elicitation` shows the
     plan in a form-mode elicitation and approves it (as `approved_via="elicitation"`) when the
@@ -373,16 +428,9 @@ def build_mcp(
             build_tasks_extension(backend, approve_base_url),
         ],
         instructions=(
-            "Plan and run AiiDA computational chains. Workflow: capabilities, then "
-            "create_investigation (or get_investigation) and session_start, then search_tasks, "
-            "propose_run with the investigation, your session_id and a note for every step "
-            "saying why it is run, then show the approve_url to the user. A person approves; you "
-            "never can. Use what_changed (or events, check) to follow progress, get_result to "
-            "read results, and cite every value with its [[aiida:<uuid>]] cite string. A view "
-            "from get_view is for display and is not citable. At the end call session_end with "
-            "your transcript. The aiida_tasks_guide prompt has the full guidance, including the "
-            "task catalogue and what to do when a plan pauses."
+            INSTRUCTIONS_ELICITATION if approval_mode == "elicitation" else INSTRUCTIONS_URL
         ),
+        request_state_security=_request_state_security(request_state_key),
     )
 
     @server.prompt(
@@ -403,22 +451,40 @@ def build_mcp(
     ) -> list[TaskInfo]:
         return _guard(lambda: backend.search_tasks(query))
 
-    @server.tool(name="propose_run", description=PROPOSE_DESCRIPTION)
-    def propose_run(plan: ProposePlan, ctx: Context) -> CallToolResult | InputRequiredResult:
+    propose_description = (
+        PROPOSE_DESCRIPTION_ELICITATION
+        if approval_mode == "elicitation"
+        else PROPOSE_DESCRIPTION_URL
+    )
+
+    @server.tool(name="propose_run", description=propose_description)
+    async def propose_run(plan: ProposePlan, ctx: Context) -> CallToolResult | InputRequiredResult:
         if ctx.request_state is not None:
             return _approval_outcome(backend, ctx)
         spec = PlanSpec.model_validate(plan.model_dump())
         proposal = _guard(lambda: backend.propose_run(spec))
-        if proposal.state != "awaiting_approval":
-            return _result(proposal.model_dump(mode="json"))
-        if (
-            approval_mode == "elicitation"
-            and hasattr(backend, "approve")
-            and _client_supports_form(ctx)
-        ):
+        asks = "none"
+        can_approve = approval_mode == "elicitation" and hasattr(backend, "approve")
+        if proposal.state == "awaiting_approval":
+            if can_approve and _client_supports_form(ctx):
+                asks = "form"
+            elif can_approve and _client_supports_legacy_form(ctx):
+                asks = "legacy_form"
+            elif approval_mode == "url" and _client_opens_urls(ctx):
+                asks = "url"
+        log.info(
+            "propose_run: plan_id=%s state=%s protocol_version=%s approval_mode=%s elicit=%s",
+            proposal.plan_id,
+            proposal.state,
+            ctx.protocol_version,
+            approval_mode,
+            asks,
+        )
+        if asks == "legacy_form":
+            return await _legacy_approval(backend, ctx, proposal)
+        if asks == "form":
             params: ElicitRequestFormParams | ElicitRequestURLParams = _form_params(proposal)
-            mode = "form"
-        elif approval_mode == "url" and _client_opens_urls(ctx):
+        elif asks == "url":
             params = ElicitRequestURLParams(
                 message=(
                     f"Plan {proposal.plan_id} ({len(proposal.steps)} step(s)) needs a "
@@ -427,12 +493,13 @@ def build_mcp(
                 ),
                 url=proposal.approve_url,
             )
-            mode = "url"
         else:
             return _result(proposal.model_dump(mode="json"))
         return InputRequiredResult(
             input_requests={APPROVAL_INPUT: ElicitRequest(params=params)},
-            request_state=json.dumps({"plan_id": proposal.plan_id, "mode": mode}),
+            request_state=json.dumps(
+                {"plan_id": proposal.plan_id, "mode": "form" if asks == "form" else "url"}
+            ),
         )
 
     @server.tool(name="plan_events", description=PLAN_EVENTS_DESCRIPTION)
@@ -559,19 +626,31 @@ def build_mcp(
     return server
 
 
-def _client_supports_form(ctx: Context) -> bool:
-    """True when the call is on 2026-07-28 or later and the client declared form elicitation (or
-    an empty `elicitation` capability, which means form mode)."""
+def _is_modern(ctx: Context) -> bool:
+    return ctx.protocol_version is not None and is_version_at_least(
+        ctx.protocol_version, URL_ELICITATION_VERSION
+    )
+
+
+def _declares_form(ctx: Context) -> bool:
+    """True when the client declared form elicitation (or an empty `elicitation` capability,
+    which means form mode)."""
     capabilities = ctx.client_capabilities
-    if (
-        ctx.protocol_version is None
-        or not is_version_at_least(ctx.protocol_version, URL_ELICITATION_VERSION)
-        or capabilities is None
-        or capabilities.elicitation is None
-    ):
+    if capabilities is None or capabilities.elicitation is None:
         return False
     elicitation = capabilities.elicitation
     return elicitation.form is not None or elicitation.url is None
+
+
+def _client_supports_form(ctx: Context) -> bool:
+    """True when the call is on 2026-07-28 or later and the client declared form elicitation."""
+    return _is_modern(ctx) and _declares_form(ctx)
+
+
+def _client_supports_legacy_form(ctx: Context) -> bool:
+    """True when the call is on a handshake-era version and the client declared form elicitation,
+    which the server asks for over the request's back-channel."""
+    return ctx.protocol_version is not None and not _is_modern(ctx) and _declares_form(ctx)
 
 
 def _client_opens_urls(ctx: Context) -> bool:
@@ -591,9 +670,22 @@ def _result(structured: dict[str, Any]) -> CallToolResult:
     return CallToolResult(content=[TextContent(text=text)], structured_content=structured)
 
 
-def _form_params(proposal: ProposeResponse) -> ElicitRequestFormParams:
-    """The typed-confirmation form: a summary of the plan and a field to type `approve` or the
-    plan_id into."""
+class ApprovalForm(BaseModel):
+    """The typed-confirmation form of a back-channel elicitation (handshake-era clients)."""
+
+    confirm: str = Field(
+        title="Confirmation",
+        description='Type "approve" or the plan_id to run this plan.',
+    )
+    approver_name: str = Field(
+        default="",
+        title="Your name (optional)",
+        description="Recorded as approved_by in AiiDA provenance.",
+    )
+
+
+def _approval_message(proposal: ProposeResponse) -> str:
+    """A summary of the plan and the instruction to type `approve` or the plan_id."""
     lines = [f"Plan {proposal.plan_id} ({len(proposal.steps)} step(s)) is ready for approval:"]
     for step in proposal.steps:
         line = f"- step {step.index}: {step.task_id} on {step.target}"
@@ -608,8 +700,14 @@ def _form_params(proposal: ProposeResponse) -> ElicitRequestFormParams:
             line += f"; {len(step.warnings)} warning(s)"
         lines.append(line)
     lines.append(f'Type "approve" or "{proposal.plan_id}" below to confirm and start this run.')
+    return "\n".join(lines)
+
+
+def _form_params(proposal: ProposeResponse) -> ElicitRequestFormParams:
+    """The typed-confirmation form: a summary of the plan and a field to type `approve` or the
+    plan_id into. The optional name defaults to "" so a client never holds a null for it."""
     return ElicitRequestFormParams(
-        message="\n".join(lines),
+        message=_approval_message(proposal),
         requested_schema={
             "type": "object",
             "properties": {
@@ -622,11 +720,38 @@ def _form_params(proposal: ProposeResponse) -> ElicitRequestFormParams:
                     "type": "string",
                     "title": "Your name (optional)",
                     "description": "Recorded as approved_by in AiiDA provenance.",
+                    "default": "",
                 },
             },
             "required": ["confirm"],
         },
     )
+
+
+async def _legacy_approval(
+    backend: TasksBackend, ctx: Context, proposal: ProposeResponse
+) -> CallToolResult:
+    """Approve through a back-channel form elicitation, for a handshake-era (2025-11-25) client.
+    A client that cannot be asked gets the plain proposal."""
+    try:
+        reply = await ctx.elicit(_approval_message(proposal), ApprovalForm)
+    except NoBackChannelError:
+        log.info(
+            "propose_run: plan_id=%s no back-channel; replying with the proposal", proposal.plan_id
+        )
+        return _result(proposal.model_dump(mode="json"))
+    except ValueError:
+        return _finish_approval(backend, proposal.plan_id, "form", "accept", {})
+    data = getattr(reply, "data", None)
+    content = data.model_dump() if isinstance(data, ApprovalForm) else None
+    return _finish_approval(backend, proposal.plan_id, "form", reply.action, content)
+
+
+def _response_field(response: Any, name: str) -> Any:
+    """A field of an elicitation response, which arrives as a model or as a plain dict."""
+    if isinstance(response, Mapping):
+        return response.get(name)
+    return getattr(response, name, None)
 
 
 def _approval_outcome(backend: TasksBackend, ctx: Context) -> CallToolResult:
@@ -646,10 +771,27 @@ def _approval_outcome(backend: TasksBackend, ctx: Context) -> CallToolResult:
     if not isinstance(plan_id, str) or not re.fullmatch(PLAN_ID_PATTERN, plan_id):
         raise ToolError("the approval state is invalid: call propose_run again")
     response = (ctx.input_responses or {}).get(APPROVAL_INPUT)
-    action = getattr(response, "action", None)
+    content = _response_field(response, "content")
+    return _finish_approval(
+        backend,
+        plan_id,
+        mode,
+        _response_field(response, "action"),
+        content if isinstance(content, Mapping) else None,
+    )
+
+
+def _finish_approval(
+    backend: TasksBackend,
+    plan_id: str,
+    mode: str | None,
+    action: str | None,
+    content: Mapping[str, Any] | None,
+) -> CallToolResult:
+    """Approve when a form was accepted with the confirmation typed, then report the plan state."""
     confirmed = True
     if mode == "form" and action == "accept":
-        content = getattr(response, "content", None) or {}
+        content = content or {}
         confirm = str(content.get("confirm") or "").strip()
         confirmed = confirm.lower() == "approve" or confirm == plan_id
         if confirmed:
@@ -664,6 +806,15 @@ def _approval_outcome(backend: TasksBackend, ctx: Context) -> CallToolResult:
     check = _guard(lambda: backend.check(plan_id))
     proposal = _guard(lambda: backend.get_proposal(plan_id))
     approved = check.state in APPROVED_STATES
+    log.info(
+        "propose_run resumed: plan_id=%s mode=%s action=%s confirmed=%s approved=%s state=%s",
+        plan_id,
+        mode,
+        action,
+        confirmed,
+        approved,
+        check.state,
+    )
     return _result(
         {
             "plan_id": plan_id,
@@ -732,6 +883,12 @@ def mcp_stdio_main(client: TasksBackend) -> None:
     build_mcp(client, approval_mode="url").run("stdio")
 
 
+def _request_state_security(key: bytes | None) -> RequestStateSecurity:
+    if key is None:
+        return RequestStateSecurity.ephemeral(ttl=REQUEST_STATE_TTL_S)
+    return RequestStateSecurity(keys=[key], ttl=REQUEST_STATE_TTL_S)
+
+
 LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 LOCAL_HOSTS_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
@@ -744,8 +901,13 @@ def mounted_app(
     resource_metadata_url: str | None = None,
     approve_base_url: str | None = None,
     approval_mode: ApprovalMode = "elicitation",
+    request_state_key: bytes | None = None,
 ) -> Callable[..., Any]:
     """Streamable-HTTP ASGI app for the agent tools, guarded by the bearer token.
+
+    The `requestState` of a pending approval is sealed under `request_state_key`, which defaults
+    to a key derived from the agent token: a restart, or a person who takes longer than the
+    MCP default of ten minutes, does not invalidate a pending approval form.
 
     With a `verifier`, OAuth JWTs are accepted as well. A 401 then names the RFC 9728 protected
     resource metadata in `WWW-Authenticate` when `resource_metadata_url` is set.
@@ -765,7 +927,11 @@ def mounted_app(
                 *(f"{scheme}://{host}" for host in allowed_hosts for scheme in ("http", "https")),
             ],
         )
-    inner = build_mcp(backend, approve_base_url, approval_mode).streamable_http_app(
+    key = (
+        request_state_key
+        or hashlib.sha256(REQUEST_STATE_KEY_LABEL + tokens.agent.encode()).digest()
+    )
+    inner = build_mcp(backend, approve_base_url, approval_mode, key).streamable_http_app(
         streamable_http_path="/", transport_security=security
     )
     inner.add_middleware(

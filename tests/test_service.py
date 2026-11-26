@@ -45,9 +45,9 @@ class InlineWorker:
         return fn(*args, **kwargs)
 
 
-def _initialize(client: TestClient, token: str):
+def _initialize(client: TestClient, token: str, path: str = "/mcp", **kwargs):
     return client.post(
-        "/mcp",
+        path,
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/json, text/event-stream",
@@ -63,6 +63,7 @@ def _initialize(client: TestClient, token: str):
                 "clientInfo": {"name": "test", "version": "0"},
             },
         },
+        **kwargs,
     )
 
 
@@ -83,6 +84,39 @@ def test_mcp_initialize_works_through_parent_app(tmp_path):
     assert response.status_code == 200, response.text
     assert "serverInfo" in response.text
     assert "aiida-tasks" in response.text
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_mcp_post_is_served_directly_without_a_redirect(tmp_path, path):
+    tokens = make_tokens(tmp_path)
+    app = assemble_app(FakeApi(), tokens)
+    with TestClient(app, base_url=LOOPBACK) as client:
+        response = _initialize(client, tokens.agent, path, follow_redirects=False)
+    assert response.status_code == 200, response.text
+    assert "aiida-tasks" in response.text
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_mcp_get_and_delete_without_a_trailing_slash_are_not_redirected(tmp_path, method):
+    tokens = make_tokens(tmp_path)
+    with TestClient(assemble_app(FakeApi(), tokens), base_url=LOOPBACK) as client:
+        response = client.request(
+            method,
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {tokens.agent}",
+                "Accept": "application/json, text/event-stream",
+            },
+            follow_redirects=False,
+        )
+    assert response.status_code not in (307, 308)
+
+
+def test_the_mcp_401_is_not_a_redirect_either(tmp_path):
+    tokens = make_tokens(tmp_path)
+    with TestClient(assemble_app(FakeApi(), tokens), base_url=LOOPBACK) as client:
+        response = _initialize(client, "wrong-token", follow_redirects=False)
+    assert response.status_code == 401
 
 
 def test_mcp_rejects_missing_token(tmp_path):
