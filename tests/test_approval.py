@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 from typing import ClassVar
 
+import anyio
 import pytest
 from aiida import orm
 from aiida.common.exceptions import NotExistent
@@ -26,6 +27,7 @@ from stubs import (
     make_trajectory,
     si_cubic,
 )
+from test_oauth_and_elicitation import Typist, mcp_over_http
 from transport_fakes import make_tokens
 
 from aiida_tasks import approvals
@@ -258,6 +260,41 @@ def test_approve_stores_an_immutable_node_with_everything_the_approver_saw(harne
     assert stored is True
     assert plan.approval_uuid in group_members(harness)
     assert response.state == "running"
+
+
+def test_a_typed_confirmation_stores_the_approval_node_as_elicitation(harness_factory, tmp_path):
+    harness = harness_factory([OptionsTask], environment=None)
+    args = {
+        "plan": {
+            "investigation": harness.slug,
+            "steps": [
+                {"task_id": "stub.options.v1", "version": 1, "inputs": {"value": 2}, "note": "why"}
+            ],
+        }
+    }
+    typist = Typist(confirm="approve", approver_name="Ada")
+
+    async def body():
+        async with mcp_over_http(
+            harness.api,
+            tmp_path,
+            approval_mode="elicitation",
+            mode="2026-07-28",
+            elicitation_callback=typist,
+        ) as client:
+            return await client.call_tool("propose_run", args)
+
+    result = anyio.run(body)
+    plan_id = result.structured_content["plan_id"]
+    plan = harness.plans.get(plan_id)
+    content = node_content(harness, plan.approval_uuid)
+
+    assert result.structured_content["approved"] is True
+    assert (content["approved_by"], content["approved_via"]) == ("Ada", "elicitation")
+    assert content["plan_id"] == plan_id
+    assert harness.run(lambda: orm.load_node(uuid=plan.approval_uuid).is_stored) is True
+    assert plan.approval_uuid in group_members(harness)
+    assert (plan.approved_by, plan.state) == ("Ada", "running")
 
 
 def test_the_plan_and_the_approved_event_name_the_approval_and_the_approver(harness_factory):

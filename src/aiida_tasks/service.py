@@ -6,7 +6,7 @@ import contextlib
 import logging
 import os
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
 from pydantic import AnyHttpUrl
@@ -59,6 +59,7 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
         oauth=settings.oauth,
         base_url=settings.base_url,
         approve_base_url=settings.approve_base_url,
+        approval_mode=settings.effective_approval_mode,
     )
     reconciler = Reconciler(api, interval_seconds=RECONCILE_INTERVAL_S)
     return api, app, reconciler
@@ -83,6 +84,7 @@ def assemble_app(
     verifier: OAuthVerifier | None = None,
     base_url: str | None = None,
     approve_base_url: str | None = None,
+    approval_mode: Literal["elicitation", "url"] = "elicitation",
 ) -> Any:
     """The HTTP app with the MCP app mounted at /mcp and both lifespans run.
 
@@ -94,6 +96,9 @@ def assemble_app(
     HTTP and MCP accept JWT bearer tokens through `verifier` (built from `oauth` when omitted), and
     an MCP 401 points at the metadata. The static tokens stay unless `oauth.allow_static_tokens`
     is off. The metadata route sits on the parent app, so `/mcp` stays one mounted app.
+
+    `approval_mode` is how `propose_run` asks an MCP client's person to approve (see
+    `Settings.approval_mode`).
     """
     resource_metadata_url = None
     if oauth is not None:
@@ -115,7 +120,13 @@ def assemble_app(
             )
         )
     mcp_app = mounted_app(
-        core, tokens, allowed_hosts, verifier, resource_metadata_url, approve_base_url or base_url
+        core,
+        tokens,
+        allowed_hosts,
+        verifier,
+        resource_metadata_url,
+        approve_base_url or base_url,
+        approval_mode,
     )
     app.mount("/mcp", mcp_app)
     http_lifespan = app.router.lifespan_context

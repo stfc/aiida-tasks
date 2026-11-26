@@ -81,6 +81,7 @@ CLIENT_HEADER = "x-aiida-tasks-client"
 APPROVED_VIA_CLI = "cli"
 APPROVED_VIA_PAGE = "approve_page"
 APPROVED_VIA_HTTP = "http"
+APPROVED_VIA_ELICITATION = "elicitation"  # typed confirmation inside an MCP form elicitation
 DEFAULT_APPROVER_NAME = "approver"
 ApproverName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)

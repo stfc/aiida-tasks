@@ -777,12 +777,22 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
         return checks
     add("config", True, str(config_path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG_PATH))
     try:
-        if settings.approver_token_sha256 == PLACEHOLDER_SHA256:
+        inline = settings.effective_approval_mode == "elicitation"
+        placeholder = settings.approver_token_sha256 == PLACEHOLDER_SHA256
+        if placeholder and not inline:
             raise ValueError(
                 "approver_token_sha256 is the placeholder; run aiida-tasks approver-token"
             )
         load_tokens(settings)
-        add("tokens", True, "agent token file is 0600 and non-empty; approver hash is set")
+        if placeholder:
+            add(
+                "tokens",
+                True,
+                "inline elicitation mode (no approver token required); agent token file is "
+                "0600 and non-empty",
+            )
+        else:
+            add("tokens", True, "agent token file is 0600 and non-empty; approver hash is set")
     except (OSError, ValueError) as exc:
         add("tokens", False, str(exc))
     registry = Registry()

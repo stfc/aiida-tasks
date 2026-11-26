@@ -186,18 +186,23 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
       });
       if (!changed) break;
     }
+    var maxLabelLen = 0;
+    m.edges.forEach(function (e) {
+      if (e.label) maxLabelLen = Math.max(maxLabelLen, Math.min(e.label.length, 22));
+    });
+    var gapX = maxLabelLen ? Math.max(88, Math.min(170, Math.ceil(maxLabelLen * 6.5 + 24))) : GAP_X;
     var rows = {};
     var maxLayer = 0, maxRow = 0;
     m.nodes.forEach(function (nd) {
       nd.layer = layer[nd.id];
       rows[nd.layer] = (rows[nd.layer] === undefined ? -1 : rows[nd.layer]) + 1;
       nd.row = rows[nd.layer];
-      nd.x = PAD + nd.layer * (NODE_W + GAP_X);
+      nd.x = PAD + nd.layer * (NODE_W + gapX);
       nd.y = PAD + nd.row * (NODE_H + GAP_Y);
       maxLayer = Math.max(maxLayer, nd.layer);
       maxRow = Math.max(maxRow, nd.row);
     });
-    m.width = PAD * 2 + (maxLayer + 1) * NODE_W + maxLayer * GAP_X;
+    m.width = PAD * 2 + (maxLayer + 1) * NODE_W + maxLayer * gapX;
     m.height = PAD * 2 + (maxRow + 1) * NODE_H + maxRow * GAP_Y;
   }
 
@@ -232,7 +237,7 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
         'marker-end': 'url(#arrow)'
       }));
       if (e.label) {
-        root.appendChild(svg('text', { 'class': 'edge-label', x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4, 'text-anchor': 'middle', text: trunc(e.label, 22) }));
+        root.appendChild(svg('text', { 'class': 'edge-label', x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 6, 'text-anchor': 'middle', text: trunc(e.label, 22) }));
       }
     });
     m.nodes.forEach(function (nd) {

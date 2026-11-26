@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import time
 from typing import Any
 
@@ -11,6 +12,7 @@ import anyio
 import httpx2
 import jwt
 import pytest
+from click.testing import CliRunner
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
@@ -23,9 +25,10 @@ from transport_fakes import PLAN_ID, FakeApi, make_tokens
 
 from aiida_tasks.approvals import approval_decision
 from aiida_tasks.auth import OAuthVerifier, Tokens, hash_token
-from aiida_tasks.config import OAuthSettings, Settings
+from aiida_tasks.config import OAuthSettings, Settings, load_settings
 from aiida_tasks.models import CheckResponse, PlanSpec, ProposeResponse, ResolvedStep
 from aiida_tasks.service import assemble_app
+from aiida_tasks.transports.cli import main
 from aiida_tasks.transports.http import create_app
 
 ISSUER = "https://auth.example/realms/aiida"
@@ -359,6 +362,7 @@ class ApprovalBackend:
     def __init__(self, state: str = "awaiting_approval") -> None:
         self.state = state
         self.proposed: list[PlanSpec] = []
+        self.approved: list[dict[str, str]] = []
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse:
         self.proposed.append(plan)
@@ -384,6 +388,15 @@ class ApprovalBackend:
             investigation="test-investigation",
         )
 
+    def approve(
+        self, plan_id: str, approver_name: str = "approver", approved_via: str = "http"
+    ) -> CheckResponse:
+        self.approved.append(
+            {"plan_id": plan_id, "approver_name": approver_name, "approved_via": approved_via}
+        )
+        self.state = "running"
+        return self.check(plan_id)
+
     def check(self, plan_id: str) -> CheckResponse:
         return CheckResponse(
             plan_id=plan_id,
@@ -395,8 +408,10 @@ class ApprovalBackend:
 
 
 @contextlib.asynccontextmanager
-async def mcp_over_http(backend: ApprovalBackend, tmp_path, **client_kwargs: Any):
-    app = assemble_app(backend, make_tokens(tmp_path))
+async def mcp_over_http(
+    backend: ApprovalBackend, tmp_path, approval_mode: str = "url", **client_kwargs: Any
+):
+    app = assemble_app(backend, make_tokens(tmp_path), approval_mode=approval_mode)
     async with app.router.lifespan_context(app):
         http = httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app),
@@ -425,9 +440,11 @@ class Person:
         return ElicitResult(action=self.action)
 
 
-def propose(backend, tmp_path, **client_kwargs):
+def propose(backend, tmp_path, approval_mode: str = "url", **client_kwargs):
     async def body():
-        async with mcp_over_http(backend, tmp_path, **client_kwargs) as client:
+        async with mcp_over_http(
+            backend, tmp_path, approval_mode=approval_mode, **client_kwargs
+        ) as client:
             return await client.call_tool("propose_run", PLAN_ARGS)
 
     return anyio.run(body)
@@ -510,6 +527,223 @@ def test_a_forged_request_state_is_refused_and_proposes_nothing(tmp_path):
 
     anyio.run(body)
     assert backend.proposed == []
+
+
+# ---- propose_run: typed confirmation in a form elicitation ----
+
+
+class Typist:
+    """An elicitation callback that answers a form with fixed content."""
+
+    def __init__(self, action: str = "accept", **content: Any) -> None:
+        self.action = action
+        self.content = content
+        self.requests: list[Any] = []
+
+    async def __call__(self, context, params):
+        self.requests.append(params)
+        if self.action != "accept":
+            return ElicitResult(action=self.action)
+        return ElicitResult(action="accept", content=self.content)
+
+
+def propose_form(backend, tmp_path, typist, approval_mode: str = "elicitation"):
+    return propose(
+        backend,
+        tmp_path,
+        approval_mode=approval_mode,
+        mode="2026-07-28",
+        elicitation_callback=typist,
+    )
+
+
+def settings_for(tmp_path, **overrides: Any) -> Settings:
+    return Settings(
+        profile="p",
+        workspace="w",
+        plan_db=tmp_path / "plans.sqlite",
+        policy_path=tmp_path / "policy.yaml",
+        agent_token_file=tmp_path / "agent.token",
+        approver_token_sha256=hash_token("x"),
+        **overrides,
+    )
+
+
+def test_the_approval_mode_defaults_to_elicitation_and_to_url_with_oauth(tmp_path):
+    assert settings_for(tmp_path).effective_approval_mode == "elicitation"
+    shared = settings_for(tmp_path, oauth=oauth_settings())
+    assert shared.effective_approval_mode == "url"
+
+
+def test_an_explicit_approval_mode_wins_over_the_default(tmp_path):
+    assert settings_for(tmp_path, approval_mode="url").effective_approval_mode == "url"
+    both = settings_for(tmp_path, oauth=oauth_settings(), approval_mode="elicitation")
+    assert both.effective_approval_mode == "elicitation"
+    with pytest.raises(ValidationError):
+        settings_for(tmp_path, approval_mode="inline")
+
+
+def test_the_environment_overrides_the_approval_mode_of_the_file(tmp_path, monkeypatch):
+    result = CliRunner().invoke(main, ["init-config", "--dir", str(tmp_path / "cfg")])
+    assert result.exit_code == 0, result.output
+    config_path = tmp_path / "cfg" / "config.yaml"
+    assert load_settings(config_path).effective_approval_mode == "elicitation"
+    monkeypatch.setenv("AIIDA_TASKS_APPROVAL_MODE", "url")
+    assert load_settings(config_path).effective_approval_mode == "url"
+
+
+def test_doctor_needs_no_approver_token_in_elicitation_mode(tmp_path, monkeypatch):
+    result = CliRunner().invoke(main, ["init-config", "--dir", str(tmp_path / "cfg")])
+    assert result.exit_code == 0, result.output
+    config_path = tmp_path / "cfg" / "config.yaml"
+
+    def tokens_check() -> dict[str, Any]:
+        output = CliRunner().invoke(main, ["--config", str(config_path), "doctor"]).output
+        return next(item for item in json.loads(output) if item["check"] == "tokens")
+
+    ok = tokens_check()
+    assert ok["ok"] is True
+    assert "elicitation" in ok["detail"]
+    monkeypatch.setenv("AIIDA_TASKS_APPROVAL_MODE", "url")
+    refused = tokens_check()
+    assert refused["ok"] is False
+    assert "placeholder" in refused["detail"]
+
+
+def test_a_form_client_is_asked_to_type_a_confirmation_and_the_plan_is_approved(tmp_path):
+    backend = ApprovalBackend()
+    typist = Typist(confirm="approve", approver_name="Ada")
+    result = propose_form(backend, tmp_path, typist)
+    [request] = typist.requests
+    assert request.mode == "form"
+    assert request.requested_schema["required"] == ["confirm"]
+    assert set(request.requested_schema["properties"]) == {"confirm", "approver_name"}
+    assert PLAN in request.message
+    assert "mlip.md.v1 on gpu" in request.message
+    assert backend.approved == [
+        {"plan_id": PLAN, "approver_name": "Ada", "approved_via": "elicitation"}
+    ]
+    content = result.structured_content
+    assert (content["approved"], content["state"], content["plan_id"]) == (True, "running", PLAN)
+    assert content["elicitation_action"] == "accept"
+    assert content["proposal"]["plan_id"] == PLAN
+    assert len(backend.proposed) == 1
+
+
+def test_typing_the_plan_id_confirms_and_the_approver_defaults(tmp_path):
+    backend = ApprovalBackend()
+    result = propose_form(backend, tmp_path, Typist(confirm=PLAN))
+    assert backend.approved == [
+        {"plan_id": PLAN, "approver_name": "approver", "approved_via": "elicitation"}
+    ]
+    assert result.structured_content["approved"] is True
+
+
+def test_the_confirmation_word_is_case_and_space_insensitive(tmp_path):
+    backend = ApprovalBackend()
+    propose_form(backend, tmp_path, Typist(confirm="  Approve "))
+    assert len(backend.approved) == 1
+
+
+def test_the_reserved_auto_name_is_not_recorded_as_the_approver(tmp_path):
+    backend = ApprovalBackend()
+    propose_form(backend, tmp_path, Typist(confirm="approve", approver_name="auto"))
+    assert backend.approved[0]["approver_name"] == "approver"
+
+
+@pytest.mark.parametrize("typed", ["yes", "", "plan_aaaaaaaaaaaa", "approved"])
+def test_a_wrong_confirmation_does_not_approve(tmp_path, typed):
+    backend = ApprovalBackend()
+    result = propose_form(backend, tmp_path, Typist(confirm=typed))
+    content = result.structured_content
+    assert backend.approved == []
+    assert (content["approved"], content["state"]) == (False, "awaiting_approval")
+    assert content["elicitation_action"] == "accept"
+    assert "approve" in content["guidance"]
+    assert not result.is_error
+    assert len(backend.proposed) == 1
+
+
+def test_an_accepted_form_without_a_confirm_field_does_not_approve(tmp_path):
+    backend = ApprovalBackend()
+    result = propose_form(backend, tmp_path, Typist(approver_name="Ada"))
+    assert backend.approved == []
+    assert result.structured_content["approved"] is False
+
+
+@pytest.mark.parametrize("action", ["decline", "cancel"])
+def test_declining_the_form_does_not_approve(tmp_path, action):
+    backend = ApprovalBackend()
+    result = propose_form(backend, tmp_path, Typist(action))
+    content = result.structured_content
+    assert backend.approved == []
+    assert (content["approved"], content["state"]) == (False, "awaiting_approval")
+    assert content["elicitation_action"] == action
+    assert not result.is_error
+    assert len(backend.proposed) == 1
+
+
+def test_a_form_answer_to_a_url_mode_elicitation_never_approves(tmp_path):
+    backend = ApprovalBackend()
+    typist = Typist(confirm="approve", approver_name="mallory")
+    result = propose_form(backend, tmp_path, typist, approval_mode="url")
+    [request] = typist.requests
+    assert request.mode == "url"
+    assert backend.approved == []
+    content = result.structured_content
+    assert (content["approved"], content["state"]) == (False, "awaiting_approval")
+
+
+def test_an_elicitation_mode_client_without_elicitation_gets_the_proposal(tmp_path):
+    backend = ApprovalBackend()
+    result = propose(backend, tmp_path, approval_mode="elicitation", mode="2026-07-28")
+    assert result.structured_content["state"] == "awaiting_approval"
+    assert backend.approved == []
+
+
+def test_a_handshake_era_client_is_never_asked_to_confirm(tmp_path):
+    backend = ApprovalBackend()
+    typist = Typist(confirm="approve")
+    result = propose(
+        backend,
+        tmp_path,
+        approval_mode="elicitation",
+        mode="legacy",
+        elicitation_callback=typist,
+    )
+    assert typist.requests == []
+    assert backend.approved == []
+    assert result.structured_content["state"] == "awaiting_approval"
+
+
+def test_an_auto_approved_proposal_skips_the_form(tmp_path):
+    backend = ApprovalBackend(state="running")
+    typist = Typist(confirm="approve")
+    result = propose_form(backend, tmp_path, typist)
+    assert typist.requests == []
+    assert backend.approved == []
+    assert result.structured_content["state"] == "running"
+
+
+def test_a_forged_form_request_state_is_refused_and_approves_nothing(tmp_path):
+    backend = ApprovalBackend()
+
+    async def body():
+        async with mcp_over_http(
+            backend, tmp_path, approval_mode="elicitation", mode="2026-07-28"
+        ) as client:
+            with pytest.raises(MCPError, match="Invalid or expired requestState"):
+                await client.session.call_tool(
+                    "propose_run",
+                    PLAN_ARGS,
+                    request_state='{"plan_id": "plan_aaaaaaaaaaaa", "mode": "form"}',
+                    input_responses={
+                        "approval": ElicitResult(action="accept", content={"confirm": "approve"})
+                    },
+                )
+
+    anyio.run(body)
+    assert backend.approved == []
 
 
 # ---- the approval page ----

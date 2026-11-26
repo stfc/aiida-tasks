@@ -17,6 +17,7 @@ BASE_URL_ENV = "AIIDA_TASKS_BASE_URL"
 APPROVE_BASE_URL_ENV = "AIIDA_TASKS_APPROVE_BASE_URL"
 WORK_DIR_ENV = "AIIDA_TASKS_WORK_DIR"
 DAEMON_HEARTBEAT_ENV = "AIIDA_TASKS_DAEMON_HEARTBEAT"
+APPROVAL_MODE_ENV = "AIIDA_TASKS_APPROVAL_MODE"
 DEFAULT_CONFIG_PATH = Path("~/.config/aiida-tasks/config.yaml")
 DEFAULT_WORK_DIR = Path("/var/lib/aiida-tasks/work")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
@@ -83,7 +84,10 @@ class Settings(Model):
     `session_idle_timeout` (seconds) closes idle agent sessions, `transcript_max_tool_output`
     (bytes) cuts long tool output in stored transcripts, and `environment_packages` lists extra
     distributions for the environment record (None: the default list). `oauth` turns on OAuth
-    bearer-token verification beside the static tokens.
+    bearer-token verification beside the static tokens. `approval_mode` is how `propose_run` asks
+    an MCP client's person to approve: `elicitation` is a typed confirmation inside the client (no
+    approver token), `url` sends them to the approval page; None picks `url` with `oauth` and
+    `elicitation` without (see `effective_approval_mode`).
     """
 
     profile: str
@@ -108,6 +112,15 @@ class Settings(Model):
     transcript_max_tool_output: int = Field(default=4096, ge=1)
     environment_packages: list[str] | None = None
     oauth: OAuthSettings | None = None  # None: only the static agent and approver tokens
+    approval_mode: Literal["elicitation", "url"] | None = None
+
+    @property
+    def effective_approval_mode(self) -> Literal["elicitation", "url"]:
+        """`approval_mode` when set; else `url` for an OAuth (shared) deployment, so approval stays
+        out of band, and `elicitation` for a local single-user one."""
+        if self.approval_mode is not None:
+            return self.approval_mode
+        return "url" if self.oauth is not None else "elicitation"
 
     @field_validator("policy_mode")
     @classmethod
@@ -148,8 +161,9 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     """Read the YAML at `path`, else `$AIIDA_TASKS_CONFIG`, else ~/.config/aiida-tasks/config.yaml.
 
     `$AIIDA_TASKS_BASE_URL`, `$AIIDA_TASKS_APPROVE_BASE_URL`, `$AIIDA_TASKS_WORK_DIR` and
-    `$AIIDA_TASKS_DAEMON_HEARTBEAT`, when set, override `base_url`, `approve_base_url`,
-    `work_dir` and `daemon_heartbeat_file` from the file (the container deployment sets them).
+    `$AIIDA_TASKS_DAEMON_HEARTBEAT` and `$AIIDA_TASKS_APPROVAL_MODE`, when set, override
+    `base_url`, `approve_base_url`, `work_dir`, `daemon_heartbeat_file` and `approval_mode` from
+    the file (the container deployment sets them).
     Raises FileNotFoundError when the file is missing and ValueError when it is invalid.
     """
     if path is None:
@@ -169,6 +183,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         (APPROVE_BASE_URL_ENV, "approve_base_url"),
         (WORK_DIR_ENV, "work_dir"),
         (DAEMON_HEARTBEAT_ENV, "daemon_heartbeat_file"),
+        (APPROVAL_MODE_ENV, "approval_mode"),
     )
     for env_name, key in overrides:
         if os.environ.get(env_name):
