@@ -16,11 +16,11 @@ from aiida.common.exceptions import NotExistent
 from aiida.plugins import WorkflowFactory
 from aiida_feff import summary as feff_summary
 from aiida_feff.data.parameters import FeffParameters
+from aiida_feff.plan import resolve_absorber_sites
+from aiida_feff.preflight import preflight
 from aiida_feff.protocols import get_builder_from_protocol, get_protocol
-from aiida_feff.remediation import describe_exit
 from aiida_feff.summary import SCHEMA_VERSION, TASK_ID
-from aiida_feff.validation import validate_inputs as validate_feff_inputs
-from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain, resolve_absorber_sites
+from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
 from pydantic import Field
 
 from aiida_tasks.config import TargetConfig
@@ -33,8 +33,9 @@ from aiida_tasks.tasks.workchain import apply_clean_workdir, citation
 _PARTIAL_EXIT = EnsembleExafsWorkChain.exit_codes.ERROR_PARTIAL_FAILURE.status
 #: Rough size of one stored spectrum: about 400 k-points in three float64 columns, rounded up.
 _BYTES_PER_SPECTRUM = 10_000
-#: Plugin validation codes that are not errors here: the code is supplied at build time.
-_CODE_SUPPLIED_LATER = frozenset({"missing_code"})
+#: Plugin preflight codes this module does not report: the code is supplied at build time, and
+#: duplicate step IDs are already reported by `_selection_issues`.
+_PLUGIN_CODES_NOT_REPORTED = frozenset({"missing_code", "duplicate_step_ids"})
 
 
 def select_frames(
@@ -288,16 +289,15 @@ def _node_issues(node: orm.TrajectoryData, inputs: ExafsEnsembleInputs) -> list[
     return issues
 
 
-def _feff_issues(data: Any, ignore: frozenset[str] = frozenset()) -> list[Issue]:
-    """Run aiida-feff's validation and map its report onto Issues."""
-    report = validate_feff_inputs(data)
-    mapped = [
+def _plugin_issues(data: Any) -> list[Issue]:
+    """Run aiida-feff's preflight on a workchain input mapping or builder, as Issues."""
+    report = preflight(data)
+    return [
         Issue(code=i.code, message=i.message, field=i.field, severity=severity)
         for severity, items in (("error", report.errors), ("warning", report.warnings))
         for i in items
-        if i.code not in ignore
+        if i.code not in _PLUGIN_CODES_NOT_REPORTED
     ]
-    return mapped
 
 
 def _plugin_data(node: orm.TrajectoryData, inputs: ExafsEnsembleInputs, frames: list[int]) -> dict:
@@ -317,12 +317,12 @@ def _plugin_data(node: orm.TrajectoryData, inputs: ExafsEnsembleInputs, frames: 
 
 def _outputs(artifacts: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
-    if artifacts.get("archive"):
-        out["archive"] = artifacts["archive"]["uuid"]
-    for key, ref in artifacts.get("averaged_xas", {}).items():
-        out[f"averaged_xas.{key}"] = ref["uuid"]
-    if artifacts.get("path_contributions"):
-        out["path_contributions"] = artifacts["path_contributions"]["uuid"]
+    if artifacts.get("archive") is not None:
+        out["archive"] = artifacts["archive"].uuid
+    for key, ref in artifacts["averaged_xas"].items():
+        out[f"averaged_xas.{key}"] = ref.uuid
+    if artifacts.get("path_contributions") is not None:
+        out["path_contributions"] = artifacts["path_contributions"].uuid
     return out
 
 
@@ -420,7 +420,7 @@ class ExafsEnsembleTask(Task):
             source.n_frames, inputs.skip_frames, inputs.sample_interval, inputs.step_ids
         )
         data = _plugin_data(source.node, inputs, frames)
-        return issues + _feff_issues(data, ignore=_CODE_SUPPLIED_LATER)
+        return issues + _plugin_issues(data)
 
     def predict(self, inputs: ExafsEnsembleInputs, ctx: StepContext) -> Prediction:
         source, _ = _resolve_source(inputs.trajectory, ctx.upstream)
@@ -456,17 +456,20 @@ class ExafsEnsembleTask(Task):
             inputs.sample_interval,
             inputs.step_ids,
         )
-        ctx.record(protocol=inputs.protocol, overrides={"parameters": {}, "workchain": {}})
+        step_ids = _step_ids_of(node, frames)
+        ctx.record(protocol=inputs.protocol, overrides={"step_ids": step_ids})
+        overrides: dict[str, Any] = {"step_ids": step_ids}
+        if "python" in ctx.codes:
+            overrides["python_code"] = ctx.codes["python"]
         builder = get_builder_from_protocol(
             ctx.codes["feff"],
             trajectory=node,
             absorber=inputs.absorber,
             edge=inputs.edge,
             protocol=inputs.protocol,
-            python_code=ctx.codes.get("python"),
-            step_ids=_step_ids_of(node, frames),
+            overrides=overrides,
         )
-        errors = [i for i in _feff_issues(builder) if i.severity == "error"]
+        errors = [i for i in _plugin_issues(builder) if i.severity == "error"]
         if errors:
             raise TaskError(errors)
         builder.options = orm.Dict(dict=self.scheduler_options(inputs, ctx.target)["feff"])
@@ -488,37 +491,34 @@ class ExafsEnsembleTask(Task):
         return "finished" if node.exit_status == 0 else "failed"
 
     def summarise(self, node: Any) -> Envelope:
-        raw = feff_summary.summarise(node)
-        exit_info = raw["exit"]
-        hint = (
-            describe_exit(node.process_label, exit_info["code"])
-            if exit_info["code"] is not None
-            else None
-        )
-        if raw["status"] not in STEP_STATES:
-            raise ValueError(f"aiida-feff reported unknown status {raw['status']!r}")
+        summary = feff_summary.summarise(node)
+        if summary.status not in STEP_STATES:
+            raise ValueError(f"aiida-feff reported unknown status {summary.status!r}")
+        diagnosis = summary.diagnosis
 
         cite = citation(self.id, node)
-        units = raw["units"]
-        results = raw["results"]
         headline = {}
         for key in ("chir_first_peak_r_uncorrected", "chir_first_peak_amplitude"):
-            value, unit = results.get(key), units.get(key)
+            value, unit = summary.results.get(key), summary.units.get(key)
             if value is not None and unit is not None:
                 headline[key] = {"value": value, "unit": unit, "cite": cite}
 
-        outputs = _outputs(raw["artifacts"])
+        outputs = _outputs(summary.artifacts)
         extra: dict[str, Any] = {
-            "partial": raw["partial"],
-            "results": results,
-            "units": units,
-            "inputs": raw["inputs"],
-            "lineage": raw["lineage"],
-            "exit_hint": {
-                "name": exit_info["name"],
-                "cause": exit_info["cause"],
-                "remedy": exit_info["remedy"],
-            },
+            "partial": summary.partial,
+            "results": summary.results,
+            "units": summary.units,
+            "inputs": summary.inputs,
+            "lineage": {"parent_uuids": list(summary.parent_uuids)},
+            "exit_hint": (
+                None
+                if diagnosis is None
+                else {
+                    "name": diagnosis.name,
+                    "cause": diagnosis.cause,
+                    "remedy": diagnosis.remedy,
+                }
+            ),
         }
 
         chir = stored_chir(node)
@@ -531,17 +531,18 @@ class ExafsEnsembleTask(Task):
             task_version=self.version,
             uuid=node.uuid,
             pk=node.pk,
-            status=raw["status"],
+            status=summary.status,
             exit={
-                "code": exit_info["code"],
-                "message": exit_info["message"] or (hint.cause if hint is not None else None),
+                "code": summary.exit_code,
+                "message": summary.exit_message
+                or (diagnosis.cause if diagnosis is not None else None),
             },
             headline=headline,
-            flags=dict(raw["flags"]),
+            flags=dict(summary.flags),
             outputs=outputs,
-            warnings=list(raw["warnings"]),
+            warnings=list(summary.warnings),
             extra=extra,
         )
 
     def flags(self, node: Any) -> dict[str, bool | None]:
-        return dict(feff_summary.summarise(node)["flags"])
+        return dict(feff_summary.summarise(node).flags)

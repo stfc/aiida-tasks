@@ -294,7 +294,7 @@ def test_phase1_acceptance(scenario, tmp_path):
     assert exafs_extras["step"] == 1
     assert exafs_extras["note"] == EXAFS_NOTE
     assert exafs_extras["protocol"] == "fast"
-    assert exafs_extras["overrides"] == {"parameters": {}, "workchain": {}}
+    assert exafs_extras["overrides"] == {"step_ids": [0, 10, 20]}
     assert exafs_extras["clean_workdir"] == "unsupported"
     assert exafs_extras["environment"] == env_uuid
     assert node_extras(harness, md_uuid)["approval"] == first_approval

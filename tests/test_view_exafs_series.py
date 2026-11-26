@@ -31,7 +31,7 @@ def write_archive(path, *, n_frames: int = 3, n_sites: int = 2):
         return average_chi_arrays([K] * len(keys), [chis[x] for x in keys], k_grid=K)
 
     overall = avg(list(chis))
-    with EnsembleWriter(path, k_grid=K, fourier_params=FT) as w:
+    with EnsembleWriter(path, k_grid=K, fourier_params=FT, radius=8.0) as w:
         w.set_overall_average(
             K,
             overall.mean,

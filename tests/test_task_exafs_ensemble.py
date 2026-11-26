@@ -3,6 +3,7 @@ envelope. The fake-FEFF runs of aiida-feff are not repeated here; `build_inputs`
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import numpy as np
@@ -302,7 +303,7 @@ class TestBuildInputs:
         assert builder.step_ids.get_list() == [10, 30, 50]
         assert ctx.provenance == {
             "protocol": "fast",
-            "overrides": {"parameters": {}, "workchain": {}},
+            "overrides": {"step_ids": [10, 30, 50]},
             "clean_workdir": "unsupported",
         }
         assert builder.parameters.get_dict()["absorbing_atom"] == 2
@@ -360,6 +361,8 @@ class TestBuildInputs:
         )
         assert builder.parameters.get_dict()["absorbing_atoms"] == "Fe:0,1"
         assert builder.python_code.uuid == python.uuid
+        assert "python_code" not in ctx.provenance["overrides"]
+        json.dumps(ctx.provenance)
 
     def test_builder_satisfies_the_workchain_spec(self, feff_code):
         traj = bcc_trajectory(reps=3, n_frames=4)
@@ -524,32 +527,35 @@ class TestSummarise:
         assert ExafsEnsembleTask().summarise(node).status == "needs_attention"
 
     def test_partial_failure_is_failed_with_partial_true(self, monkeypatch):
-        """Partial needs an archive, which a hand-built node lacks, so the plugin's output is
+        """Partial needs an archive, which a hand-built node lacks, so the plugin's summary is
         stubbed to say partial; this checks the mapping, not aiida-feff's own detection."""
         real = exafs_ensemble.feff_summary.summarise
-
-        def partial(node):
-            raw = real(node)
-            raw["partial"] = True
-            return raw
-
-        monkeypatch.setattr(exafs_ensemble.feff_summary, "summarise", partial)
+        monkeypatch.setattr(
+            exafs_ensemble.feff_summary,
+            "summarise",
+            lambda node: dataclasses.replace(real(node), partial=True),
+        )
         node = _workchain(ProcessState.FINISHED, exit_status=301)
         envelope = ExafsEnsembleTask().summarise(node)
         assert envelope.status == "failed"
         assert envelope.extra["partial"] is True
-        assert "no_partial_failure" not in envelope.flags
 
     def test_headline_is_taken_from_plugin_results_with_units_and_cite(self, monkeypatch):
         real = exafs_ensemble.feff_summary.summarise
 
         def with_peak(node):
-            raw = real(node)
-            raw["results"]["chir_first_peak_r_uncorrected"] = 2.1
-            raw["results"]["chir_first_peak_amplitude"] = 0.4
-            raw["units"]["chir_first_peak_r_uncorrected"] = "Å"
-            raw["units"]["chir_first_peak_amplitude"] = "Å^-2"
-            return raw
+            summary = real(node)
+            results = {
+                **summary.results,
+                "chir_first_peak_r_uncorrected": 2.1,
+                "chir_first_peak_amplitude": 0.4,
+            }
+            units = {
+                **summary.units,
+                "chir_first_peak_r_uncorrected": "Å",
+                "chir_first_peak_amplitude": "Å^-2",
+            }
+            return dataclasses.replace(summary, results=results, units=units)
 
         monkeypatch.setattr(exafs_ensemble.feff_summary, "summarise", with_peak)
         node = _workchain(ProcessState.FINISHED, exit_status=0)
@@ -564,10 +570,10 @@ class TestSummarise:
         real = exafs_ensemble.feff_summary.summarise
 
         def no_unit(node):
-            raw = real(node)
-            raw["results"]["chir_first_peak_amplitude"] = 0.4
-            raw["units"].pop("chir_first_peak_amplitude", None)
-            return raw
+            summary = real(node)
+            results = {**summary.results, "chir_first_peak_amplitude": 0.4}
+            units = {k: v for k, v in summary.units.items() if k != "chir_first_peak_amplitude"}
+            return dataclasses.replace(summary, results=results, units=units)
 
         monkeypatch.setattr(exafs_ensemble.feff_summary, "summarise", no_unit)
         node = _workchain(ProcessState.FINISHED, exit_status=0)
