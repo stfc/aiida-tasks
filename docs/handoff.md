@@ -430,6 +430,7 @@ The `series` view (`tasks/exafs_series.py`, `SeriesParams`) is served at `GET /r
 - `view` (for `vega-lite`): `chi_k` (default), `chi_r`, `sites` or `frames`.
 - `max_frames` (1 to 50) and `max_sites` (1 to 100). A response over 8 MiB is 413 `series_too_large`.
 - `kmin`, `kmax`, `dk`, `rmax`, `window`, `kweight`: Fourier-transform parameters. Omitted, the archive's stored values apply.
+- On a finished `exafs.compare.v1` run the same view overlays the experiment and the fitted S0² and ΔE0 (Fit A) on the ensemble. Fit A's `ft_params` are the defaults, and explicit parameters override them. `describe()` then adds `has_experiment`, `s02` and `e0_shift`. The plot viewer hides its store form for such a run, because it has no `averaged_xas.all` to transform.
 - Errors are structured: 422 for bad parameters (`invalid_ft_params`, `invalid_view`, `invalid_max_frames`, ...), 409 when the view does not apply or the archive cannot be plotted, and 404 for an unknown UUID.
 
 **The view is for display only.** Its chi(R) is computed on request and stored nowhere, so it is not citable and no step may build on it. `ExafsSeriesView.describe()` and the view's output say so (`display_only`: `stored: false`, `citable: false`, with a note). The citable chi(R) is the stored `chir` output of `exafs.ensemble.v1`, or of `exafs.chir.v1` for other Fourier parameters. The interactive route to store a transform that was explored in the view is later work.

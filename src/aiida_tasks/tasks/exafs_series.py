@@ -1,16 +1,22 @@
 """The `series` view: plot-ready series and Vega-Lite specs of an EXAFS ensemble archive.
 
 The archive is the `ExafsArchiveData` written by aiida-feff, found on the node itself or on a
-process's `archive` output. Rendering reads the file through md-exafs; nothing is stored.
+process's `archive` output. A finished `exafs.compare.v1` run is also a node of this view: its
+archive is the input `archive`, and its experiment and Fit A (S0^2, delta-E0, Fourier window)
+are overlaid on the ensemble. Rendering reads the file through md-exafs; nothing is stored.
 """
 
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from aiida import orm
+from aiida.common.links import LinkType
 from aiida_feff.data.archive import ExafsArchiveData
+from aiida_feff.data.xasdata import XasData
 from pydantic import BaseModel
 
 from aiida_tasks.models import Issue, Model, TaskError
@@ -59,35 +65,35 @@ class ExafsSeriesView(View):
     name: ClassVar[str] = "series"
     description: ClassVar[str] = (
         "Plot-ready chi(k) and chi(R) series of an EXAFS ensemble archive, or one Vega-Lite spec "
-        "(view chi_k, chi_r, sites or frames). Display only: its chi(R) is not stored and must "
-        "not be cited; the stored chi(R) is the `chir` output of exafs.ensemble.v1."
+        "(view chi_k, chi_r, sites or frames). On a finished exafs.compare.v1 run the experiment "
+        "and the fitted S0^2 and delta-E0 are overlaid. Display only: its chi(R) is not stored "
+        "and must not be cited; the stored chi(R) is the `chir` output of exafs.ensemble.v1."
     )
     params_model: ClassVar[type[BaseModel]] = SeriesParams
 
     def applies(self, node: Any) -> bool:
         try:
             archive = _archive_node(node)
+            _comparison_parts(node)
         except TaskError:
             return False
         return _is_ensemble(archive)
 
     def describe(self, node: Any) -> dict[str, Any]:
         """Frame and site counts and overall-average array shapes of the archive, and
-        `display_only` (see `DISPLAY_ONLY`). An unreadable file is reported in `error`, not
-        raised."""
+        `display_only` (see `DISPLAY_ONLY`). A comparison adds `has_experiment` and its finite
+        fitted `s02` and `e0_shift`. An unreadable file is reported in `error`, not raised."""
         archive = _archive_node(node)
-        try:
-            with archive.reader() as reader:
-                overall = reader.get_overall_average()
-                return {
-                    "is_ensemble": True,
-                    "n_frames": len(reader.frame_indices),
-                    "n_sites": len(reader.site_indices),
-                    "overall_arrays": {name: list(arr.shape) for name, arr in overall.items()},
-                    "display_only": DISPLAY_ONLY,
-                }
-        except (OSError, KeyError, ValueError) as exc:
-            return {"error": f"archive not readable: {exc}", "display_only": DISPLAY_ONLY}
+        summary = _describe_archive(archive)
+        parts = _comparison_parts(node)
+        if parts is not None:
+            _, fit = parts
+            summary["has_experiment"] = True
+            for name in ("s02", "e0_shift"):
+                value = _fit_param(fit, name)
+                if value is not None:
+                    summary[name] = value
+        return summary
 
     def render(self, node: Any, params: BaseModel | None) -> dict[str, Any]:
         from md_exafs import InvalidFtParamsError, archive_series, series_to_vega_lite
@@ -112,16 +118,35 @@ class ExafsSeriesView(View):
             name: value for name in _FT_FIELDS if (value := getattr(params, name)) is not None
         }
         archive = _archive_node(node)
+        overlay: dict[str, Any] = {}
+        parts = _comparison_parts(node)
+        if parts is not None:
+            experiment, fit = parts
+            ft_params = {**_fit_ft_params(fit), **ft_params}
+            overlay = {
+                "experiment": (
+                    experiment.get_array("k"),
+                    experiment.get_array("chi_k"),
+                ),
+                "s02": _overlay_s02(fit),
+                "e0_shift": _fit_param(fit, "e0_shift") or 0.0,
+            }
         try:
             with archive.as_path() as path:
                 series = archive_series(
-                    path, ft_params=ft_params or None, include=include, **limits
+                    path,
+                    ft_params=ft_params or None,
+                    include=include,
+                    **limits,
+                    **overlay,
                 )
             result = series if fmt == "series" else series_to_vega_lite(series, view=view)
             if fmt == "series":
                 result["display_only"] = DISPLAY_ONLY
             else:
-                result.setdefault("usermeta", {})["display_only"] = DISPLAY_ONLY
+                meta = result.setdefault("usermeta", {})
+                meta["display_only"] = DISPLAY_ONLY
+                meta["has_experiment"] = "experiment" in series
         except InvalidFtParamsError as exc:
             raise TaskError(_ft_issues(exc.problems), status=422) from exc
         except ViewUnavailableError as exc:
@@ -154,16 +179,18 @@ class ExafsSeriesView(View):
 
 
 def _archive_node(node: Any) -> ExafsArchiveData:
-    """The `ExafsArchiveData` behind `node`: the node itself or its `archive` output."""
+    """The `ExafsArchiveData` behind `node`: the node itself, its `archive` output, or for a
+    comparison run the `archive` it took in."""
     if isinstance(node, ExafsArchiveData):
         return node
-    outgoing = (
-        node.base.links.get_outgoing(link_label_filter="archive").all()
-        if isinstance(node, orm.ProcessNode)
-        else []
-    )
-    if outgoing and isinstance(outgoing[0].node, ExafsArchiveData):
-        return outgoing[0].node
+    if isinstance(node, orm.ProcessNode):
+        links = node.base.links
+        for found in (
+            links.get_outgoing(link_label_filter="archive").all(),
+            links.get_incoming(link_label_filter="archive").all(),
+        ):
+            if found and isinstance(found[0].node, ExafsArchiveData):
+                return found[0].node
     raise TaskError(
         [
             Issue(
@@ -184,6 +211,97 @@ def _is_ensemble(archive: ExafsArchiveData) -> bool:
             return reader.is_ensemble is True
     except (OSError, KeyError, ValueError):
         return False
+
+
+def _describe_archive(archive: ExafsArchiveData) -> dict[str, Any]:
+    try:
+        with archive.reader() as reader:
+            overall = reader.get_overall_average()
+            return {
+                "is_ensemble": True,
+                "n_frames": len(reader.frame_indices),
+                "n_sites": len(reader.site_indices),
+                "overall_arrays": {name: list(arr.shape) for name, arr in overall.items()},
+                "display_only": DISPLAY_ONLY,
+            }
+    except (OSError, KeyError, ValueError) as exc:
+        return {"error": f"archive not readable: {exc}", "display_only": DISPLAY_ONLY}
+
+
+def _is_comparison(node: Any) -> bool:
+    """A process that took an ensemble archive in and has no `archive` output of its own, as
+    `exafs.compare.v1` does."""
+    if not isinstance(node, orm.ProcessNode):
+        return False
+    links = node.base.links
+    if links.get_outgoing(link_label_filter="archive").all():
+        return False
+    return any(
+        isinstance(found.node, ExafsArchiveData)
+        for found in links.get_incoming(link_label_filter="archive").all()
+    )
+
+
+def _comparison_parts(node: Any) -> tuple[XasData, dict[str, Any]] | None:
+    """The experiment and Fit A dict of a finished comparison run, or None for any other node.
+
+    Raises 409 for a comparison without a usable experiment (a chi(k) XasData) or without a
+    `fit_ensemble` Dict, as a failed run has.
+    """
+    if not _is_comparison(node):
+        return None
+    experiment = _output(node, "experiment")
+    fit = _output(node, "fit_ensemble")
+    if (
+        not isinstance(experiment, XasData)
+        or not {"k", "chi_k"} <= set(experiment.get_arraynames())
+        or not isinstance(fit, orm.Dict)
+    ):
+        raise TaskError(
+            [
+                Issue(
+                    code="comparison_incomplete",
+                    message=f"comparison {node.uuid} has no finished experiment and fit_ensemble",
+                    field="uuid",
+                    hint="use the UUID of a finished exafs.compare.v1 run",
+                )
+            ],
+            status=409,
+        )
+    return experiment, fit.get_dict()
+
+
+def _output(node: orm.ProcessNode, label: str) -> Any | None:
+    found = node.base.links.get_outgoing(
+        link_type=LinkType.RETURN, link_label_filter=label
+    ).all()
+    return found[0].node if found else None
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _fit_param(fit: Mapping[str, Any], name: str) -> float | None:
+    """The finite fitted value of `name` (s02 or e0_shift) in a Fit A dict, or None."""
+    entry = fit.get("params", {}).get(name)
+    return _finite(entry.get("value")) if isinstance(entry, Mapping) else None
+
+
+def _overlay_s02(fit: Mapping[str, Any]) -> float:
+    """The fitted S0^2 when finite and positive, else the unscaled 1.0."""
+    s02 = _fit_param(fit, "s02")
+    return s02 if s02 is not None and s02 > 0 else 1.0
+
+
+def _fit_ft_params(fit: Mapping[str, Any]) -> dict[str, Any]:
+    """Fit A's Fourier-transform window and k-weight, the defaults of a comparison's series."""
+    ft = fit.get("ft_params")
+    if not isinstance(ft, Mapping):
+        return {}
+    return {name: ft[name] for name in _FT_FIELDS if ft.get(name) is not None}
 
 
 def _ft_issues(problems: list[str]) -> list[Issue]:

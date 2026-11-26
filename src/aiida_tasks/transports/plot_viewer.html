@@ -466,6 +466,10 @@ pre.raw {
     var ft = p.ft_params || {};
     var kw = Number(ft.kweight || 0);
     var o = p.overall || {};
+    // A comparison draws the ensemble curve as the md-exafs Vega-Lite spec does: S0^2 and
+    // delta-E0 applied, no std band, and the experiment overlaid.
+    var t = p.comparison && p.comparison.overall_adjusted ? p.comparison.overall_adjusted : o;
+    var exp = p.experiment || null;
     var kLabel = 'k (\u00C5\u207B\u00B9)';
     var rLabel = 'R (\u00C5)';
     var panels = [];
@@ -475,12 +479,13 @@ pre.raw {
       if (isNum(ft.kmax)) vr.push({ x: ft.kmax, label: 'kmax' });
       var main = { title: 'Ensemble \u03C7(k), ' + weightPhrase(kw), xLabel: kLabel,
         yLabel: chiKLabel(kw), height: 260, series: [], vrules: vr, hrules: [] };
-      if (o.chi_std_weighted) {
-        var hi = o.chi_weighted.map(function (v, i) { return isNum(v) && isNum(o.chi_std_weighted[i]) ? v + o.chi_std_weighted[i] : null; });
-        var lo = o.chi_weighted.map(function (v, i) { return isNum(v) && isNum(o.chi_std_weighted[i]) ? v - o.chi_std_weighted[i] : null; });
-        main.series.push({ label: '\u00B11\u03C3', kind: 'area', color: 0, pts: zip(o.k, hi, lo) });
+      if (t.chi_std_weighted) {
+        var hi = t.chi_weighted.map(function (v, i) { return isNum(v) && isNum(t.chi_std_weighted[i]) ? v + t.chi_std_weighted[i] : null; });
+        var lo = t.chi_weighted.map(function (v, i) { return isNum(v) && isNum(t.chi_std_weighted[i]) ? v - t.chi_std_weighted[i] : null; });
+        main.series.push({ label: '\u00B11\u03C3', kind: 'area', color: 0, pts: zip(t.k, hi, lo) });
       }
-      main.series.push({ label: 'ensemble mean', kind: 'line', color: 0, pts: zip(o.k, o.chi_weighted) });
+      main.series.push({ label: t === o ? 'ensemble mean' : 'ensemble mean (adjusted)', kind: 'line', color: 0, pts: zip(t.k, t.chi_weighted) });
+      if (exp && exp.chi_weighted) main.series.push({ label: 'experiment', kind: 'line', color: 3, pts: zip(exp.k, exp.chi_weighted) });
       panels.push(main);
       if (o.n_contributors) {
         panels.push({ title: 'Contributing spectra', xLabel: kLabel, yLabel: 'spectra', height: 80,
@@ -488,13 +493,14 @@ pre.raw {
           vrules: [], hrules: [] });
       }
     } else if (view === 'chi_r') {
-      if (o.r) {
+      if (t.r) {
         var names = [['chir_mag', '|\u03C7(R)|'], ['chir_re', 'Re \u03C7(R)'], ['chir_im', 'Im \u03C7(R)']];
         var pr = { title: 'Ensemble \u03C7(R), ' + weightPhrase(kw), xLabel: rLabel, yLabel: chiRLabel(kw),
           height: 260, series: [], vrules: isNum(ft.rmax) ? [{ x: ft.rmax, label: 'rmax' }] : [], hrules: [] };
         names.forEach(function (n, i) {
-          if (o[n[0]]) pr.series.push({ label: n[1], kind: 'line', color: i, pts: zip(o.r, o[n[0]]) });
+          if (t[n[0]]) pr.series.push({ label: n[1], kind: 'line', color: i, pts: zip(t.r, t[n[0]]) });
         });
+        if (exp && exp.r && exp.chir_mag) pr.series.push({ label: 'experiment |\u03C7(R)|', kind: 'line', color: 3, pts: zip(exp.r, exp.chir_mag) });
         panels.push(pr);
       }
     } else {
@@ -977,8 +983,13 @@ pre.raw {
     return ftFrom(ftOverride) || ftFrom(meta.ft_params) || {};
   }
 
+  // A comparison node has no averaged_xas.all to transform, so its chi(R) cannot be stored here.
+  function hasExperiment(p) {
+    return isSeries(p) ? !!p.experiment : !!metaOf(p).has_experiment;
+  }
+
   function viewingChiR() {
-    if (!payload || !ctx) return false;
+    if (!payload || !ctx || hasExperiment(payload)) return false;
     var meta = metaOf(payload);
     if (isSeries(payload)) return tab === 'chi_r' && !!payload.overall.r;
     return isVega(payload) && meta.view === 'chi_r' && !!meta.ft_params;

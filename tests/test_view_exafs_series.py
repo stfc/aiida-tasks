@@ -8,16 +8,26 @@ import numpy as np
 import pytest
 from aiida import orm
 from aiida.common.links import LinkType
+from aiida.engine import run_get_node
+from aiida_feff.data.archive import ExafsArchiveData
+from aiida_feff.data.xasdata import XasData
 from md_exafs import EnsembleWriter, average_chi_arrays
+from md_exafs.hdf5 import ArchiveReader
 from pydantic import ValidationError
 
+from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import TaskError
+from aiida_tasks.registry import Registry, ViewRegistry
+from aiida_tasks.results import Results
+from aiida_tasks.task import BuildContext
 from aiida_tasks.tasks import exafs_series
+from aiida_tasks.tasks.exafs_compare import ExafsCompareInputs, ExafsCompareTask
 from aiida_tasks.tasks.exafs_series import ExafsSeriesView, SeriesParams
 
 K = np.arange(0.05, 16.0, 0.05)
 FT = {"kmin": 3.0, "kmax": 12.0, "kweight": 2, "dk": 1.0, "rmax": 6.0}
 VIEW = ExafsSeriesView()
+TARGET = TargetConfig(name="local", computer="localhost", codes={}, resources={})
 
 
 def write_archive(path, *, n_frames: int = 3, n_sites: int = 2):
@@ -421,3 +431,239 @@ def test_chir_is_marked_display_only_in_every_output(workchain):
     for view in ("chi_k", "chi_r", "sites", "frames"):
         spec = render(workchain, format="vega-lite", view=view)
         assert spec["usermeta"]["display_only"] == marker
+
+
+FIT_FT = {"kmin": 3.0, "kmax": 11.0, "dk": 1.0, "window": "welch", "kweight": 1, "rmax": 5.0}
+
+
+def fit_result(*, s02=0.92, e0_shift=-1.4) -> dict:
+    """Fit A as md-exafs writes it, with the fields the view reads. A non-finite value is None."""
+
+    def param(value):
+        return {"value": value, "stderr": 0.01, "start": 1.0, "vary": True}
+
+    return {
+        "ft_params": dict(FIT_FT),
+        "params": {"s02": param(s02), "e0_shift": param(e0_shift)},
+        "rfactor": 0.02,
+    }
+
+
+def unstored_experiment(*, chi_k: bool = True) -> XasData:
+    node = XasData()
+    if chi_k:
+        node.set_chi(K, 0.6 * np.sin(5.0 * K + 0.25) * np.exp(-0.02 * K**2))
+    else:
+        node.set_spectrum(K, np.sin(K), np.cos(K))
+    return node
+
+
+def attach_output(node, output, label: str) -> None:
+    """Store `output` as the result of a calcfunction, and return it from `node` as `label`."""
+    calc = orm.CalcFunctionNode().store()
+    output.base.links.add_incoming(calc, link_type=LinkType.CREATE, link_label="result")
+    output.store()
+    output.base.links.add_incoming(node, link_type=LinkType.RETURN, link_label=label)
+
+
+def store_comparison(archive, *, experiment=None, fit=None):
+    """A comparison run that took `archive` as input, with the outputs given. A failed run has
+    none."""
+    node = orm.WorkChainNode()
+    node.base.attributes.set("process_label", "ExafsComparisonWorkChain")
+    node.base.links.add_incoming(archive, link_type=LinkType.INPUT_WORK, link_label="archive")
+    node.store()
+    if experiment is not None:
+        attach_output(node, experiment, "experiment")
+    if fit is not None:
+        attach_output(node, orm.Dict(dict=fit), "fit_ensemble")
+    return node
+
+
+def dataset_rows(spec):
+    """Every inline row of a Vega-Lite spec, in top-level datasets and in nested layers."""
+    rows = list(spec.get("data", {}).get("values", []))
+    rows += [row for values in spec.get("datasets", {}).values() for row in values]
+    for child in spec.get("layer", []) + spec.get("vconcat", []) + spec.get("hconcat", []):
+        rows += dataset_rows(child)
+    return rows
+
+
+@pytest.fixture
+def stored_archive(aiida_profile, archive_file):
+    return ExafsArchiveData(file=str(archive_file)).store()
+
+
+@pytest.fixture
+def compare_node(stored_archive):
+    return store_comparison(stored_archive, experiment=unstored_experiment(), fit=fit_result())
+
+
+def test_a_v4_archive_has_its_radius_and_renders_both_formats(workchain, archive_file):
+    reader = ArchiveReader(archive_file)
+    assert (reader.format_version, reader.radius) == (4, 8.0)
+    series = render(workchain)
+    assert series["ft_limits"]["rmax_valid"] == pytest.approx(7.5)
+    assert "experiment" not in series and "comparison" not in series
+    spec = render(workchain, format="vega-lite", view="chi_r")
+    assert spec["usermeta"]["ft_limits"]["rmax_valid"] == pytest.approx(7.5)
+    assert spec["usermeta"]["has_experiment"] is False
+
+
+def test_a_finished_comparison_applies_and_is_described(compare_node):
+    assert VIEW.applies(compare_node) is True
+    summary = VIEW.describe(compare_node)
+    assert summary["has_experiment"] is True
+    assert (summary["s02"], summary["e0_shift"]) == (0.92, -1.4)
+    assert (summary["is_ensemble"], summary["n_frames"], summary["n_sites"]) == (True, 3, 2)
+    assert summary["display_only"] == exafs_series.DISPLAY_ONLY
+
+
+def test_a_non_finite_fit_value_is_left_out_of_the_description(stored_archive):
+    node = store_comparison(
+        stored_archive, experiment=unstored_experiment(), fit=fit_result(s02=None)
+    )
+    summary = VIEW.describe(node)
+    assert summary["has_experiment"] is True
+    assert "s02" not in summary
+    assert summary["e0_shift"] == -1.4
+
+
+@pytest.mark.parametrize("missing", ["experiment", "fit_ensemble", "both", "chi_k"])
+def test_an_incomplete_comparison_does_not_apply(stored_archive, missing):
+    experiment = None if missing in ("experiment", "both") else unstored_experiment(
+        chi_k=missing != "chi_k"
+    )
+    fit = None if missing in ("fit_ensemble", "both") else fit_result()
+    node = store_comparison(stored_archive, experiment=experiment, fit=fit)
+    assert VIEW.applies(node) is False
+    with pytest.raises(TaskError) as excinfo:
+        render(node)
+    assert (excinfo.value.status, excinfo.value.issues[0].code) == (409, "comparison_incomplete")
+
+
+def test_the_series_overlays_the_experiment_and_the_fitted_s02_and_e0(compare_node):
+    series = render(compare_node)
+    assert len(series["experiment"]["k"]) == len(K)
+    assert (series["comparison"]["s02"], series["comparison"]["e0_shift"]) == (0.92, -1.4)
+    assert series["ft_params_source"] == "request"
+    assert series["ft_params"] == FIT_FT
+    assert series["ft_defaults"]["kweight"] == FT["kweight"]
+    json.dumps(series, allow_nan=False)
+
+
+def test_explicit_ft_parameters_override_fit_a(compare_node):
+    series = render(compare_node, kweight=2, rmax=7.0)
+    assert (series["ft_params"]["kweight"], series["ft_params"]["rmax"]) == (2, 7.0)
+    assert series["ft_params"]["kmax"] == FIT_FT["kmax"]
+
+
+def test_a_non_positive_fitted_s02_falls_back_to_one(stored_archive):
+    node = store_comparison(
+        stored_archive, experiment=unstored_experiment(), fit=fit_result(s02=-1.0)
+    )
+    assert render(node)["comparison"]["s02"] == 1.0
+
+
+def test_a_missing_fitted_e0_shift_falls_back_to_zero(stored_archive):
+    node = store_comparison(
+        stored_archive, experiment=unstored_experiment(), fit=fit_result(e0_shift=None)
+    )
+    series = render(node)
+    assert (series["comparison"]["s02"], series["comparison"]["e0_shift"]) == (0.92, 0.0)
+
+
+@pytest.mark.parametrize("view", ["chi_k", "chi_r", "sites", "frames"])
+def test_comparison_vega_lite_views_overlay_the_experiment(compare_node, view):
+    spec = render(compare_node, format="vega-lite", view=view)
+    json.dumps(spec, allow_nan=False)
+    assert spec["usermeta"]["display_only"] == exafs_series.DISPLAY_ONLY
+    assert spec["usermeta"]["has_experiment"] is True
+    paths = {row.get("path") for row in dataset_rows(spec)}
+    if view in ("chi_k", "chi_r"):
+        assert any(path and path.startswith("experiment") for path in paths)
+    if view == "chi_k":
+        assert "ensemble mean (adjusted)" in paths
+
+
+@pytest.fixture
+def real_comparison(aiida_profile_clean, archive_file):
+    archive = ExafsArchiveData(file=str(archive_file)).store()
+    experiment = unstored_experiment().store()
+    builder = ExafsCompareTask().build_inputs(
+        ExafsCompareInputs(archive={"uuid": archive.uuid}, experiment={"uuid": experiment.uuid}),
+        BuildContext(target=TARGET, refs={"archive": archive, "experiment": experiment}),
+    )
+    _, node = run_get_node(builder)
+    assert node.is_finished_ok, node.exit_message
+    return node
+
+
+def test_a_real_comparison_applies_and_is_described(real_comparison):
+    assert VIEW.applies(real_comparison) is True
+    summary = VIEW.describe(real_comparison)
+    params = real_comparison.outputs.fit_ensemble.get_dict()["params"]
+    assert summary["has_experiment"] is True
+    assert summary["s02"] == pytest.approx(params["s02"]["value"])
+    assert summary["e0_shift"] == pytest.approx(params["e0_shift"]["value"])
+    assert (summary["n_frames"], summary["n_sites"]) == (3, 2)
+
+
+def test_a_real_comparison_series_uses_fit_a(real_comparison):
+    fit = real_comparison.outputs.fit_ensemble.get_dict()
+    series = render(real_comparison)
+    assert series["comparison"]["s02"] == pytest.approx(fit["params"]["s02"]["value"])
+    assert len(series["experiment"]["chi_weighted"]) == len(K)
+    for name, value in fit["ft_params"].items():
+        if name in exafs_series._FT_FIELDS:
+            assert series["ft_params"][name] == value
+    json.dumps(series, allow_nan=False)
+
+
+@pytest.mark.parametrize("view", ["chi_k", "chi_r", "sites", "frames"])
+def test_a_real_comparison_renders_every_vega_lite_view(real_comparison, view):
+    spec = render(real_comparison, format="vega-lite", view=view)
+    json.dumps(spec, allow_nan=False)
+    assert spec["usermeta"]["has_experiment"] is True
+
+
+class _EntryPoint:
+    def __init__(self, name: str, target):
+        self.name = name
+        self.dist = None
+        self._target = target
+
+    def load(self):
+        return self._target
+
+
+@pytest.fixture
+def results(aiida_profile):
+    return Results(
+        Registry(entries=[_EntryPoint("exafs-compare", ExafsCompareTask)]),
+        ViewRegistry(entries=[_EntryPoint("exafs-series", ExafsSeriesView)]),
+    )
+
+
+def test_a_hand_built_comparison_lists_the_series_view(results, compare_node):
+    descriptor = results.get_result(compare_node.uuid)
+    assert [ref.name for ref in descriptor.views] == ["series"]
+    assert descriptor.summary["has_experiment"] is True
+
+
+def test_an_incomplete_comparison_lists_no_view(results, stored_archive):
+    node = store_comparison(stored_archive, experiment=unstored_experiment(), fit=None)
+    assert results.get_result(node.uuid).views == []
+
+
+def test_a_finished_comparison_run_lists_and_renders_the_series_view(results, real_comparison):
+    real_comparison.base.extras.set_many(
+        {"task_id": ExafsCompareTask.id, "task_version": ExafsCompareTask.version}
+    )
+    envelope = results.get_result(real_comparison.uuid)
+    assert "series" in [ref.name for ref in envelope.views]
+    spec = results.get_view(
+        real_comparison.uuid, "series", {"format": "vega-lite", "view": "chi_r"}
+    )
+    assert spec["usermeta"]["has_experiment"] is True
+    assert spec["usermeta"]["display_only"] == exafs_series.DISPLAY_ONLY
