@@ -29,6 +29,7 @@ from aiida_tasks.tasks.exafs_compare import ExafsCompareInputs, ExafsCompareTask
 TARGET = TargetConfig(name="local", computer="localhost", codes={}, resources={})
 ARCHIVE_STEP = {"step": 0, "output": "archive"}
 EXPERIMENT_STEP = {"step": 1, "output": "experiment"}
+MISSING_UUID = "00000000-0000-0000-0000-000000000000"
 CITE_TEMPLATE = "exafs.compare.v1 [[aiida:{uuid}]] (pk={pk})"
 
 
@@ -128,14 +129,14 @@ class TestValidateInputs:
         assert issues[0].field == "experiment"
 
     def test_both_experiment_sources_are_refused(self):
-        issues = self.validate(experiment_file={"uuid": "f"})
+        issues = self.validate(experiment_file={"uuid": MISSING_UUID})
         assert _issue_codes(issues) == ["experiment_source_conflict"]
         assert issues[0].field == "experiment_file"
 
     def test_import_params_need_an_experiment_file(self):
         issues = self.validate(experiment=None, import_params={"group": "x"})
         assert _issue_codes(issues) == ["experiment_source_missing", "import_params_without_file"]
-        assert self.validate(experiment=None, experiment_file={"uuid": "f"}) == []
+        assert self.validate(experiment=None, experiment_file={"uuid": MISSING_UUID}) == []
         (issue,) = self.validate(import_params={"group": "x"})
         assert issue.code == "import_params_without_file"
 
@@ -154,7 +155,9 @@ class TestValidateInputs:
 
     def test_unknown_import_key_is_refused(self):
         issues = self.validate(
-            experiment=None, experiment_file={"uuid": "f"}, import_params={"colour": "red"}
+            experiment=None,
+            experiment_file={"uuid": MISSING_UUID},
+            import_params={"colour": "red"},
         )
         assert _issue_codes(issues) == ["unknown_param"]
 
