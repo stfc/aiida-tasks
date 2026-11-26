@@ -58,7 +58,12 @@ from aiida_tasks.models import (
     TaskInfo,
     WhatChanged,
 )
-from aiida_tasks.transports.mcp_apps import PLOT_VIEWER_URI, build_apps
+from aiida_tasks.transports.mcp_apps import (
+    PLOT_VIEWER_URI,
+    STRUCTURE_VIEWER_URI,
+    WORKFLOW_VIEWER_URI,
+    build_apps,
+)
 
 T = TypeVar("T")
 
@@ -322,6 +327,26 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
     ) -> dict[str, Any]:
         return _guard(lambda: backend.get_view(uuid, name, params))
 
+    @apps.tool(resource_uri=WORKFLOW_VIEWER_URI, name="check", description=CHECK_DESCRIPTION)
+    def check(plan_id: PlanId) -> CheckResponse:
+        return _guard(lambda: backend.check(plan_id))
+
+    @apps.tool(
+        resource_uri=WORKFLOW_VIEWER_URI,
+        name="get_proposal",
+        description=GET_PROPOSAL_DESCRIPTION,
+    )
+    def get_proposal(plan_id: PlanId) -> ProposeResponse:
+        return _guard(lambda: backend.get_proposal(plan_id))
+
+    @apps.tool(
+        resource_uri=STRUCTURE_VIEWER_URI, name="get_result", description=GET_RESULT_DESCRIPTION
+    )
+    def get_result(
+        uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
+    ) -> dict[str, Any]:
+        return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
+
     server = MCPServer(
         name="aiida-tasks",
         extensions=[apps],
@@ -380,14 +405,6 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
             request_state=json.dumps({"plan_id": proposal.plan_id}),
         )
 
-    @server.tool(name="check", description=CHECK_DESCRIPTION)
-    def check(plan_id: PlanId) -> CheckResponse:
-        return _guard(lambda: backend.check(plan_id))
-
-    @server.tool(name="get_proposal", description=GET_PROPOSAL_DESCRIPTION)
-    def get_proposal(plan_id: PlanId) -> ProposeResponse:
-        return _guard(lambda: backend.get_proposal(plan_id))
-
     @server.tool(name="plan_events", description=PLAN_EVENTS_DESCRIPTION)
     def plan_events(
         plan_id: PlanId,
@@ -430,12 +447,6 @@ def build_mcp(backend: TasksBackend) -> MCPServer:
                 active=active,
             )
         )
-
-    @server.tool(name="get_result", description=GET_RESULT_DESCRIPTION)
-    def get_result(
-        uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
-    ) -> dict[str, Any]:
-        return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
 
     @server.tool(name="capabilities", description=CAPABILITIES_DESCRIPTION)
     def capabilities() -> Capabilities:

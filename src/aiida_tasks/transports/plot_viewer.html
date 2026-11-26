@@ -94,6 +94,19 @@ pre.raw {
   margin: 0; padding: 8px; max-height: 300px; overflow: auto; border: 1px solid var(--border);
   border-radius: 6px; background: var(--panel); font-size: 11.5px;
 }
+.store { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.store > button { font: inherit; padding: 3px 11px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); color: var(--accent); cursor: pointer; font-weight: 600; }
+.store p { margin: 6px 0; font-size: 12px; color: var(--muted); }
+.store form { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 6px 0 0; }
+.store label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
+.store input { font: inherit; padding: 2px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); }
+.store input[name="investigation"] { width: 190px; }
+.store input[name="note"] { width: 320px; max-width: 100%; }
+.store form .actions { display: flex; gap: 6px; }
+.store form .actions button { font: inherit; padding: 3px 11px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; }
+.store .params { flex-basis: 100%; font-size: 11.5px; color: var(--muted); }
+#store-result { margin-top: 6px; font-size: 12px; }
+#store-result code { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -108,6 +121,28 @@ pre.raw {
 </header>
 <div id="tabs" class="tabs" role="tablist" aria-label="View" hidden></div>
 <form id="ft" class="ft" aria-label="Fourier-transform parameters" hidden></form>
+<section id="store" class="store" aria-label="Store this chi(R)" hidden>
+  <button id="store-open" type="button">Store this chi(R)</button>
+  <p>This plot is a display-only preview. Storing proposes an <code>exafs.chir.v1</code> step that
+    computes &chi;(R) with the parameters shown and keeps it as a citable
+    <code>[[aiida:&lt;uuid&gt;]]</code> node once a person approves the plan.</p>
+  <form id="store-form" aria-label="Propose storing this chi(R)" hidden>
+    <label>investigation
+      <input name="investigation" list="store-investigations" required autocomplete="off"
+        pattern="[a-z0-9][a-z0-9._\-]{0,63}" title="lower-case slug of an existing investigation">
+      <datalist id="store-investigations"></datalist>
+    </label>
+    <label>note (why this is stored)
+      <input name="note" required maxlength="500" value="Store citable chi(R) from interactive plot-viewer">
+    </label>
+    <div class="actions">
+      <button type="submit" id="store-submit">Propose storing</button>
+      <button type="button" id="store-cancel">Cancel</button>
+    </div>
+    <div id="store-params" class="params"></div>
+  </form>
+  <div id="store-result" role="status" aria-live="polite"></div>
+</section>
 <div id="notices"></div>
 <div id="status" class="status" role="status">Waiting for the host to send a view&hellip;</div>
 <div id="plots" aria-live="polite"></div>
@@ -918,9 +953,137 @@ pre.raw {
     renderHeader();
     renderTabs();
     renderFt();
+    renderStore();
     renderWarnings();
     renderPlots();
   }
+
+  // ---------------------------------------------------- store this chi(R)
+  var STORE_TASK = { task_id: 'exafs.chir.v1', version: 1 };
+  var XAS_PORTS = ['averaged_xas.all', 'averaged_xas__all'];
+  var storing = false;
+  var investigationsLoaded = false;
+
+  function callTool(name, args) {
+    return request('tools/call', { name: name, arguments: args }).then(function (res) {
+      var parsed = parseResult(res);
+      if (parsed.error) throw new Error(parsed.error.map(issueText).join('; '));
+      return parsed.data;
+    });
+  }
+
+  function storeParams() {
+    var meta = metaOf(payload);
+    return ftFrom(ftOverride) || ftFrom(meta.ft_params) || {};
+  }
+
+  function viewingChiR() {
+    if (!payload || !ctx) return false;
+    var meta = metaOf(payload);
+    if (isSeries(payload)) return tab === 'chi_r' && !!payload.overall.r;
+    return isVega(payload) && meta.view === 'chi_r' && !!meta.ft_params;
+  }
+
+  function renderStore() {
+    var show = viewingChiR();
+    $('store').hidden = !show;
+    if (!show) { $('store-form').hidden = true; return; }
+    var ft = storeParams();
+    $('store-params').textContent = 'Fourier parameters: ' + (Object.keys(ft).length ?
+      Object.keys(ft).map(function (k) { return k + ' = ' + ft[k]; }).join(', ') : 'the plugin defaults');
+    reportSizeSoon();
+  }
+
+  function loadInvestigations() {
+    if (investigationsLoaded) return;
+    investigationsLoaded = true;
+    callTool('list_investigations', {}).then(function (data) {
+      var list = Array.isArray(data) ? data : (data && (data.result || data.investigations)) || [];
+      var dl = $('store-investigations');
+      dl.textContent = '';
+      var active = list.filter(function (i) { return i && i.slug && i.status === 'active'; });
+      list.forEach(function (i) {
+        if (i && i.slug) dl.appendChild(el('option', { value: i.slug, label: i.status || '' }));
+      });
+      var input = $('store-form').elements.investigation;
+      var only = active.length === 1 ? active[0] : (list.length === 1 ? list[0] : null);
+      if (only && !input.value) input.value = only.slug;
+    }).catch(function () { investigationsLoaded = false; });
+  }
+
+  function findXasUuid(uuid, tried) {
+    return callTool('get_result', { uuid: uuid }).then(function (node) {
+      var outs = node.outputs || {};
+      for (var i = 0; i < XAS_PORTS.length; i++) if (outs[XAS_PORTS[i]]) return outs[XAS_PORTS[i]];
+      if (node.type === 'XasData') return node.uuid || uuid;
+      var prod = node.producer && node.producer.uuid;
+      if (prod && !tried) return findXasUuid(prod, true);
+      throw new Error('this node has no averaged_xas.all output to transform; open an exafs.ensemble.v1 result');
+    });
+  }
+
+  function setStoreResult(nodes) {
+    var box = $('store-result');
+    box.textContent = '';
+    nodes.forEach(function (n) { box.appendChild(n); });
+    reportSizeSoon();
+  }
+
+  function submitStore() {
+    if (storing || !ctx) return;
+    var form = $('store-form');
+    if (!form.reportValidity()) return;
+    storing = true;
+    $('store-submit').disabled = true;
+    setStoreResult([document.createTextNode('Preparing the plan\u2026')]);
+    var investigation = form.elements.investigation.value.trim();
+    var note = form.elements.note.value.trim();
+    var ft = storeParams();
+    findXasUuid(ctx.uuid, false).then(function (xas) {
+      var inputs = { xas_data: { uuid: xas } };
+      Object.keys(ft).forEach(function (k) { inputs[k] = ft[k]; });
+      return callTool('propose_run', { plan: {
+        steps: [{ task_id: STORE_TASK.task_id, version: STORE_TASK.version, inputs: inputs, note: note }],
+        investigation: investigation
+      } });
+    }).then(function (plan) {
+      var nodes = [];
+      if (plan && plan.plan_id) {
+        nodes.push(el('div', {}, document.createTextNode('Proposed plan '), el('code', { text: plan.plan_id }),
+          document.createTextNode(' (' + (plan.state || 'proposed') + '). Nothing is stored until a person approves it; the stored node will then be citable as '),
+          el('code', { text: '[[aiida:<uuid>]]' }), document.createTextNode('.')));
+        if (plan.approve_url) {
+          var open = el('button', { type: 'button', text: 'Open approval page' });
+          open.addEventListener('click', function () {
+            request('ui/open-link', { url: plan.approve_url }).catch(function () {
+              setStoreResult([document.createTextNode('Copy the approval link: '), el('code', { text: plan.approve_url })]);
+            });
+          });
+          nodes.push(open);
+          nodes.push(el('div', {}, el('code', { text: plan.approve_url })));
+        }
+      } else {
+        nodes.push(el('div', { text: 'The server answered, but without a plan id: ' + JSON.stringify(plan).slice(0, 400) }));
+      }
+      setStoreResult(nodes);
+      form.hidden = true;
+    }).catch(function (e) {
+      var div = el('div', { 'class': 'notice err', role: 'alert', text: e.message });
+      setStoreResult([div]);
+    }).then(function () {
+      storing = false;
+      $('store-submit').disabled = false;
+    });
+  }
+
+  $('store-open').addEventListener('click', function () {
+    var form = $('store-form');
+    form.hidden = !form.hidden;
+    if (!form.hidden) loadInvestigations();
+    reportSizeSoon();
+  });
+  $('store-cancel').addEventListener('click', function () { $('store-form').hidden = true; reportSizeSoon(); });
+  $('store-form').addEventListener('submit', function (ev) { ev.preventDefault(); submitStore(); });
 
   // ----------------------------------------------------------------- init
   $('ft').addEventListener('submit', function (ev) { ev.preventDefault(); submitFt(); });

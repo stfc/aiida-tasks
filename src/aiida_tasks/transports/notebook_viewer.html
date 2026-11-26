@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>aiida-tasks notebook viewer</title>
+<style>
+/*@@APP_STYLE@@*/
+.md { line-height: 1.55; overflow-wrap: anywhere; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 14px 0 6px; line-height: 1.25; }
+.md h1 { font-size: 20px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.md h2 { font-size: 17px; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+.md h3 { font-size: 15px; }
+.md h4, .md h5, .md h6 { font-size: 13px; }
+.md p { margin: 6px 0; }
+.md ul, .md ol { margin: 6px 0; padding-left: 22px; }
+.md blockquote { margin: 6px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+.md code { padding: 1px 4px; border-radius: 4px; background: var(--panel); font-size: 12px; }
+.md pre code { padding: 0; background: none; }
+.md table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
+.md th, .md td { border: 1px solid var(--border); padding: 3px 9px; text-align: left; }
+.md th { background: var(--panel); }
+.snapshots { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 0; padding: 0; list-style: none; }
+.snapshots button { width: 100%; display: flex; gap: 10px; text-align: left; align-items: baseline; }
+.snapshots button[aria-pressed="true"] { border-color: var(--accent); }
+.snapshots .when { color: var(--muted); font-size: 11.5px; margin-left: auto; white-space: nowrap; }
+pre.diff { margin: 6px 0 0; max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 11.5px; }
+pre.diff span { display: block; padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.45em; }
+pre.diff .add { background: var(--add-bg); }
+pre.diff .del { background: var(--del-bg); }
+pre.diff .hunk { background: var(--info-bg); color: var(--info-fg); }
+pre.diff .file { font-weight: 600; color: var(--muted); }
+h2.section { font-size: 12.5px; margin: 10px 0 2px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Investigation notebook</h1>
+  <span id="meta" class="meta"></span>
+</header>
+<div id="notices"></div>
+<div id="status" class="status" role="status">Waiting for the host to send a notebook&hellip;</div>
+<section id="lint" class="notice warn" role="status" hidden></section>
+<article id="doc" class="md" hidden></article>
+<section id="history" hidden>
+  <h2 class="section">Snapshots</h2>
+  <ul id="snapshots" class="snapshots"></ul>
+</section>
+<section id="diff-box" hidden>
+  <h2 id="diff-title" class="section">Diff</h2>
+  <pre id="diff" class="diff" tabindex="0"></pre>
+</section>
+<div id="drawer"></div>
+
+<script>
+/*@@APP_BRIDGE@@*/
+</script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var el = AppKit.el;
+
+  var investigation = null;
+  var snapshotList = [];
+  var activeSnapshot = null;
+
+  function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+
+  // --------------------------------------------------------------- markdown
+  // Every piece of source text is HTML-escaped before any markup is added, so the output holds only
+  // the tags produced here. Links keep their URL in a data attribute and open through the host.
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function inline(src) {
+    var stash = [];
+    function hold(html) { stash.push(html); return '\u0000' + (stash.length - 1) + '\u0000'; }
+    var t = esc(String(src).replace(/\u0000/g, ''));
+    t = t.replace(/`([^`]+)`/g, function (_, c) { return hold('<code>' + c + '</code>'); });
+    t = t.replace(/\[\[aiida:([A-Za-z0-9._-]+)\]\]/g, function (_, id) {
+      return hold('<button type="button" class="chip" data-uuid="' + id + '" title="Open this node">[[aiida:' + id + ']]</button>');
+    });
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, text, url) {
+      return hold('<a href="#" data-href="' + url + '" rel="noopener noreferrer">') + text + hold('</a>');
+    });
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+    return t.replace(/\u0000(\d+)\u0000/g, function (_, i) { return stash[Number(i)]; });
+  }
+
+  var RE_FENCE = /^\s*```(\S*)\s*$/;
+  var RE_HEAD = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+  var RE_HR = /^\s*([-*_])(\s*\1){2,}\s*$/;
+  var RE_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  var RE_TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+  function cells(line) {
+    var s = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return s.split('|').map(function (c) { return c.trim(); });
+  }
+
+  function startsBlock(line, next) {
+    return RE_FENCE.test(line) || RE_HEAD.test(line) || RE_HR.test(line) || /^\s*>/.test(line) ||
+      RE_ITEM.test(line) || (line.indexOf('|') >= 0 && next !== undefined && RE_TABLE_SEP.test(next));
+  }
+
+  function blocks(md) {
+    var lines = String(md).replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var i = 0;
+    while (i < lines.length) {
+      var line = lines[i];
+      var m;
+      if (!line.trim()) { i++; continue; }
+      if ((m = RE_FENCE.exec(line))) {
+        var code = [];
+        i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++]);
+        i++;
+        out.push('<pre class="raw"><code>' + esc(code.join('\n')) + '</code></pre>');
+      } else if ((m = RE_HEAD.exec(line))) {
+        out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>');
+        i++;
+      } else if (RE_HR.test(line)) {
+        out.push('<hr>');
+        i++;
+      } else if (/^\s*>/.test(line)) {
+        var quote = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) quote.push(lines[i++].replace(/^\s*>\s?/, ''));
+        out.push('<blockquote>' + blocks(quote.join('\n')) + '</blockquote>');
+      } else if (line.indexOf('|') >= 0 && i + 1 < lines.length && RE_TABLE_SEP.test(lines[i + 1])) {
+        var head = cells(line);
+        i += 2;
+        var body = [];
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) body.push(cells(lines[i++]));
+        out.push('<table><thead><tr>' + head.map(function (c) { return '<th>' + inline(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+          body.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + inline(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+          '</tbody></table>');
+      } else if ((m = RE_ITEM.exec(line))) {
+        var ordered = /\d/.test(m[2]);
+        var baseIndent = m[1].length;
+        var items = [];
+        while (i < lines.length) {
+          var im = RE_ITEM.exec(lines[i]);
+          if (im && im[1].length <= baseIndent) {
+            items.push({ text: im[3], rest: [] });
+            i++;
+          } else if (items.length && lines[i].trim() && /^\s+/.test(lines[i])) {
+            items[items.length - 1].rest.push(lines[i].replace(new RegExp('^\\s{0,' + (baseIndent + 2) + '}'), ''));
+            i++;
+          } else break;
+        }
+        var tag = ordered ? 'ol' : 'ul';
+        out.push('<' + tag + '>' + items.map(function (it) {
+          return '<li>' + inline(it.text) + (it.rest.length ? blocks(it.rest.join('\n')) : '') + '</li>';
+        }).join('') + '</' + tag + '>');
+      } else {
+        var para = [];
+        while (i < lines.length && lines[i].trim() && (para.length === 0 || !startsBlock(lines[i], lines[i + 1]))) para.push(lines[i++].trim());
+        out.push('<p>' + inline(para.join(' ')) + '</p>');
+      }
+    }
+    return out.join('\n');
+  }
+
+  // ------------------------------------------------------------------ data
+  function pick(obj, keys) {
+    for (var i = 0; i < keys.length; i++) if (obj[keys[i]] !== undefined && obj[keys[i]] !== null) return obj[keys[i]];
+    return undefined;
+  }
+
+  function textOf(v) {
+    if (typeof v === 'string') return v;
+    if (isObj(v)) return textOf(pick(v, ['markdown', 'content', 'body', 'text']));
+    return undefined;
+  }
+
+  function lintItems(v) {
+    if (!Array.isArray(v)) return [];
+    return v.map(function (w) {
+      if (typeof w === 'string') return w;
+      var s = w.message || w.code || JSON.stringify(w);
+      if (w.line !== undefined) s = 'line ' + w.line + ': ' + s;
+      if (w.severity) s = '[' + w.severity + '] ' + s;
+      return s;
+    });
+  }
+
+  function snapId(s, i) {
+    var id = isObj(s) ? pick(s, ['id', 'snapshot_id', 'snapshot', 'sha', 'seq', 'version']) : s;
+    return id !== undefined ? String(id) : String(i);
+  }
+
+  function renderDoc(md) {
+    var doc = $('doc');
+    doc.hidden = md === undefined;
+    if (md === undefined) return;
+    doc.innerHTML = blocks(md);
+  }
+
+  function renderLint(items) {
+    var box = $('lint');
+    box.textContent = '';
+    box.hidden = !items.length;
+    if (!items.length) return;
+    box.appendChild(el('strong', { text: items.length + ' lint warning' + (items.length === 1 ? '' : 's') }));
+    var ul = el('ul');
+    items.forEach(function (t) { ul.appendChild(el('li', { text: t })); });
+    box.appendChild(ul);
+  }
+
+  function renderSnapshots() {
+    var ul = $('snapshots');
+    ul.textContent = '';
+    $('history').hidden = !snapshotList.length;
+    snapshotList.forEach(function (s, i) {
+      var id = snapId(s, i);
+      var label = isObj(s) ? (pick(s, ['message', 'label', 'summary', 'note', 'title']) || '') : '';
+      var when = isObj(s) ? (pick(s, ['at', 'created', 'timestamp', 'time']) || '') : '';
+      var b = el('button', { type: 'button', 'aria-pressed': id === activeSnapshot ? 'true' : 'false', title: 'Show what changed in this snapshot' });
+      b.appendChild(el('strong', { 'class': 'mono', text: AppKit.shortId(id) }));
+      if (label) b.appendChild(el('span', { text: String(label) }));
+      if (when) b.appendChild(el('span', { 'class': 'when', text: String(when) }));
+      b.addEventListener('click', function () { loadDiff(id); });
+      ul.appendChild(el('li', {}, b));
+    });
+  }
+
+  function renderDiff(text, title) {
+    var box = $('diff');
+    box.textContent = '';
+    $('diff-box').hidden = !text;
+    if (!text) return;
+    $('diff-title').textContent = title || 'Diff';
+    String(text).replace(/\r\n?/g, '\n').split('\n').forEach(function (line) {
+      var cls = '';
+      if (/^(\+\+\+|---) /.test(line) || /^diff /.test(line)) cls = 'file';
+      else if (line.indexOf('@@') === 0) cls = 'hunk';
+      else if (line.charAt(0) === '+') cls = 'add';
+      else if (line.charAt(0) === '-') cls = 'del';
+      box.appendChild(el('span', { 'class': cls, text: line }));
+    });
+  }
+
+  function diffText(d) {
+    if (typeof d === 'string') return d;
+    if (isObj(d)) return pick(d, ['diff', 'unified_diff', 'patch']);
+    return undefined;
+  }
+
+  function loadDiff(id) {
+    AppKit.showNotices($('notices'), [], 'err');
+    AppKit.showNotices($('notices'), [], 'info');
+    activeSnapshot = id;
+    renderSnapshots();
+    var args = { snapshot: id };
+    if (investigation) args.investigation = investigation;
+    AppKit.call('notebook_diff', args).then(function (data) {
+      var text = diffText(data);
+      if (text === undefined || text === '') {
+        renderDiff(null);
+        AppKit.showNotices($('notices'), ['Snapshot ' + id + ' has no changes to show.'], 'info');
+      } else {
+        renderDiff(text, 'Changes in snapshot ' + AppKit.shortId(id));
+      }
+      AppKit.reportSizeSoon();
+    }).catch(function (e) {
+      var unknown = /unknown tool|not found|no such tool/i.test(e.message);
+      AppKit.showNotices($('notices'), [unknown ? 'This server does not offer notebook_diff yet.' : e.message], unknown ? 'info' : 'err');
+    });
+  }
+
+  function show(data) {
+    var nb = isObj(data.notebook) ? data.notebook : {};
+    var inv = pick(data, ['investigation', 'slug']) || pick(nb, ['investigation', 'slug']);
+    if (typeof inv === 'string') investigation = inv;
+    $('title').textContent = investigation ? 'Notebook \u00B7 ' + investigation : 'Investigation notebook';
+    var rev = pick(data, ['snapshot', 'revision', 'version', 'head']);
+    $('meta').textContent = rev !== undefined && !isObj(rev) ? 'at ' + AppKit.shortId(String(rev)) : '';
+    var md = textOf(pick(data, ['markdown', 'content', 'body', 'text'])) || textOf(data.notebook);
+    var lint = lintItems(pick(data, ['lint', 'warnings', 'lint_warnings'])).concat(lintItems(pick(nb, ['lint', 'warnings'])));
+    var hist = pick(data, ['snapshots', 'history', 'versions']);
+    snapshotList = Array.isArray(hist) ? hist : [];
+    var d = diffText(pick(data, ['diff', 'unified_diff', 'patch']));
+    var known = md !== undefined || lint.length || snapshotList.length || d;
+    AppKit.showStatus($('status'), known ? '' : 'This result holds no notebook text, lint or history.');
+    renderDoc(md);
+    renderLint(lint);
+    activeSnapshot = null;
+    renderSnapshots();
+    renderDiff(d, 'Diff');
+    AppKit.reportSizeSoon();
+  }
+
+  $('doc').addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (t.closest) t = t.closest('[data-uuid],[data-href]');
+    if (!t || !t.getAttribute) return;
+    ev.preventDefault();
+    var uuid = t.getAttribute('data-uuid');
+    if (uuid) { AppKit.inspect($('drawer'), uuid, { onOpen: openNode }); return; }
+    var url = t.getAttribute('data-href');
+    if (url) AppKit.openLink(url).catch(function () {
+      AppKit.showNotices($('notices'), ['The host did not open the link: ' + url], 'info');
+    });
+  });
+
+  function openNode(uuid) { AppKit.inspect($('drawer'), uuid, { onOpen: openNode }); }
+
+  AppKit.init('notebook-viewer', {
+    onToolInput: function (a) {
+      var inv = a && (a.investigation || a.slug);
+      if (typeof inv === 'string') investigation = inv;
+    },
+    onToolResult: function (r) {
+      if (r.error) {
+        AppKit.showNotices($('notices'), r.error.map(AppKit.issueText), 'err');
+        AppKit.showStatus($('status'), 'The notebook could not be loaded.');
+      } else if (isObj(r.data)) {
+        AppKit.showNotices($('notices'), [], 'err');
+        show(r.data);
+      } else if (typeof r.data === 'string') {
+        show({ markdown: r.data });
+      } else {
+        AppKit.showStatus($('status'), 'This result is not a notebook.');
+      }
+    },
+    onCancelled: function () { AppKit.showStatus($('status'), 'The tool call was cancelled.'); },
+    onError: function (t) { AppKit.showStatus($('status'), t); },
+    onStandalone: function () { AppKit.showStatus($('status'), 'Open this page through an MCP Apps host (it needs the host to send a notebook).'); }
+  });
+})();
+</script>
+</body>
+</html>

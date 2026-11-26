@@ -5,12 +5,33 @@ import re
 import anyio
 import pytest
 from mcp import Client
-from test_mcp import SESSION_ID, TOOL_NAMES, FakeBackend
+from test_mcp import PLAN_ID, SESSION_ID, TOOL_NAMES, FakeBackend
 
 from aiida_tasks.transports.mcp import build_mcp
-from aiida_tasks.transports.mcp_apps import PLOT_VIEWER_URI, load_plot_viewer_html
+from aiida_tasks.transports.mcp_apps import (
+    NOTEBOOK_VIEWER_URI,
+    PLOT_VIEWER_URI,
+    STRUCTURE_VIEWER_URI,
+    WORKFLOW_VIEWER_URI,
+    load_notebook_viewer_html,
+    load_plot_viewer_html,
+    load_structure_viewer_html,
+    load_workflow_viewer_html,
+)
 
 APP_MIME = "text/html;profile=mcp-app"
+PAGES = {
+    PLOT_VIEWER_URI: load_plot_viewer_html,
+    WORKFLOW_VIEWER_URI: load_workflow_viewer_html,
+    STRUCTURE_VIEWER_URI: load_structure_viewer_html,
+    NOTEBOOK_VIEWER_URI: load_notebook_viewer_html,
+}
+BINDINGS = {
+    "get_view": PLOT_VIEWER_URI,
+    "check": WORKFLOW_VIEWER_URI,
+    "get_proposal": WORKFLOW_VIEWER_URI,
+    "get_result": STRUCTURE_VIEWER_URI,
+}
 
 
 def _run(body, backend: FakeBackend | None = None):
@@ -21,7 +42,7 @@ def _run(body, backend: FakeBackend | None = None):
     return anyio.run(main)
 
 
-def test_only_get_view_is_bound_to_the_plot_viewer():
+def test_only_the_viewed_tools_are_bound_to_a_viewer():
     async def body(client):
         return (await client.list_tools()).tools
 
@@ -32,48 +53,108 @@ def test_only_get_view_is_bound_to_the_plot_viewer():
         for tool in tools
         if tool.meta and "ui" in tool.meta
     }
-    assert bound == {"get_view": PLOT_VIEWER_URI}
+    assert bound == BINDINGS
 
 
-def test_the_plot_viewer_is_a_default_deny_app_resource():
+def test_every_viewer_is_a_default_deny_app_resource():
     async def body(client):
         listed = await client.list_resources()
-        read = await client.read_resource(PLOT_VIEWER_URI)
-        return listed.resources, read
+        reads = {uri: await client.read_resource(uri) for uri in PAGES}
+        return listed.resources, reads
 
-    resources, read = _run(body)
-    listed = next(r for r in resources if str(r.uri) == PLOT_VIEWER_URI)
-    assert listed.mime_type == APP_MIME
-    assert listed.meta["ui"]["prefersBorder"] is True
-    assert not listed.meta["ui"]["csp"]
-    content = read.contents[0]
-    assert content.mime_type == APP_MIME
-    assert content.text == load_plot_viewer_html()
+    resources, reads = _run(body)
+    assert {str(r.uri) for r in resources} == set(PAGES)
+    for resource in resources:
+        assert resource.mime_type == APP_MIME
+        assert resource.meta["ui"]["prefersBorder"] is True
+        assert not resource.meta["ui"]["csp"]
+    for uri, read in reads.items():
+        content = read.contents[0]
+        assert content.mime_type == APP_MIME
+        assert content.text == PAGES[uri]()
 
 
-def test_the_page_is_self_contained_and_speaks_the_apps_protocol():
-    html = load_plot_viewer_html()
+@pytest.mark.parametrize("uri", PAGES)
+def test_each_page_is_self_contained_and_speaks_the_apps_protocol(uri):
+    html = PAGES[uri]()
     for method in (
         "ui/initialize",
+        "2026-01-26",
         "ui/notifications/initialized",
         "ui/notifications/tool-input",
         "ui/notifications/tool-result",
         "ui/notifications/size-changed",
         "tools/call",
-        "get_view",
     ):
         assert method in html
+    assert "@@APP_" not in html
     assert not re.search(r"<(script|link|img|iframe)\b[^>]*\b(src|href)=[\"']?(https?:)?//", html)
     assert "@import" not in html
     assert "url(http" not in html
+    assert not re.search(r"(fetch|XMLHttpRequest|WebSocket|importScripts)\(", html)
+    assert len(re.findall(r"<script\b", html)) == len(re.findall(r"</script>", html))
 
 
-def test_the_page_marks_displayed_series_as_not_citable():
+def test_the_pages_call_the_tools_they_are_built_around():
+    plot, flow, struct, note = (
+        load_plot_viewer_html(),
+        load_workflow_viewer_html(),
+        load_structure_viewer_html(),
+        load_notebook_viewer_html(),
+    )
+    assert "get_view" in plot
+    assert "check" in flow and "get_proposal" in flow and "get_result" in flow
+    assert "get_result" in struct and "get_view" in struct
+    assert "get_result" in note and "notebook_diff" in note
+    for html in (flow, struct, note):
+        assert "[[aiida:" in html
+
+
+def test_the_plot_viewer_marks_displayed_series_as_not_citable():
     html = load_plot_viewer_html()
     assert "Display-only preview" in html
     assert "Not citable" in html
     assert "[[aiida:&lt;uuid&gt;]]" in html
     assert "display_only" in html
+
+
+def test_the_plot_viewer_stores_a_chi_r_only_through_a_proposed_exafs_chir_step():
+    html = load_plot_viewer_html()
+    assert "Store this chi(R)" in html
+    assert "exafs.chir.v1" in html
+    assert "propose_run" in html
+    assert "list_investigations" in html
+    assert "citable" in html and "a person approves" in html
+
+
+def test_the_notebook_viewer_is_registered_with_no_bound_tool():
+    async def body(client):
+        return await client.read_resource(NOTEBOOK_VIEWER_URI)
+
+    assert _run(body).contents[0].text == load_notebook_viewer_html()
+    assert NOTEBOOK_VIEWER_URI not in BINDINGS.values()
+
+
+def test_viewed_tools_still_return_the_plain_structured_payload():
+    backend = FakeBackend()
+
+    async def body(client):
+        return (
+            await client.call_tool("check", {"plan_id": PLAN_ID}),
+            await client.call_tool("get_proposal", {"plan_id": PLAN_ID}),
+            await client.call_tool("get_result", {"uuid": "abc-123"}),
+        )
+
+    checked, proposal, result = _run(body, backend)
+    for reply in (checked, proposal, result):
+        assert not reply.is_error
+    assert checked.structured_content["plan_id"] == PLAN_ID
+    assert checked.structured_content["state"] == "awaiting_approval"
+    assert proposal.structured_content["plan_id"] == PLAN_ID
+    assert proposal.structured_content["approve_url"].endswith(PLAN_ID)
+    assert result.structured_content["uuid"] == "abc-123"
+    assert result.structured_content["task_id"] == "mlip.md.v1"
+    assert [name for name, _ in backend.calls] == ["check", "get_proposal", "get_result"]
 
 
 def test_get_view_still_returns_the_plain_structured_payload():
