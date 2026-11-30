@@ -279,7 +279,7 @@ requires-dist = [
     { name = "h5py", specifier = ">=3" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", specifier = ">=2,<3" },
-    { name = "md-exafs", editable = "/opt/md-exafs" },
+    { name = "md-exafs", specifier = ">=0.3.1" },
     { name = "packaging", specifier = ">=23" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
@@ -1820,7 +1820,7 @@ wheels = [
 [[package]]
 name = "md-exafs"
 version = "0.3.1"
-source = { editable = "/opt/md-exafs" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ase" },
     { name = "h5py" },
@@ -1829,47 +1829,9 @@ dependencies = [
     { name = "scipy" },
     { name = "xraylarch" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "altair", marker = "extra == 'notebooks'", specifier = ">=5.0" },
-    { name = "ase", specifier = ">=3.25,<4.0" },
-    { name = "h5py", specifier = ">=3.5" },
-    { name = "marimo", marker = "extra == 'notebooks'", specifier = ">=0.16.4" },
-    { name = "matplotlib", marker = "extra == 'cli'", specifier = ">=3.5" },
-    { name = "myst-parser", marker = "extra == 'docs'", specifier = ">=3.0" },
-    { name = "numpy", specifier = ">=1.22,<3.0.0" },
-    { name = "pymatgen", specifier = ">=2024.1,<2026.0" },
-    { name = "rich", marker = "extra == 'cli'", specifier = ">=13.9.1,<14.0.0" },
-    { name = "scipy", specifier = ">=1.11" },
-    { name = "sphinx", marker = "extra == 'docs'", specifier = ">=7.0" },
-    { name = "sphinx-book-theme", marker = "extra == 'docs'", specifier = ">=1.1.0" },
-    { name = "sphinx-copybutton", marker = "extra == 'docs'", specifier = ">=0.5" },
-    { name = "sphinx-design", marker = "extra == 'docs'", specifier = ">=0.5" },
-    { name = "typer", marker = "extra == 'cli'", specifier = ">=0.17.3,<1.0.0" },
-    { name = "weas-widget", marker = "extra == 'notebooks'", specifier = ">=0.1.26" },
-    { name = "xraylarch", specifier = ">=0.9.47" },
-]
-provides-extras = ["cli", "notebooks", "docs"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "altair", specifier = ">=5.0" },
-    { name = "marimo", specifier = ">=0.16.4" },
-    { name = "matplotlib", specifier = ">=3.5" },
-    { name = "mypy", specifier = ">=1.11.0" },
-    { name = "pytest", specifier = ">=9.0.3,<10.0" },
-    { name = "pytest-cov", specifier = ">=4.1.0,<5.0.0" },
-    { name = "rich", specifier = ">=13.9.1,<14.0.0" },
-    { name = "typer", specifier = ">=0.17.3,<1.0.0" },
-    { name = "types-pyyaml" },
-    { name = "types-setuptools" },
-    { name = "types-tqdm" },
-    { name = "weas-widget", specifier = ">=0.1.26" },
-]
-pre-commit = [
-    { name = "pre-commit", specifier = ">=4.2.0,<5.0.0" },
-    { name = "ruff", specifier = ">=0.11.13,<1.0.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/7e/70/5b05a708c813d8d0ef6977b9e6ce66be3ed99abb0f65798bcd143bd7d97e/md_exafs-0.3.1.tar.gz", hash = "sha256:2cc81735a393afb9f965e2951e05f6ee2eb0f7b51258f2c8d46059284f719fb6", size = 220193, upload-time = "2026-11-30T15:46:41.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/d4/7b00104114714a90165f315e18543abb8faf767aaca48cc081ed09d63a49/md_exafs-0.3.1-py3-none-any.whl", hash = "sha256:74771f4c168eaebcb09513c9940ee963dbc352c65d4da940a78a979cf09ab138", size = 237190, upload-time = "2026-11-30T15:46:39.829Z" },
 ]
 
 [[package]]
