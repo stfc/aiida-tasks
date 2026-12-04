@@ -36,6 +36,14 @@ _BYTES_PER_SPECTRUM = 10_000
 #: Plugin preflight codes this module does not report: the code is supplied at build time, and
 #: duplicate step IDs are already reported by `_selection_issues`.
 _PLUGIN_CODES_NOT_REPORTED = frozenset({"missing_code", "duplicate_step_ids"})
+#: Execution defaults pinned by the adapter: one batch job per ensemble, streamed to bound
+#: peak scratch usage, single-threaded FEFF workers. Worker concurrency (`n_workers`) stays
+#: in the operator's target config via `resources.feff`, which FeffBatchCalculation reads.
+_STREAM_CHUNK_SIZE = 60
+_CLEAN_SCRATCH = True
+_OMP_THREADS = 1
+#: Interim pin until aiida-feff's fast/moderate protocols set precompute_potentials=True.
+_PRECOMPUTE_PROTOCOLS = ("fast", "moderate")
 
 
 def select_frames(
@@ -312,6 +320,7 @@ def _plugin_data(node: orm.TrajectoryData, inputs: ExafsEnsembleInputs, frames: 
         "trajectory": node,
         "step_ids": orm.List(_step_ids_of(node, frames)),
         "parameters": FeffParameters(dict=parameters),
+        "precompute_potentials": orm.Bool(inputs.protocol in _PRECOMPUTE_PROTOCOLS),
     }
 
 
@@ -336,7 +345,7 @@ class ExafsEnsembleTask(Task):
     )
     targets: ClassVar[tuple[str, ...]] = ("local", "scarf")
     code_roles: ClassVar[tuple[str, ...]] = ("feff", "python")
-    optional_code_roles: ClassVar[tuple[str, ...]] = ("python",)
+    optional_code_roles: ClassVar[tuple[str, ...]] = ()
     structure_field: ClassVar[str | None] = None
     ref_fields: ClassVar[dict[str, str]] = {"trajectory": "TrajectoryData"}
     input_model: ClassVar[type[Model]] = ExafsEnsembleInputs
@@ -351,28 +360,37 @@ class ExafsEnsembleTask(Task):
     }
     quantities: ClassVar[tuple[str, ...]] = ("feff_jobs", "stored_bytes", "calcjobs")
     units: ClassVar[dict[str, str]] = {"chir_first_peak_r_uncorrected": "Å"}
-    pins: ClassVar[dict[str, Any]] = {"default_protocol": "moderate"}
+    pins: ClassVar[dict[str, Any]] = {
+        "default_protocol": "moderate",
+        "batch_mode": "single_batch",
+        "clean_scratch": _CLEAN_SCRATCH,
+        "stream_chunk_size": _STREAM_CHUNK_SIZE,
+        "omp_threads": _OMP_THREADS,
+        "precompute_potentials_protocols": list(_PRECOMPUTE_PROTOCOLS),
+    }
     usage: ClassVar[str] = (
         "Ensemble-averaged EXAFS chi(k) and chi(R) from an MD trajectory: one FEFF calculation "
-        "per selected frame and absorber site, averaged over frames. Usually chained after "
-        "mlip.md.v1, with trajectory {step: <index of that step>, output: traj_output}, or a "
-        "stored TrajectoryData given by {uuid}. absorber and edge have no defaults: set them. "
-        "absorber is an element symbol (every atom of that element, e.g. Fe), 'Fe:0,1' (the 1st "
-        "and 2nd Fe atoms), or 0-based atom indices (an int or a list of ints, counted after the "
-        "supercell). edge is K, L1, L2, L3 or M1 to M5. protocol: fast (4.0 Å cluster, for "
-        "screening only), moderate (5.5 Å, the default), or precise (8.0 Å, the most expensive). "
-        "Frames: skip_frames drops leading frames (the first is the unthermalised input, so "
-        "skipping some is usually right); sample_interval keeps every N-th frame; step_ids gives "
-        "explicit 0-based frame positions and overrides both. The cost is one job per frame and "
-        "site: see feff_jobs in the predicted quantities. Outputs: averaged_xas (XasData), "
-        "archive (ExafsArchiveData), path_contributions, n_failed and chir (ArrayData: the grand "
-        "average's chi(R) at the default Fourier parameters, which are recorded on it in "
-        "fourier_params; absent only if that transform failed). Chain exafs.chir.v1 from "
-        "{step, output: averaged_xas__all} for a stored chi(R) with other parameters. Headline: "
-        "chir_first_peak_r_uncorrected (Å) and chir_first_peak_amplitude. Cite the stored chir "
-        "node for chi(R) values: the archive's series view gives plot-ready spectra for display "
-        "only, and its chi(R) must not be cited. A partial exit (some frames failed) pauses the "
-        "plan on partial_outcome."
+        "per selected frame and absorber site, averaged over frames. Runs all (frame, site) pairs "
+        "in a single batch CalcJob (worker concurrency comes from the target's feff resources), "
+        "with potentials pre-computed once per absorber site for fast and moderate protocols. "
+        "Usually chained after mlip.md.v1, with trajectory {step: <index of that step>, output: "
+        "traj_output}, or a stored TrajectoryData given by {uuid}. absorber and edge have no "
+        "defaults: set them. absorber is an element symbol (every atom of that element, e.g. Fe), "
+        "'Fe:0,1' (the 1st and 2nd Fe atoms), or 0-based atom indices (an int or a list of ints, "
+        "counted after the supercell). edge is K, L1, L2, L3 or M1 to M5. protocol: fast (4.0 Å "
+        "cluster, for screening only), moderate (5.5 Å, the default), or precise (8.0 Å, the most "
+        "expensive). Frames: skip_frames drops leading frames (the first is the unthermalised "
+        "input, so skipping some is usually right); sample_interval keeps every N-th frame; "
+        "step_ids gives explicit 0-based frame positions and overrides both. The cost is one FEFF "
+        "run per frame and site (feff_jobs); calcjobs is 1 batch job plus 1 potentials job per "
+        "site when pre-computing. Outputs: averaged_xas (XasData), archive (ExafsArchiveData), "
+        "path_contributions, n_failed and chir (ArrayData: the grand average's chi(R) at the "
+        "default Fourier parameters, which are recorded on it in fourier_params; absent only if "
+        "that transform failed). Chain exafs.chir.v1 from {step, output: averaged_xas__all} for a "
+        "stored chi(R) with other parameters. Headline: chir_first_peak_r_uncorrected (Å) and "
+        "chir_first_peak_amplitude. Cite the stored chir node for chi(R) values: the archive's "
+        "series view gives plot-ready spectra for display only, and its chi(R) must not be cited. "
+        "A partial exit (some frames failed) pauses the plan on partial_outcome."
     )
     examples: ClassVar[tuple[dict[str, Any], ...]] = (
         {
@@ -434,12 +452,14 @@ class ExafsEnsembleTask(Task):
         except ValueError:
             return Prediction()
         n_jobs = len(frames) * len(sites)
-        # One FeffCalculation per (frame, site): the adapter sets neither batch_size nor
-        # precompute_potentials, so feff.ensemble launches no other CalcJob.
+        precompute = inputs.protocol in _PRECOMPUTE_PROTOCOLS
+        # One FeffBatchCalculation runs every (frame, site) pair; precompute_potentials adds one
+        # potentials-only FeffCalculation per absorber site.
+        n_calcjobs = 0 if n_jobs == 0 else (len(sites) + 1 if precompute else 1)
         return Prediction(
             quantities={
                 "feff_jobs": n_jobs,
-                "calcjobs": n_jobs,
+                "calcjobs": n_calcjobs,
                 "stored_bytes": (n_jobs + len(sites) + 1) * _BYTES_PER_SPECTRUM,
             },
             shapes={"averaged_xas": {"n_sites": len(sites), "n_frames": len(frames)}},
@@ -456,11 +476,21 @@ class ExafsEnsembleTask(Task):
             inputs.sample_interval,
             inputs.step_ids,
         )
+        sites = _absorber_sites(inputs.absorber, list(node.base.attributes.get("symbols", [])))
         step_ids = _step_ids_of(node, frames)
-        ctx.record(protocol=inputs.protocol, overrides={"step_ids": step_ids})
-        overrides: dict[str, Any] = {"step_ids": step_ids}
-        if "python" in ctx.codes:
-            overrides["python_code"] = ctx.codes["python"]
+        recorded_overrides: dict[str, Any] = {
+            "step_ids": step_ids,
+            "batch_size": len(frames) * len(sites),
+            "clean_scratch": _CLEAN_SCRATCH,
+            "stream_chunk_size": _STREAM_CHUNK_SIZE,
+        }
+        if inputs.protocol in _PRECOMPUTE_PROTOCOLS:
+            recorded_overrides["precompute_potentials"] = True
+        ctx.record(protocol=inputs.protocol, overrides=recorded_overrides)
+        overrides: dict[str, Any] = {
+            **recorded_overrides,
+            "python_code": ctx.codes["python"],
+        }
         builder = get_builder_from_protocol(
             ctx.codes["feff"],
             trajectory=node,
@@ -479,7 +509,7 @@ class ExafsEnsembleTask(Task):
     def scheduler_options(
         self, inputs: ExafsEnsembleInputs, target: TargetConfig
     ) -> dict[str, dict[str, Any]]:
-        options = metadata_options(target, "feff")
+        options = metadata_options(target, "feff", omp_threads=_OMP_THREADS)
         if not options["resources"]:
             # aiida-feff applies its own default resources only when the key is absent.
             del options["resources"]

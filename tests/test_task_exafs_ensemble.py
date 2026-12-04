@@ -61,6 +61,13 @@ def feff_code(aiida_localhost):
     ).store()
 
 
+@pytest.fixture()
+def python_code(aiida_localhost):
+    return orm.InstalledCode(
+        label="dry-run-python", computer=aiida_localhost, filepath_executable="/bin/true"
+    ).store()
+
+
 class TestSelectFrames:
     @pytest.mark.parametrize(
         ("args", "expected"),
@@ -92,23 +99,42 @@ class TestSelectFrames:
 
 class TestPredictJobCounts:
     @pytest.mark.parametrize(
-        ("overrides", "n_jobs"),
+        ("overrides", "n_jobs", "n_sites"),
         [
-            ({}, 200 * 40),  # the handoff example: 200 frames x 40 Fe sites
-            ({"sample_interval": 5}, 40 * 40),
-            ({"absorber": "Fe:0,1"}, 200 * 2),
-            ({"absorber": 7}, 200),
-            ({"absorber": [0, 1, 2]}, 200 * 3),
-            ({"skip_frames": 50}, 150 * 40),
-            ({"step_ids": [0, 1, 2, 3, 4]}, 5 * 40),
+            ({}, 200 * 40, 40),  # the handoff example: 200 frames x 40 Fe sites
+            ({"sample_interval": 5}, 40 * 40, 40),
+            ({"absorber": "Fe:0,1"}, 200 * 2, 2),
+            ({"absorber": 7}, 200, 1),
+            ({"absorber": [0, 1, 2]}, 200 * 3, 3),
+            ({"skip_frames": 50}, 150 * 40, 40),
+            ({"step_ids": [0, 1, 2, 3, 4]}, 5 * 40, 40),
         ],
     )
-    def test_jobs_are_frames_times_absorber_sites(self, overrides, n_jobs):
+    def test_jobs_are_frames_times_absorber_sites(self, overrides, n_jobs, n_sites):
         task = ExafsEnsembleTask()
         prediction = task.predict(_inputs(**overrides), _ctx(_upstream(200, ["Fe"] * 40)))
         assert prediction.quantities["feff_jobs"] == n_jobs
-        assert prediction.quantities["calcjobs"] == n_jobs
+        # Default protocol (moderate) precomputes potentials (1 job per site) + 1 batch job.
+        assert prediction.quantities["calcjobs"] == n_sites + 1
         assert prediction.quantities["stored_bytes"] > 0
+
+    @pytest.mark.parametrize(
+        ("protocol", "expected_calcjobs"),
+        [
+            ("fast", 4),  # 3 potentials + 1 batch
+            ("moderate", 4),  # 3 potentials + 1 batch
+            ("precise", 1),  # 1 batch only, no precompute
+        ],
+    )
+    def test_calcjobs_reflects_batching_and_precompute_per_protocol(
+        self, protocol, expected_calcjobs
+    ):
+        symbols = ["Fe", "O", "Fe", "O", "Fe"]
+        prediction = ExafsEnsembleTask().predict(
+            _inputs(absorber="Fe", protocol=protocol), _ctx(_upstream(10, symbols))
+        )
+        assert prediction.quantities["feff_jobs"] == 10 * 3
+        assert prediction.quantities["calcjobs"] == expected_calcjobs
 
     def test_absorber_sites_are_counted_from_upstream_symbols(self):
         symbols = ["Fe", "O", "Fe", "O", "Fe"]
@@ -287,7 +313,9 @@ class TestCheckTrajectoryCells:
 
 @pytest.mark.usefixtures("aiida_profile_clean")
 class TestBuildInputs:
-    def test_dry_run_builder_selects_frames_by_step_id(self, feff_code):
+    def test_dry_run_builder_selects_frames_by_step_id_and_pins_batch_defaults(
+        self, feff_code, python_code
+    ):
         traj = bcc_trajectory(reps=3, n_frames=6)
         inputs = _inputs(
             trajectory={"uuid": traj.uuid},
@@ -297,94 +325,149 @@ class TestBuildInputs:
             skip_frames=1,
             sample_interval=2,
         )
-        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=TARGET,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
+        )
         builder = ExafsEnsembleTask().build_inputs(inputs, ctx)
 
         assert builder.step_ids.get_list() == [10, 30, 50]
+        assert builder.batch_size.value == 3
+        assert builder.clean_scratch.value is True
+        assert builder.stream_chunk_size.value == 60
+        assert builder.precompute_potentials.value is True
+        assert "n_workers" not in builder._inputs(prune=True)
+        assert builder.python_code.uuid == python_code.uuid
         assert ctx.provenance == {
             "protocol": "fast",
-            "overrides": {"step_ids": [10, 30, 50]},
+            "overrides": {
+                "step_ids": [10, 30, 50],
+                "batch_size": 3,
+                "clean_scratch": True,
+                "stream_chunk_size": 60,
+                "precompute_potentials": True,
+            },
             "clean_workdir": "unsupported",
         }
         assert builder.parameters.get_dict()["absorbing_atom"] == 2
         assert builder.parameters.get_dict()["edge"] == "K"
         assert builder.code.uuid == feff_code.uuid
-        assert builder.options.get_dict()["resources"] == {
-            "num_machines": 1,
-            "num_mpiprocs_per_machine": 1,
+        assert builder.options.get_dict() == {
+            "resources": {
+                "num_machines": 1,
+                "num_mpiprocs_per_machine": 1,
+            },
+            "prepend_text": "export OMP_NUM_THREADS=1",
         }
-        assert "python_code" not in builder._inputs(prune=True)
 
-    def test_scheduler_options_come_from_the_target(self, feff_code):
+    def test_scheduler_options_come_from_the_target_with_omp_threads_one(
+        self, feff_code, python_code
+    ):
+        from aiida_feff.calculations.feff_batch import workers_from_resources
+
         traj = bcc_trajectory(reps=3, n_frames=3)
         target = TARGET.model_copy(
             update={
                 "resources": {
                     "feff": {
-                        "num_machines": 2,
-                        "num_mpiprocs_per_machine": 4,
+                        "num_machines": 1,
+                        "num_mpiprocs_per_machine": 60,
                         "queue_name": "short",
+                        "prepend_text": "module load feff",
                     }
                 }
             }
         )
-        ctx = BuildContext(target=target, codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=target,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
+        )
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
         )
-        assert builder.options.get_dict() == {
-            "resources": {"num_machines": 2, "num_mpiprocs_per_machine": 4},
+        opts = builder.options.get_dict()
+        assert opts == {
+            "resources": {"num_machines": 1, "num_mpiprocs_per_machine": 60},
             "queue_name": "short",
+            "prepend_text": "module load feff\nexport OMP_NUM_THREADS=1",
         }
+        assert workers_from_resources(opts["resources"]) == 60
+        assert "n_workers" not in builder._inputs(prune=True)
 
-    def test_no_target_resources_leave_the_key_absent_for_aiida_feff(self, feff_code):
+    def test_no_target_resources_leave_the_key_absent_for_aiida_feff(
+        self, feff_code, python_code
+    ):
         traj = bcc_trajectory(reps=3, n_frames=3)
         target = TARGET.model_copy(update={"resources": {}})
-        ctx = BuildContext(target=target, codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=target,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
+        )
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
         )
-        assert "resources" not in builder.options.get_dict()
+        assert builder.options.get_dict() == {"prepend_text": "export OMP_NUM_THREADS=1"}
 
-    def test_absorber_species_and_python_code_are_passed_through(self, feff_code):
+    def test_absorber_species_sets_batch_size_to_frames_times_sites(self, feff_code, python_code):
         traj = bcc_trajectory(reps=3, n_frames=4)
-        python = orm.InstalledCode(
-            label="dry-run-python", computer=feff_code.computer, filepath_executable="/bin/true"
-        ).store()
         ctx = BuildContext(
             target=TARGET,
-            codes={"feff": feff_code, "python": python},
+            codes={"feff": feff_code, "python": python_code},
             refs={"trajectory": traj},
         )
         builder = ExafsEnsembleTask().build_inputs(
             _inputs(trajectory={"uuid": traj.uuid}, absorber="Fe:0,1", protocol="fast"), ctx
         )
         assert builder.parameters.get_dict()["absorbing_atoms"] == "Fe:0,1"
-        assert builder.python_code.uuid == python.uuid
+        assert builder.batch_size.value == 4 * 2
+        assert builder.python_code.uuid == python_code.uuid
         assert "python_code" not in ctx.provenance["overrides"]
         json.dumps(ctx.provenance)
 
-    def test_builder_satisfies_the_workchain_spec(self, feff_code):
-        traj = bcc_trajectory(reps=3, n_frames=4)
-        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
-        builder = ExafsEnsembleTask().build_inputs(
-            _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
+    @pytest.mark.parametrize(
+        ("protocol", "expected_precompute"),
+        [("fast", True), ("moderate", True), ("precise", False)],
+    )
+    def test_precompute_potentials_is_pinned_for_fast_and_moderate_only(
+        self, feff_code, python_code, protocol, expected_precompute
+    ):
+        traj = bcc_trajectory(reps=3, n_frames=2)
+        ctx = BuildContext(
+            target=TARGET,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
         )
+        builder = ExafsEnsembleTask().build_inputs(
+            _inputs(trajectory={"uuid": traj.uuid}, absorber="Fe:0", protocol=protocol), ctx
+        )
+        assert builder.precompute_potentials.value is expected_precompute
+        assert ("precompute_potentials" in ctx.provenance["overrides"]) is expected_precompute
         spec_inputs = ExafsEnsembleTask.process_class().spec().inputs
         assert spec_inputs.validate(builder._inputs(prune=True)) is None
 
-    def test_zero_cells_are_refused_at_build(self, feff_code):
+    def test_zero_cells_are_refused_at_build(self, feff_code, python_code):
         traj = bcc_trajectory(reps=3, cells=np.zeros((3, 3, 3)))
-        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=TARGET,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
+        )
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(
                 _inputs(trajectory={"uuid": traj.uuid}, protocol="fast"), ctx
             )
         assert [i.code for i in excinfo.value.issues] == ["zero_cells"]
 
-    def test_out_of_range_step_ids_are_refused_at_build(self, feff_code):
+    def test_out_of_range_step_ids_are_refused_at_build(self, feff_code, python_code):
         traj = bcc_trajectory(reps=3, n_frames=3)
-        ctx = BuildContext(target=TARGET, codes={"feff": feff_code}, refs={"trajectory": traj})
+        ctx = BuildContext(
+            target=TARGET,
+            codes={"feff": feff_code, "python": python_code},
+            refs={"trajectory": traj},
+        )
         with pytest.raises(TaskError) as excinfo:
             ExafsEnsembleTask().build_inputs(
                 _inputs(trajectory={"uuid": traj.uuid}, protocol="fast", step_ids=[5]), ctx
@@ -415,7 +498,16 @@ class TestRegistration:
     def test_pins_are_json_serialisable_and_match_the_protocol_default(self):
         json.dumps(ExafsEnsembleTask.pins)
         default = ExafsEnsembleInputs.model_fields["protocol"].default
-        assert ExafsEnsembleTask.pins["default_protocol"] == default
+        assert ExafsEnsembleTask.pins == {
+            "default_protocol": default,
+            "batch_mode": "single_batch",
+            "clean_scratch": True,
+            "stream_chunk_size": 60,
+            "omp_threads": 1,
+            "precompute_potentials_protocols": ["fast", "moderate"],
+        }
+        assert ExafsEnsembleTask.code_roles == ("feff", "python")
+        assert ExafsEnsembleTask.optional_code_roles == ()
 
     def test_declared_quantities_are_the_ones_predicted(self):
         prediction = ExafsEnsembleTask().predict(_inputs(), _ctx(_upstream(10, ["Fe"])))

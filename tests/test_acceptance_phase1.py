@@ -95,7 +95,11 @@ def scenario(aiida_profile_clean, dummy_model, tmp_path, monkeypatch):
             "targets": {
                 "local": {
                     "computer": "localhost",
-                    "codes": {"janus": "acc-janus@localhost", "feff": "acc-feff@localhost"},
+                    "codes": {
+                        "janus": "acc-janus@localhost",
+                        "feff": "acc-feff@localhost",
+                        "python": "acc-python@localhost",
+                    },
                     "resources": {"default": {"num_machines": 1, "num_mpiprocs_per_machine": 1}},
                     "max_concurrent": 2,
                 }
@@ -197,7 +201,7 @@ def test_phase1_acceptance(scenario, tmp_path):
         "num_machines": 1,
         "num_mpiprocs_per_machine": 1,
     }
-    assert content["resolved"][1]["options"]["feff"].get("prepend_text") is None
+    assert content["resolved"][1]["options"]["feff"]["prepend_text"] == "export OMP_NUM_THREADS=1"
     assert content["policy"] == POLICY.describe()
     assert content["policy_mode"] == "locked"
     assert content["fingerprints"] == {
@@ -267,8 +271,8 @@ def test_phase1_acceptance(scenario, tmp_path):
     [pause] = [e for e in harness.plans.events(plan_id) if e["kind"] == "paused"]
     [difference] = pause["detail"]["differences"]
     assert difference["field"] == "options"
-    assert difference["approved"]["feff"].get("prepend_text") is None
-    assert difference["now"]["feff"]["prepend_text"] == FEFF_PREPEND
+    assert difference["approved"]["feff"]["prepend_text"] == "export OMP_NUM_THREADS=1"
+    assert difference["now"]["feff"]["prepend_text"] == f"{FEFF_PREPEND}\nexport OMP_NUM_THREADS=1"
 
     assert client.post(f"/plans/{plan_id}/continue", headers=AGENT).status_code == 403
     resumed = post(
@@ -283,7 +287,10 @@ def test_phase1_acceptance(scenario, tmp_path):
     assert node_extras(harness, second_approval)["supersedes_approval"] == first_approval
     assert (second["approved_by"], second["approved_via"]) == ("Grace Hopper", "http")
     assert second["steps"] == [1]
-    assert second["resolved"][0]["options"]["feff"]["prepend_text"] == FEFF_PREPEND
+    assert (
+        second["resolved"][0]["options"]["feff"]["prepend_text"]
+        == f"{FEFF_PREPEND}\nexport OMP_NUM_THREADS=1"
+    )
     assert second_approval in group_members(harness)
 
     exafs_uuid = harness.plans.get(plan_id).step_refs[1]
@@ -294,7 +301,13 @@ def test_phase1_acceptance(scenario, tmp_path):
     assert exafs_extras["step"] == 1
     assert exafs_extras["note"] == EXAFS_NOTE
     assert exafs_extras["protocol"] == "fast"
-    assert exafs_extras["overrides"] == {"step_ids": [0, 10, 20]}
+    assert exafs_extras["overrides"] == {
+        "step_ids": [0, 10, 20],
+        "batch_size": 3,
+        "clean_scratch": True,
+        "stream_chunk_size": 60,
+        "precompute_potentials": True,
+    }
     assert exafs_extras["clean_workdir"] == "unsupported"
     assert exafs_extras["environment"] == env_uuid
     assert node_extras(harness, md_uuid)["approval"] == first_approval
@@ -435,6 +448,9 @@ def ensure_codes() -> None:
         default_calc_job_plugin="mlip.md",
     ).store()
     orm.InstalledCode(label="acc-feff", computer=computer, filepath_executable="/bin/true").store()
+    orm.InstalledCode(
+        label="acc-python", computer=computer, filepath_executable="/bin/true"
+    ).store()
 
 
 def finish_step(harness, uuid: str, outputs: dict | None = None) -> None:

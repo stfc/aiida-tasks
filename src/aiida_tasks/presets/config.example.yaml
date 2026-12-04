@@ -44,6 +44,10 @@ targets:
       script: script@localhost
     resources:
       default: {num_machines: 1, num_mpiprocs_per_machine: 1}
+      # Batch FEFF derives n_workers from feff's resources (num_machines * num_mpiprocs_per_machine).
+      # Set this to the machine's core cap for FEFF (leaving headroom for the driver and services,
+      # e.g. 60 on a 64-core VM).
+      # feff: {num_machines: 1, num_mpiprocs_per_machine: 60}
     max_concurrent: 2
   scarf:
     computer: scarf
