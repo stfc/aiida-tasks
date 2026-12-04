@@ -77,8 +77,8 @@ rest = [
 
 [[package]]
 name = "aiida-feff"
-version = "0.1.0a1"
-source = { editable = "/opt/aiida-feff" }
+version = "0.2.0a1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiida-core" },
     { name = "ase" },
@@ -88,38 +88,15 @@ dependencies = [
     { name = "pymatgen" },
     { name = "xraylarch" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiida-core", specifier = ">=2.3,<3" },
-    { name = "ase", specifier = ">=3.22" },
-    { name = "coveralls", marker = "extra == 'testing'" },
-    { name = "h5py", specifier = ">=3.5" },
-    { name = "matplotlib", marker = "extra == 'plots'", specifier = ">=3.6" },
-    { name = "md-exafs", specifier = ">=0.3.1,<0.4" },
-    { name = "mypy", marker = "extra == 'pre-commit'", specifier = ">=1.10" },
-    { name = "numpy", specifier = ">=1.21" },
-    { name = "pre-commit", marker = "extra == 'pre-commit'", specifier = ">=3.0" },
-    { name = "pymatgen", specifier = ">=2024.1,<2026" },
-    { name = "pytest", marker = "extra == 'testing'", specifier = ">=7.0" },
-    { name = "pytest-cov", marker = "extra == 'testing'" },
-    { name = "ruff", marker = "extra == 'pre-commit'", specifier = ">=0.6.0" },
-    { name = "sphinx", marker = "extra == 'docs'", specifier = ">=5" },
-    { name = "sphinx-rtd-theme", marker = "extra == 'docs'" },
-    { name = "xraylarch", specifier = ">=0.9.80" },
-]
-provides-extras = ["plots", "testing", "pre-commit", "docs"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.19.1" },
-    { name = "ruff", specifier = ">=0.15.20" },
+sdist = { url = "https://files.pythonhosted.org/packages/3e/b9/acd391235f7d2b01fd0e0396dd06c3346bb24c0615b44ad650469eca7609/aiida_feff-0.2.0a1.tar.gz", hash = "sha256:d64696457fe87d39bb1574c226bf54812eb5b0a68fcc9c2f56d3cd7d522bb54d", size = 192083, upload-time = "2026-12-03T15:45:46.23Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/41/8d10692c2ceeb35a80c5d5a9ad043f982216c64b6d8571ce5c060af7817c/aiida_feff-0.2.0a1-py3-none-any.whl", hash = "sha256:f54fe2f04ca1b818cef215e4a4bcc3ad756740e137c6fea6fb8733f37cb7bd02", size = 130107, upload-time = "2026-12-03T15:45:44.947Z" },
 ]
 
 [[package]]
 name = "aiida-mlip"
-version = "0.5.0"
-source = { editable = "/opt/aiida-mlip" }
+version = "0.5.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiida-core" },
     { name = "aiida-workgraph" },
@@ -127,43 +104,9 @@ dependencies = [
     { name = "janus-core" },
     { name = "voluptuous" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiida-core", specifier = ">=2.8,<3" },
-    { name = "aiida-pseudo", marker = "extra == 'aiida-psuedo'", specifier = ">=1.7.0,<2.0.0" },
-    { name = "aiida-quantumespresso", marker = "extra == 'aiida-quantumespresso'", specifier = ">=4.14.0,<5.0.0" },
-    { name = "aiida-workgraph", specifier = ">=0.9.0,<0.10" },
-    { name = "ase", specifier = ">=3.24,<4.0" },
-    { name = "fpsample", marker = "extra == 'fpsample'", specifier = ">=1.0.2,<2" },
-    { name = "janus-core", specifier = ">=0.9.8,<0.10" },
-    { name = "janus-core", extras = ["mace"], marker = "extra == 'mace'" },
-    { name = "voluptuous", specifier = ">=0.15.2,<1" },
-]
-provides-extras = ["mace", "fpsample", "aiida-psuedo", "aiida-quantumespresso"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "coverage", extras = ["toml"], specifier = ">=7.4.1,<8.0.0" },
-    { name = "ipykernel", specifier = ">=6.30.0,<7.1.0" },
-    { name = "pgtest", specifier = ">=1.3.2,<2.0.0" },
-    { name = "pytest", specifier = ">=8.0,<9.0" },
-    { name = "pytest-cov", specifier = ">=4.1.0,<5.0.0" },
-    { name = "tox-uv", specifier = ">=1.25.0,<2.0" },
-    { name = "wheel", specifier = ">=0.42,<1.0" },
-]
-docs = [
-    { name = "furo", specifier = ">=2024.1.29,<2025.0.0" },
-    { name = "markupsafe", specifier = "<2.1" },
-    { name = "numpydoc", specifier = ">=1.6.0,<2.0.0" },
-    { name = "sphinx", specifier = ">=7.2.6,<8.0.0" },
-    { name = "sphinx-copybutton", specifier = ">=0.5.2,<1.0.0" },
-    { name = "sphinxcontrib-contentui", specifier = ">=0.2.5,<1.0.0" },
-    { name = "sphinxcontrib-details-directive", specifier = ">=0.1,<1.0" },
-]
-pre-commit = [
-    { name = "pre-commit", specifier = ">=3.6.0,<4.0.0" },
-    { name = "ruff", specifier = ">=0.9.2,<1.0.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/c8/ab/2b7d16452a103961aa09647bb189a62127ae571ca622ca5d05cee3c82944/aiida_mlip-0.5.1.tar.gz", hash = "sha256:de3f9af507008f2027ec1204e76f673e0f9f27a00317fe5a14d982de2318d8b4", size = 21037, upload-time = "2026-12-01T13:47:06.911Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/72/91/ea7953fe3a0665790606a2d38381e27f49999243c4bef5a1647ea82a81d2/aiida_mlip-0.5.1-py3-none-any.whl", hash = "sha256:14d63c55d588a7ce0c5f3ebeaca0dab5f9b26b370fa2050a1a717f51691ce827", size = 35884, upload-time = "2026-12-01T13:47:06.17Z" },
 ]
 
 [[package]]
@@ -268,8 +211,8 @@ testing = [
 requires-dist = [
     { name = "aiida-core", specifier = ">=2.9,<3" },
     { name = "aiida-core", extras = ["rest"], marker = "extra == 'rest'" },
-    { name = "aiida-feff", editable = "/opt/aiida-feff" },
-    { name = "aiida-mlip", editable = "/opt/aiida-mlip" },
+    { name = "aiida-feff", specifier = ">=0.2.0a1" },
+    { name = "aiida-mlip", specifier = "==0.5.1" },
     { name = "aiida-quantumespresso", specifier = "~=5.1" },
     { name = "aiida-shell", specifier = ">=0.9,<0.10" },
     { name = "altair", specifier = ">=5" },
@@ -279,7 +222,7 @@ requires-dist = [
     { name = "h5py", specifier = ">=3" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", specifier = ">=2,<3" },
-    { name = "md-exafs", specifier = ">=0.3.1" },
+    { name = "md-exafs", specifier = ">=0.3.2" },
     { name = "packaging", specifier = ">=23" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
@@ -1819,7 +1762,7 @@ wheels = [
 
 [[package]]
 name = "md-exafs"
-version = "0.3.1"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ase" },
@@ -1829,9 +1772,9 @@ dependencies = [
     { name = "scipy" },
     { name = "xraylarch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/70/5b05a708c813d8d0ef6977b9e6ce66be3ed99abb0f65798bcd143bd7d97e/md_exafs-0.3.1.tar.gz", hash = "sha256:2cc81735a393afb9f965e2951e05f6ee2eb0f7b51258f2c8d46059284f719fb6", size = 220193, upload-time = "2026-11-30T15:46:41.501Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/84/710f002f961f2993e573ffc87c2be3d63dac8ac9063ca33ab36bc65d3ba4/md_exafs-0.3.2.tar.gz", hash = "sha256:0dd5b4837e0d3aa1e67d10d01c9734cbfe95798f87674b263f9b028e8fa3d779", size = 220851, upload-time = "2026-12-03T13:00:54.529Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/d4/7b00104114714a90165f315e18543abb8faf767aaca48cc081ed09d63a49/md_exafs-0.3.1-py3-none-any.whl", hash = "sha256:74771f4c168eaebcb09513c9940ee963dbc352c65d4da940a78a979cf09ab138", size = 237190, upload-time = "2026-11-30T15:46:39.829Z" },
+    { url = "https://files.pythonhosted.org/packages/94/77/74842657f0d16d68add3e5fc13be2eed4ef9f33911358f0943603ecbb87b/md_exafs-0.3.2-py3-none-any.whl", hash = "sha256:23582e7f7b90d1410f97cd18e6299197f546f9ba6a9d7137c4985e1f2af4049b", size = 237825, upload-time = "2026-12-03T13:00:53.3Z" },
 ]
 
 [[package]]

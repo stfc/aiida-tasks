@@ -7,7 +7,7 @@ pip/uv/venv/brew). Never push to GitHub.
 ## Running things
 
 ```bash
-make build                      # builds aiida-tasks-dev:latest (needs the local plugin checkouts)
+make build                      # builds aiida-tasks-dev:latest from uv.lock
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest pytest -q tests/test_x.py
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest ruff check src tests   # image lacks ruff: uv pip install --system ruff in a throwaway container run
 make openapi                    # regenerates docs/openapi.json; commit it with every API change
@@ -18,7 +18,7 @@ without a rebuild. New entry points, entry-point groups or dependencies need `ma
 machine has 2GiB RAM: unit tests only, with the in-process `aiida_profile` fixture
 (`aiida.tools.pytest_fixtures`, sqlite backend, no broker); start no RabbitMQ or Postgres. The image is
 arm64 on the Mac, and the bundled FEFF binary is x86_64-only, so tests use a fake FEFF script as
-aiida-feff's own tests do (`tests/test_ensemble_run.py` in `/opt/aiida-feff`).
+aiida-feff's own tests do (`tests/test_ensemble_run.py` in the aiida-feff repository).
 
 ## Style
 

@@ -14,34 +14,20 @@ To try it on your own machine (Linux/Docker or macOS/Podman) with a worked demo 
   should parse the same file, but it is not the tested path.
 - At least 8 GB RAM and 20 GB free disk. The AiiDA daemon needs about 4 GB during an ensemble run. Below
   that the kernel kills it, and the only symptom is exit 137.
-- Checkouts next to this repo (paths are set in `deploy/.env`):
-  - `aiida-feff` on the `provenance-chir` branch, with the `agent-api` modules (`FEFF_SRC`, default `../../stfc_aiida-feff`);
-  - `aiida-mlip` 0.5.0 with aiida-core `>=2.8,<3` (`MLIP_SRC`, default `../../aiida-mlip`);
-  - `md-exafs` 0.3.1 or later, which provides `archive_series` for the `exafs-series` view (`MDEXAFS_SRC`,
-    default `../../md-exafs`).
-
-  All are copied into the runtime image. Nothing is installed on the host.
-
-  **These checkouts are interim.** `pyproject.toml` has `[tool.uv.sources]` path entries for the three
-  plugins, at the fixed paths `/opt/aiida-feff`, `/opt/aiida-mlip` and `/opt/md-exafs`, where both
-  Dockerfiles copy them (`--build-context feff`, `mlip`, `mdexafs`). They stay until aiida-mlip 0.6 is released
-  and aiida-feff and md-exafs are released or pushed. Then each becomes a version in `dependencies` or a
-  `git = "...", rev = "..."` source, `uv.lock` is regenerated, and the build contexts go away.
+- No plugin checkouts. aiida-feff, aiida-mlip and md-exafs come from PyPI, at the versions in `uv.lock`.
+  Nothing is installed on the host.
 
 ## The lock and the image digest
 
 `uv.lock` is the single source for the installed environment. Both Dockerfiles run `uv sync --locked` into
-the system Python, so the build fails if `pyproject.toml` or a plugin checkout no longer matches the lock.
+the system Python, so the build fails if `pyproject.toml` no longer matches the lock.
 The service image installs non-editable (`--no-editable`) and the dev image installs editable. Each image
 keeps its copy of the lock at `/etc/aiida-tasks/uv.lock` and sets `AIIDA_TASKS_LOCK_PATH` to it.
 
-Regenerate the lock in a container, with the three checkouts mounted at the `/opt` paths and the repo at `/app`:
+Regenerate the lock in a container, with the repo at `/app`:
 
 ```bash
-podman run --rm -v $PWD:/app \
-  -v <aiida-feff checkout>:/opt/aiida-feff:ro -v <aiida-mlip checkout>:/opt/aiida-mlip:ro \
-  -v <md-exafs checkout>:/opt/md-exafs:ro -w /app python:3.12-slim \
-  sh -c "pip install -q uv && uv lock"
+podman run --rm -v $PWD:/app -w /app python:3.12-slim sh -c "pip install -q uv && uv lock"
 ```
 
 The service and daemon record the image they run in under `AIIDA_TASKS_IMAGE_DIGEST`, which compose passes through
@@ -312,7 +298,6 @@ curl -fsS -H "Authorization: Bearer $AGENT" \
 | Symptom | Cause and fix |
 |---|---|
 | `POSTGRES_PASSWORD must be set` | `deploy/.env` is missing or incomplete. |
-| Build fails with "build context ... not found" | `FEFF_SRC`, `MLIP_SRC` or `MDEXAFS_SRC` in `deploy/.env` does not point at a checkout or a reachable git URL. |
 | `init` exits non-zero | `docker compose ... logs init`. |
 | `permission denied ... docker.sock` in the daemon or service | Set `DOCKER_GID` to the host's docker group (`getent group docker`), then `up -d` again. |
 | Daemon exits with code 137 | Out of memory. Check `free -h` and `docker stats`; the host needs at least 8 GB free. Restart policy brings it back. |

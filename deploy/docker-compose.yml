@@ -21,10 +21,6 @@ x-runtime-build: &runtime-build
   args:
     AIIDA_UID: ${AIIDA_UID:-1000}
     AIIDA_GID: ${AIIDA_GID:-1000}
-  additional_contexts:
-    feff: ${FEFF_SRC:?set FEFF_SRC in deploy/.env}
-    mlip: ${MLIP_SRC:?set MLIP_SRC in deploy/.env}
-    mdexafs: ${MDEXAFS_SRC:?set MDEXAFS_SRC in deploy/.env}
 
 x-work-mount: &work-mount "${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}:${AIIDA_WORK_DIR:-/var/lib/aiida-tasks/work}"
 

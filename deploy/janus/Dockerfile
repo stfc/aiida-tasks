@@ -5,7 +5,7 @@
 # The MACE model file is downloaded by aiida-mlip's ModelData at submit time and shipped in the
 # calculation folder, so no model is baked into this image.
 #
-# Version range: the same as aiida-mlip main's pin (janus-core>=0.9.8,<0.10). md_kwargs become janus
+# Version range: the same as aiida-mlip 0.5.1's pin (janus-core>=0.9.8,<0.10). md_kwargs become janus
 # CLI flags, so keep this range in step with aiida-mlip.
 
 FROM python:3.12-slim

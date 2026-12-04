@@ -143,9 +143,8 @@ image would leave the record describing software the processes did not run on.
 
 It is stored as one `orm.Dict` per distinct record (an `env_hash` extra is the sha256 of its canonical JSON)
 and reused by every process. `uv.lock` is the single source of truth for versions: the images install from it
-with `uv sync --locked`. For now three plugins (aiida-feff, aiida-mlip, md-exafs) are interim path sources in
-`pyproject.toml`, so the lock names no version or revision for them. The environment record's `source_sha256`
-covers their editable source. This goes away when they are released or pinned by revision.
+with `uv sync --locked`, with every plugin from PyPI, so the lock names each plugin's version. `source_sha256`
+only appears for an editable install, such as aiida-tasks itself in the dev image.
 
 ## Sessions and transcripts
 

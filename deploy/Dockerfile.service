@@ -1,10 +1,7 @@
 # Runtime image for the aiida-tasks service, daemon and init job. Used by deploy/docker-compose.yml.
 #
 # Build (the compose file does this; context is the repo root):
-#   docker build --build-context feff=<aiida-feff checkout> \
-#                --build-context mlip=<aiida-mlip checkout> \
-#                --build-context mdexafs=<md-exafs checkout> \
-#                -f deploy/Dockerfile.service -t aiida-tasks-runtime:latest .
+#   docker build -f deploy/Dockerfile.service -t aiida-tasks-runtime:latest .
 #
 # Unlike deploy/Dockerfile (dev, bind-mounted source, [testing] extra), the source is copied in and
 # installed as a normal package, from uv.lock. Nothing here installs torch or mace: MLIP runs in the janus image.
@@ -31,28 +28,20 @@ RUN apt-get update \
 # The docker CLI only. The daemon uses the host engine through /var/run/docker.sock to run the janus image.
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 
-# The environment is installed from uv.lock: the plugins are path sources at /opt/aiida-feff,
-# /opt/aiida-mlip and /opt/md-exafs (interim, see [tool.uv.sources] in pyproject.toml), and the pyfai
-# aarch64 bound is a [tool.uv] constraint recorded in the lock. --no-editable installs them, and
-# aiida-tasks, as regular packages, so the checkouts are deleted afterwards. --inexact keeps uv and pip.
-# The `rest` extra adds `verdi restapi`.
+# The environment is installed from uv.lock, with every plugin from PyPI, and the pyfai aarch64 bound is a
+# [tool.uv] constraint recorded in the lock. --no-editable installs aiida-tasks as a regular package, so
+# the source is deleted afterwards. --inexact keeps uv and pip. The `rest` extra adds `verdi restapi`.
 ENV UV_PROJECT_ENVIRONMENT=/usr/local \
     UV_PYTHON=/usr/local/bin/python \
     UV_PYTHON_DOWNLOADS=never \
     UV_NO_CACHE=1 \
     AIIDA_TASKS_LOCK_PATH=/etc/aiida-tasks/uv.lock
 
-COPY --from=feff . /opt/aiida-feff
-COPY --from=mlip . /opt/aiida-mlip
-COPY --from=mdexafs . /opt/md-exafs
 COPY . /src/aiida-tasks
-RUN rm -rf /opt/aiida-feff/.git /opt/aiida-feff/.venv \
-           /opt/aiida-mlip/.git /opt/aiida-mlip/.venv \
-           /opt/md-exafs/.git /opt/md-exafs/.venv \
-    && cd /src/aiida-tasks \
+RUN cd /src/aiida-tasks \
     && uv sync --locked --inexact --no-editable --extra rest \
     && install -D -m 0644 uv.lock /etc/aiida-tasks/uv.lock \
-    && rm -rf /opt/aiida-feff /opt/aiida-mlip /opt/md-exafs /src/aiida-tasks
+    && rm -rf /src/aiida-tasks
 
 COPY deploy/entrypoint-init.sh deploy/entrypoint-daemon.sh /usr/local/bin/
 COPY deploy/feff8l-wrapper.sh /tmp/feff8l-wrapper.sh

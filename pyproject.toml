@@ -9,11 +9,11 @@ description = "Plan, approve and run AiiDA task chains (MLIP-MD to EXAFS) for LL
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "aiida-core>=2.9,<3",
-    "aiida-feff>=0.1.0a1",
-    "aiida-mlip>=0.5",
+    "aiida-feff>=0.2.0a1",
+    "aiida-mlip==0.5.1",
     "aiida-quantumespresso~=5.1",
     "aiida-shell>=0.9,<0.10",
-    "md-exafs>=0.3.1",
+    "md-exafs>=0.3.2",
     "altair>=5",
     "h5py>=3",
     "pydantic>=2.6",
@@ -72,16 +72,6 @@ constraint-dependencies = [
     "pyfai<2025.2 ; platform_machine == 'aarch64'",
     "xraylarch<2026.3",
 ]
-
-# INTERIM: aiida-feff (branch agent-api-v2, unreleased 0.1.0a1) and aiida-mlip (0.5.0 with a local
-# aiida-core >=2.8,<3 loosening, until 0.6 is released) exist only as local checkouts, so the lock cannot
-# name a version or a git rev. The images copy the checkouts to these fixed paths (deploy/Dockerfile,
-# deploy/Dockerfile.service: --build-context feff/mlip), and `uv lock` runs with the same layout. md-exafs
-# is on PyPI (0.3.1) and resolves from there. Once aiida-mlip 0.6 and aiida-feff are released or pushed,
-# replace each entry by a version in `dependencies` or by `git = "...", rev = "..."`, and re-lock.
-[tool.uv.sources]
-aiida-feff = { path = "/opt/aiida-feff", editable = true }
-aiida-mlip = { path = "/opt/aiida-mlip", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

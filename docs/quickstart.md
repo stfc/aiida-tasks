@@ -19,14 +19,6 @@ For a production-like VM setup, tokens, targets and policy, see `deploy/README.m
 - macOS: the local base image must be arm64, or builds run under emulation and crash. Check with
   `podman image inspect --format '{{.Architecture}}' docker.io/library/python:3.12-slim` (if it says `amd64`, run
   `podman pull --platform linux/arm64 docker.io/library/python:3.12-slim`).
-- Three plugin checkouts, until they are released (see `deploy/README.md`, "Prerequisites"):
-
-  | Plugin | Checkout | Branch |
-  |---|---|---|
-  | aiida-feff | `stfc/aiida-feff` | `provenance-chir` |
-  | aiida-mlip | `stfc/aiida-mlip` | 0.5.0 with aiida-core `>=2.8,<3` |
-  | md-exafs | the md-exafs repo | 0.3.1 or later |
-
 ## 2. Configure
 
 From the repo root:
@@ -39,7 +31,6 @@ mkdir -p "$HOME/aiida-tasks-work"
 Edit `deploy/.env`:
 
 - `POSTGRES_PASSWORD` and `RABBITMQ_PASSWORD`: any random strings.
-- `FEFF_SRC`, `MLIP_SRC`, `MDEXAFS_SRC`: absolute paths to the three checkouts.
 - `AIIDA_WORK_DIR`: the folder you just made, as an absolute path (e.g. `/home/you/aiida-tasks-work`). It must
   be the same path on the host and in the containers, because MD runs in a sibling container that mounts it.
 - `JANUS_CPUS`: cores per MD job, at most what your machine (or Podman VM) has, e.g. `2`.
@@ -66,9 +57,8 @@ the images** (it reads the image digest):
 dc build
 dc --profile build build janus-image
 
-# macOS, Podman (compose cannot use the plugin build contexts without buildx, so build with podman)
-make runtime-image janus-image \
-  FEFF_CTX=/path/to/aiida-feff MLIP_CTX=/path/to/aiida-mlip MDEXAFS_CTX=/path/to/md-exafs
+# macOS, Podman (build with podman through make)
+make runtime-image janus-image
 
 . deploy/quickstart.env.sh       # both: picks up the new image digest
 ```
