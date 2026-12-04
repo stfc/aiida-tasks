@@ -1,7 +1,7 @@
 # aiida-tasks (prototype)
 
-Plan, approve and run AiiDA task chains for LLM agents. Tasks so far: MACE single point, relaxation, MD and
-phonons (`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`, `mlip.phonon.v1`), MD-EXAFS (`exafs.ensemble.v1`, with `exafs.chir.v1` for a stored chi(R) at other Fourier parameters, and `exafs.compare.v1` to fit an ensemble archive to an experimental spectrum)
+Plan, approve and run AiiDA task chains for LLM agents. Tasks so far: MACE single point, relaxation and MD
+(`mlip.singlepoint.v1`, `mlip.relax.v1`, `mlip.md.v1`), MD-EXAFS (`exafs.ensemble.v1`, with `exafs.chir.v1` for a stored chi(R) at other Fourier parameters, and `exafs.compare.v1` to fit an ensemble archive to an experimental spectrum)
 and Quantum ESPRESSO SCF, relax and band structure runs (`dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1`), and operator-registered scripts
 (`script.shell.v1`). Design and the current contract:
 `docs/handoff.md`. What is recorded about a run: `docs/provenance.md`. Contributor rules: `AGENTS.md`.
@@ -13,7 +13,7 @@ To run it locally (Linux with Docker, or macOS with Podman), follow **`docs/quic
 from checkout to a finished, archived MD → EXAFS run. In short:
 
 ```bash
-cp deploy/.env.example deploy/.env      # passwords, plugin checkout paths, work folder
+cp deploy/.env.example deploy/.env      # passwords, work folder
 . deploy/quickstart.env.sh              # defines dc (Docker or Podman); re-source after building
 dc build && dc --profile build build janus-image   # Podman: make runtime-image janus-image
 dc up -d
@@ -94,10 +94,8 @@ transcript and an archive imported into a fresh profile (the `docs/quickstart.md
 
 ## Dependencies
 
-Released versions only, eventually. `uv.lock` is the single source of installed versions, and both images install
-from it. Until aiida-mlip 0.6, aiida-feff and md-exafs are released, they are interim path sources in
-`pyproject.toml`, built from local checkouts (`make build`, `deploy/README.md`), so the lock names no version for
-them. Nothing is installed on the host; everything runs in containers.
+Released versions only. `uv.lock` is the single source of installed versions, and both images install from it,
+with every plugin from PyPI. Nothing is installed on the host; everything runs in containers.
 
 ## Tests
 

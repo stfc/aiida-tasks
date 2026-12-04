@@ -120,13 +120,6 @@ def test_example_policy_matches_the_tasks(policy):
                 allowlisted_fields={"model": "model"},
             ),
             make_task(
-                "mlip.phonon.v1",
-                1,
-                targets=("local",),
-                quantities=("natoms", "calcjobs"),
-                allowlisted_fields={"model": "model"},
-            ),
-            make_task(
                 EXAFS,
                 1,
                 targets=("local", "scarf"),
@@ -379,13 +372,6 @@ def test_problems_empty_when_consistent(policy):
             ),
             make_task(
                 "mlip.relax.v1",
-                1,
-                targets=("local",),
-                quantities=("natoms", "calcjobs"),
-                allowlisted_fields={"model": "model"},
-            ),
-            make_task(
-                "mlip.phonon.v1",
                 1,
                 targets=("local",),
                 quantities=("natoms", "calcjobs"),

@@ -33,7 +33,7 @@ TARGET = _target()
 def test_module_import_loads_no_mlip_runtime():
     code = (
         "import sys, aiida_tasks.tasks.janus_common, aiida_tasks.tasks.mlip_md, "
-        "aiida_tasks.tasks.mlip_phonon, aiida_tasks.tasks.mlip_relax, "
+        "aiida_tasks.tasks.mlip_relax, "
         "aiida_tasks.tasks.mlip_singlepoint;"
         "bad = [n for n in ('torch', 'mace', 'janus_core') if n in sys.modules];"
         "print(bad)"

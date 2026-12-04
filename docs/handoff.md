@@ -1,6 +1,6 @@
 # Handoff: aiida-tasks, a service that plans, approves and runs AiiDA task chains
 
-Status: the kernel, eleven tasks, the EXAFS `series` view, the provenance layer (investigations, sessions, approval nodes, stamps, the environment record), and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `mlip.phonon.v1`, `exafs.ensemble.v1`, `exafs.chir.v1`, `exafs.compare.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, `docs/openapi.json` is the HTTP contract, and `docs/provenance.md` describes what is recorded about a run.
+Status: the kernel, ten tasks, the EXAFS `series` view, the provenance layer (investigations, sessions, approval nodes, stamps, the environment record), and the HTTP, MCP and CLI transports are implemented, and this document describes them as built. The tasks are `mlip.singlepoint.v1`, `mlip.md.v1`, `mlip.relax.v1`, `exafs.ensemble.v1`, `exafs.chir.v1`, `exafs.compare.v1`, `dft.scf.v1`, `dft.relax.v1`, `dft.bands.v1` and `script.shell.v1`. They live in `src/aiida_tasks/tasks/` and are registered through the `aiida_tasks.tasks` entry-point group in `pyproject.toml`. The EXAFS series view is registered through `aiida_tasks.views`. `AGENTS.md` has the working rules, `docs/openapi.json` is the HTTP contract, and `docs/provenance.md` describes what is recorded about a run.
 
 Unit tests cover the kernel and the tasks (an in-process AiiDA profile, no broker, no containers). The stack has not yet been shown end to end on the VM with all the tasks. The QE MPI fix was checked on the VM by running a failed calculation's own input through the daemon (see section 13). A full `dft.scf.v1` plan through the service, and any `script.shell.v1` run, are still to be done by a person (approval).
 
@@ -95,29 +95,21 @@ Quantum ESPRESSO also runs in its own container: a CPU image built from `deploy/
 
 Released versions only. Never pin by git URL; an earlier project found that a git-URL requirement silently replaced released aiida-core with a development build.
 
-`pyproject.toml` asks for `aiida-core>=2.9,<3`, `aiida-feff>=0.1.0a1`, `aiida-mlip>=0.5`, `aiida-quantumespresso~=5.1`, `aiida-shell>=0.9,<0.10`, `md-exafs>=0.3.1`, `mcp>=2,<3`, and pymatgen below 2026. What PyPI holds today, and what each package pins:
+`pyproject.toml` asks for `aiida-core>=2.9,<3`, `aiida-feff>=0.2.0a1`, `aiida-mlip==0.5.1`, `aiida-quantumespresso~=5.1`, `aiida-shell>=0.9,<0.10`, `md-exafs>=0.3.2`, `mcp>=2,<3`, and pymatgen below 2026. What each package pins:
 
-| Package | Latest release | Relevant pins |
+| Package | Locked release | Relevant pins |
 |---|---|---|
 | aiida-core | 2.9.4 | |
-| aiida-mlip | 0.5.0 | `aiida-core~=2.7.4`, `janus-core>=0.8.3,<0.9`, `aiida-workgraph>=0.7.6,<0.8`; extra `aiida-quantumespresso` pins QE `>=4.14,<5` |
-| aiida-mlip `main` | unreleased (the checkout still says 0.5.0) | `aiida-core>=2.8,<3`, `janus-core>=0.9.8,<0.10`, `aiida-workgraph>=0.9,<0.10`; the same QE extra |
-| aiida-feff | 0.1.0a1 | `aiida-core>=2.3,<3`. The `agent-api` modules are not in this release. |
+| aiida-mlip | 0.5.1 | `aiida-core~=2.8`, `janus-core>=0.9.8,<0.10`, `aiida-workgraph>=0.9,<0.10`; extra `aiida-quantumespresso` pins QE `>=4.14,<5` |
+| aiida-feff | 0.2.0a1 | `aiida-core>=2.3,<3`, `md-exafs>=0.3.2,<0.4` |
 | aiida-quantumespresso | 5.1.0 | `aiida-core[atomic-tools]~=2.8` |
 | aiida-shell | 0.9.0 | `aiida-core>=2.6.1,~=2.6` |
-| md-exafs | 0.3.0 | 0.3.1 (`archive_series`) is not released yet |
+| md-exafs | 0.3.2 | |
 | janus-core | 0.9.9 | base install has no torch |
 
 aiida-mlip's QE extra would conflict with QE 5.1. The service never installs that extra, so the conflict does not arise.
 
-The released aiida-mlip cannot run on aiida-core 2.9. Two releases are therefore needed before a clean build, and both are expected:
-
-- aiida-mlip 0.6 from `main`.
-- aiida-feff 0.1.0a2, including the `agent-api` branch.
-
-Until they land, the images are built from local checkouts (`make build`, `deploy/README.md`). After that, pin aiida-core 2.9.x.
-
-`uv.lock` is the single source of truth for installed versions. Both images install from it (`uv sync --locked`), keep a copy at `/etc/aiida-tasks/uv.lock` and point `AIIDA_TASKS_LOCK_PATH` at it, and the environment record (section 4.4) stores its hash. aiida-feff, aiida-mlip and md-exafs are interim path sources in `[tool.uv.sources]` (`/opt/aiida-feff`, `/opt/aiida-mlip`, `/opt/md-exafs`, copied in by the Dockerfiles), because they exist only as local checkouts. The lock therefore names no version or revision for them, and the environment record covers their editable source with a content hash. Each becomes a version or a `git` revision once released, and the lock is regenerated (`deploy/README.md`, "The lock and the image digest").
+`uv.lock` is the single source of truth for installed versions. Both images install from it (`uv sync --locked`), keep a copy at `/etc/aiida-tasks/uv.lock` and point `AIIDA_TASKS_LOCK_PATH` at it, and the environment record (section 4.4) stores its hash. Every plugin comes from PyPI, so the lock names its version (`deploy/README.md`, "The lock and the image digest").
 
 aiida-core 3.x comes later, once aiida-mlip and aiida-feff support it. Write a drain runbook for active processes before upgrading. The ZeroMQ broker arrives with 3.x.
 
@@ -355,7 +347,7 @@ Every headline value is `{"value", "unit", "cite"}` with `cite = "<task_id> [[ai
 
 ### 6.5 The tasks
 
-The four MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and mirror the `dft.*` tasks: the family names the method, the second part what is computed. Each runs one aiida-mlip CalcJob in the janus container behind the `janus` code role, with the model allowlisted (`mace-mp-0-medium`, from `MODEL_REGISTRY`). Headlines that read janus results take the `<arch>_energy`, `<arch>_forces` and `<arch>_stress` keys of `results_dict`, and units follow `dft.relax.v1` (eV, eV/Å, GPa, Å^3).
+The three MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and mirror the `dft.*` tasks: the family names the method, the second part what is computed. Each runs one aiida-mlip CalcJob in the janus container behind the `janus` code role, with the model allowlisted (`mace-mp-0-medium`, from `MODEL_REGISTRY`). Headlines that read janus results take the `<arch>_energy`, `<arch>_forces` and `<arch>_stress` keys of `results_dict`, and units follow `dft.relax.v1` (eV, eV/Å, GPa, Å^3).
 
 **`mlip.singlepoint.v1`** (`mlip_singlepoint.py`). MACE single point through aiida-mlip's `Singlepoint` (`mlip.sp`) CalcJob, the counterpart of `dft.scf.v1`. Target `local` only. Quantities `natoms`, `calcjobs`. Headlines `total_energy`, `max_force` (the largest atomic force) and `pressure` (minus the mean of the stress diagonal; absent when janus computed no stress). Flag `completed`.
 
@@ -370,16 +362,8 @@ The four MLIP tasks are built on `MlipTask` (`janus_common.py`, section 6.6) and
 
 - `structure`: the tagged union in section 9. A later step takes `{step, output: final_structure}`.
 - `relax_type`: `positions_cell` (default; `opt_cell_fully`, janus's `FrechetCellFilter`) or `positions` (fixed cell). The adapter always sets `opt_cell_fully`. For `positions_cell` the predicted structure has no cell.
-- `fmax` (eV/Å, default 0.01) and `steps` (default 500), and model (allowlisted). janus's own default `fmax` of 0.1 is too loose for phonons.
+- `fmax` (eV/Å, default 0.01) and `steps` (default 500), and model (allowlisted).
 - Headlines `total_energy`, `volume`, `max_force` (the largest atomic force of the final structure) and `pressure`. The flag `converged` compares the `Max force` line janus logs, the quantity its optimiser tested and which includes the cell degrees of freedom under `positions_cell`, with `fmax`. It is null when the log has no such line. janus only warns when it stops short of `fmax`, so the flag reads the log; the logged value is in `extra.log_max_force`.
-
-**`mlip.phonon.v1`** (`mlip_phonon.py`). MACE phonons by finite displacements through aiida-mlip's `Phonons` (`mlip.ph`) CalcJob, in the janus container. Target `local` only, role `janus`. Quantities `natoms` (the displaced supercell's atoms, primitive atoms times the supercell's repeat count), `calcjobs`. Outputs include `band_structure`, `force_constants` and `phonon_output`.
-
-- `structure`: the primitive cell. The kernel does not derive a supercell, because janus builds the displaced supercells itself.
-- `supercell: [a, b, c]`, required, with no default. `displacement` in Å (default 0.01), and model (allowlisted).
-- The plugin needs every boolean input set, so the adapter pins them: `bands` on, `dos` and `pdos` off, `symmetrize` off, `no_hdf5` off (force constants go to HDF5, not `results_dict`), and `n_qpoints` 51. The band path is always the automatic one.
-- janus-core writes the band structure as HDF5 (`aiida-auto_bands.hdf5`) with `no_hdf5` off, plain yaml with it on, and compressed yaml in older releases; the headlines read all three by the file's first bytes. aiida-mlip main's parser only looked for the compressed file until the fix that retrieves all three, so a phonon run on an older aiida-mlip ends with exit 11 and no `band_structure`.
-- Headlines `supercell` (the repeats janus used), `min_frequency` (THz) and `imaginary_modes`, the number of band frequencies below -0.1 THz over every q-point and band. A small negative frequency at the zone centre is numerical noise, so the tolerance sits above it. The flag `stable` is true when there are no imaginary modes, and null when the band file is missing.
 
 **`exafs.ensemble.v1`** (`exafs_ensemble.py`). aiida-feff's `feff.ensemble` workchain. Targets `local` and `scarf`, roles `feff` and `python` (optional). Quantities `feff_jobs`, `stored_bytes`, `calcjobs`.
 
@@ -623,7 +607,6 @@ Agent: the eval in section 12.
 
 ## 15. Risks
 
-- The aiida-mlip and aiida-feff releases block a clean build.
 - The janus version in the container can drift from aiida-mlip's. The preflight catches it.
 - aiida-mlip's MD parser has a bug: if the summary YAML fails to parse, it raises `UnboundLocalError` instead of returning an exit code. Report it upstream. Until it is fixed, that failure shows as `excepted`.
 - The MD flags are thin until aiida-mlip provides real ones. An unequilibrated or drifting run will pass the MVP flags. The approval card and `skip_frames` are the only guard.
@@ -633,27 +616,18 @@ Agent: the eval in section 12.
 
 ## 16. Open items
 
-Blocking a clean build:
-
-1. aiida-mlip 0.6 release.
-2. aiida-feff 0.1.0a2 release including `agent-api`.
-3. md-exafs 0.3.1 release (`archive_series`, used by the `series` view). PyPI has 0.3.0. Until then the image is built from the local `series-api` checkout, or a pinned GitHub commit on the VM.
-
-Not blocking:
-
-4. A final name, if `aiida-tasks` does not stick. It appears in the entry-point group, CLI, config path and MCP server name.
-5. Upstream issues: aiida-mlip parser bug, duplicate trajectory output, MD flags; aiida-feff time-based equilibration default and zero-cell check.
-6. Port to aiida-core 3.x.
-7. **Config mount.** The service mounts `aiida_config` read-write, which breaks the rule in section 4.3 (config read-only). The reason: `init-config` writes `plan_db` as `plans.sqlite` under the config directory, and the service writes that file. Moving it needs a decision, because the VM's plan database lives in that volume. Options: a separate state volume, or keeping the database in the config volume and accepting the read-write mount. The daemon also keeps read-write access, to write its heartbeat file.
-8. **SCARF target.** The example config maps only `pw` on `scarf`. `dft.scf.v1` declares only `local`, and the example policy lists only `local` for every task, so no task runs on SCARF yet. `mlip.md.v1` and `exafs.ensemble.v1` declare `scarf`, but need `janus`, `feff` and `python` mapped there too, or proposals on `scarf` fail with `missing_role_code`. Enabling `dft.scf.v1` on SCARF changes its targets, hence its fingerprint.
-9. **`submit_failed` on the first step cannot be retried.** `continue` resubmits a paused step only when an earlier step has finished. When step 0 itself could not be submitted, nothing can be continued, and the guidance says to propose again.
-10. **`script.shell.v1`.** It requires a structure input. Its arguments are bounded in the task (shape only), not by a policy allowlist. `ShellJob` fails the step (exit 410) when the script writes to stderr, so a script that logs there fails. `script@localhost` is a `/bin/echo` placeholder.
-11. **goldilocks system prompt is static.** It is a fixed string in goldilocks's `tool.py` and does not fetch `aiida_tasks_guide`.
-12. **The compose overlay is untested with docker on the VM** since it moved to the goldilocks repository.
-13. **`open` mode is not built.** `policy_mode: open` is rejected at load, and `capabilities` reports `plan` for every transport. Agents propose registered tasks only, and `trust` is always `registered`.
-14. **The goldilocks approver token.** goldilocks keeps reading its approver token from its own file. The service stores only the hash, so the server holds no plaintext token, but an agent running as the same OS user as goldilocks could read that file. Revisit before any hosted or shared use, for example by having the approval card ask the person for the token and keep it in browser memory.
-15. **Session `last_seen`** is updated only by calls that carry a `session_id` (`propose_run`, `create_investigation`, `update_investigation`, `what_changed`, `session_end`). An agent that waits for a long run without polling `what_changed` with its `session_id` can reach `session_idle_timeout` and have its session ended by the reconciler. `what_changed` with that ended session still returns the events (with the `session_ended` event). It can still upload its transcript through `session_end` afterwards, but starts a new session to carry on.
-16. **The interim path sources** for aiida-feff, aiida-mlip and md-exafs in `pyproject.toml` (section 3.3).
+1. A final name, if `aiida-tasks` does not stick. It appears in the entry-point group, CLI, config path and MCP server name.
+2. Upstream issues: aiida-mlip parser bug, duplicate trajectory output, MD flags; aiida-feff time-based equilibration default and zero-cell check.
+3. Port to aiida-core 3.x.
+4. **Config mount.** The service mounts `aiida_config` read-write, which breaks the rule in section 4.3 (config read-only). The reason: `init-config` writes `plan_db` as `plans.sqlite` under the config directory, and the service writes that file. Moving it needs a decision, because the VM's plan database lives in that volume. Options: a separate state volume, or keeping the database in the config volume and accepting the read-write mount. The daemon also keeps read-write access, to write its heartbeat file.
+5. **SCARF target.** The example config maps only `pw` on `scarf`. `dft.scf.v1` declares only `local`, and the example policy lists only `local` for every task, so no task runs on SCARF yet. `mlip.md.v1` and `exafs.ensemble.v1` declare `scarf`, but need `janus`, `feff` and `python` mapped there too, or proposals on `scarf` fail with `missing_role_code`. Enabling `dft.scf.v1` on SCARF changes its targets, hence its fingerprint.
+6. **`submit_failed` on the first step cannot be retried.** `continue` resubmits a paused step only when an earlier step has finished. When step 0 itself could not be submitted, nothing can be continued, and the guidance says to propose again.
+7. **`script.shell.v1`.** It requires a structure input. Its arguments are bounded in the task (shape only), not by a policy allowlist. `ShellJob` fails the step (exit 410) when the script writes to stderr, so a script that logs there fails. `script@localhost` is a `/bin/echo` placeholder.
+8. **goldilocks system prompt is static.** It is a fixed string in goldilocks's `tool.py` and does not fetch `aiida_tasks_guide`.
+9. **The compose overlay is untested with docker on the VM** since it moved to the goldilocks repository.
+10. **`open` mode is not built.** `policy_mode: open` is rejected at load, and `capabilities` reports `plan` for every transport. Agents propose registered tasks only, and `trust` is always `registered`.
+11. **The goldilocks approver token.** goldilocks keeps reading its approver token from its own file. The service stores only the hash, so the server holds no plaintext token, but an agent running as the same OS user as goldilocks could read that file. Revisit before any hosted or shared use, for example by having the approval card ask the person for the token and keep it in browser memory.
+12. **Session `last_seen`** is updated only by calls that carry a `session_id` (`propose_run`, `create_investigation`, `update_investigation`, `what_changed`, `session_end`). An agent that waits for a long run without polling `what_changed` with its `session_id` can reach `session_idle_timeout` and have its session ended by the reconciler. `what_changed` with that ended session still returns the events (with the `session_ended` event). It can still upload its transcript through `session_end` afterwards, but starts a new session to carry on.
 
 Resolved:
 
@@ -679,9 +653,9 @@ Done, as read in the checkout `/Users/jks/orca/goldilocks-agent-aiida-tasks` (br
 
 Still open:
 
-- The system prompt is a static string (section 16, item 11).
+- The system prompt is a static string (section 16, item 8).
 - It was written before investigations, sessions, why notes and `[[aiida:<uuid>]]` citations. It does not yet create an investigation per project, start a session per thread, upload transcripts, or poll `what_changed`.
-- The overlay on the VM (section 16, item 12).
+- The overlay on the VM (section 16, item 9).
 
 ## 18. Relevant code
 
@@ -694,29 +668,28 @@ Still open:
 
 ## 19. Next steps
 
-1. Get the aiida-mlip 0.6, aiida-feff 0.1.0a2 and md-exafs 0.3.1 releases out.
-2. On the VM: remove or recreate the plan database (no migrations; the schema changed), and re-propose any `dft.scf.v1` plans (their fingerprint changed, so old approvals are refused).
-3. Integration test on the VM of all four tasks, with `doctor` clean on every target: MD then EXAFS, MD then `dft.scf.v1` on `final_structure`, and `script.shell.v1` with a vetted script in place of `/bin/echo`.
-4. Verify the goldilocks overlay on the VM with docker, from the goldilocks repository.
-5. Decide the config mount (section 16, item 7).
-6. Build the tool-surface eval. Decide whether goldilocks should build its prompt from `aiida_tasks_guide`.
-7. File the upstream issues in section 16.
-8. More tasks, each one `WorkChainTask` module, one entry point and a `CASES` entry where needed: Hubbard, muon stopping (`dft.relax.v1` and `dft.bands.v1` are done). Enable SCARF once its codes are mapped.
-9. Deferred: a backend abstraction, if a second execution backend appears, and aiida-core 3.x.
+1. On the VM: remove or recreate the plan database (no migrations; the schema changed), and re-propose any `dft.scf.v1` plans (their fingerprint changed, so old approvals are refused).
+2. Integration test on the VM of all four tasks, with `doctor` clean on every target: MD then EXAFS, MD then `dft.scf.v1` on `final_structure`, and `script.shell.v1` with a vetted script in place of `/bin/echo`.
+3. Verify the goldilocks overlay on the VM with docker, from the goldilocks repository.
+4. Decide the config mount (section 16, item 4).
+5. Build the tool-surface eval. Decide whether goldilocks should build its prompt from `aiida_tasks_guide`.
+6. File the upstream issues in section 16.
+7. More tasks, each one `WorkChainTask` module, one entry point and a `CASES` entry where needed: Hubbard, muon stopping (`dft.relax.v1` and `dft.bands.v1` are done). Enable SCARF once its codes are mapped.
+8. Deferred: a backend abstraction, if a second execution backend appears, and aiida-core 3.x.
 
 ## 20. Refactor history
 
 The design above is the result of these stages. Each is in the sections named; this list is only a record.
 
-1. **Kernel and transports.** The kernel with no engine names, `Task` and `View` contracts, plan store, policy with targets and named limits, registry with fingerprints, HTTP, MCP and CLI over one operation table, `step_refs` (was `step_pids`), subclass-aware references, AiiDA-free kernel imports, the `calcjobs` quantity.
-2. **Third task.** `dft.scf.v1` forced six general fixes: scheduler options split from resources, a per-job `omp_threads`, predicted species for chained structures, optional code roles, profile-aware `preflight`, units from the declaration.
-3. **Read-only check, explicit advance, events.** `check` stopped moving plans. `advance` became an operation, and the reconciler advances every 30 s. Plans keep an observed snapshot, and `Execution.observe` writes `state_changed` events to a cursor feed.
-4. **Guidance and wire contract.** Task `usage` and `examples`, `next_actions`, the `aiida_tasks_guide` prompt, enums as `Literal` types, and the committed OpenAPI snapshot.
-5. **Derived structures.** The supercell became the general `derive_structure` hook with `Derivation`, `derive_prediction` and provenance. The plan `structures` entries lost `supercell`.
-6. **Workchain tasks.** `WorkChainTask` and `qe_common`; `dft.scf.v1` ported onto them without a version bump, with its fingerprint changing.
-7. **Dependencies.** aiida-quantumespresso moved from 4.17 to 5.1, and aiida-shell was added.
-8. **Client move.** The goldilocks compose overlay and VM sync script moved to the goldilocks repository, and the deploy README became client-neutral.
-9. **Conformance and scripts.** The conformance suite, and `script.shell.v1` over aiida-shell.
-10. **Views.** The `series` view replaced the fixed series route, `NodeDescriptor.series_url` and `Envelope.extra["series_url"]` and the EXAFS code in the kernel. The earlier `docs/results-series-handoff.md` was folded into section 6.7 and deleted.
-11. **Local QE.** An MPI shim and a CPU QE image (section 13).
-12. **Provenance, Phase 1.** Investigations, sessions with redacted transcripts, `what_changed` and `capabilities`; the stamp set and the environment record on every process; approval nodes, re-approval when a step differs, approver identity, and the hash-only, terminal-only approver token; UUID citations; `clean_workdir` from the target; `exafs.chir.v1` and the stored `chir` output; `uv.lock` (sections 4.2 to 4.6, `docs/provenance.md`).
+0. **Kernel and transports.** The kernel with no engine names, `Task` and `View` contracts, plan store, policy with targets and named limits, registry with fingerprints, HTTP, MCP and CLI over one operation table, `step_refs` (was `step_pids`), subclass-aware references, AiiDA-free kernel imports, the `calcjobs` quantity.
+1. **Third task.** `dft.scf.v1` forced six general fixes: scheduler options split from resources, a per-job `omp_threads`, predicted species for chained structures, optional code roles, profile-aware `preflight`, units from the declaration.
+2. **Read-only check, explicit advance, events.** `check` stopped moving plans. `advance` became an operation, and the reconciler advances every 30 s. Plans keep an observed snapshot, and `Execution.observe` writes `state_changed` events to a cursor feed.
+3. **Guidance and wire contract.** Task `usage` and `examples`, `next_actions`, the `aiida_tasks_guide` prompt, enums as `Literal` types, and the committed OpenAPI snapshot.
+4. **Derived structures.** The supercell became the general `derive_structure` hook with `Derivation`, `derive_prediction` and provenance. The plan `structures` entries lost `supercell`.
+5. **Workchain tasks.** `WorkChainTask` and `qe_common`; `dft.scf.v1` ported onto them without a version bump, with its fingerprint changing.
+6. **Dependencies.** aiida-quantumespresso moved from 4.17 to 5.1, and aiida-shell was added.
+7. **Client move.** The goldilocks compose overlay and VM sync script moved to the goldilocks repository, and the deploy README became client-neutral.
+8. **Conformance and scripts.** The conformance suite, and `script.shell.v1` over aiida-shell.
+9. **Views.** The `series` view replaced the fixed series route, `NodeDescriptor.series_url` and `Envelope.extra["series_url"]` and the EXAFS code in the kernel. The earlier `docs/results-series-handoff.md` was folded into section 6.7 and deleted.
+10. **Local QE.** An MPI shim and a CPU QE image (section 13).
+11. **Provenance, Phase 1.** Investigations, sessions with redacted transcripts, `what_changed` and `capabilities`; the stamp set and the environment record on every process; approval nodes, re-approval when a step differs, approver identity, and the hash-only, terminal-only approver token; UUID citations; `clean_workdir` from the target; `exafs.chir.v1` and the stored `chir` output; `uv.lock` (sections 4.2 to 4.6, `docs/provenance.md`).

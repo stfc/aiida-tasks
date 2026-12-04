@@ -316,7 +316,6 @@ def test_installed_group_loads_the_in_repo_tasks():
         "mlip.singlepoint.v1",
         "mlip.md.v1",
         "mlip.relax.v1",
-        "mlip.phonon.v1",
         "exafs.ensemble.v1",
         "exafs.chir.v1",
         "exafs.compare.v1",

@@ -31,11 +31,6 @@ tasks:
     default_target: local
     limits: {natoms: 300, calcjobs: 1}
     allow: {model: [mace-mp-0-medium]}
-  mlip.phonon.v1@1:
-    targets: [local]
-    default_target: local
-    limits: {natoms: 500, calcjobs: 1}  # natoms is the displaced supercell's atom count
-    allow: {model: [mace-mp-0-medium]}
   exafs.ensemble.v1@1:
     targets: [local]
     default_target: local

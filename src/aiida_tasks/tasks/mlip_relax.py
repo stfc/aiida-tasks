@@ -97,7 +97,7 @@ class MlipRelaxTask(MlipTask):
         "{mp_id}, {cif}, {uuid}, or {step, output} of an earlier StructureData. relax_type is "
         "positions_cell (default: atoms and cell) or positions (fixed cell). fmax is the "
         "convergence threshold on the largest force in eV/Å (default 0.01, tighter than janus's "
-        "own 0.1, which is too loose for phonons); steps is the optimiser step limit (default "
+        "own 0.1); steps is the optimiser step limit (default "
         "500). Headlines: total_energy (eV), volume (Å^3), max_force (the largest atomic force, "
         "eV/Å) and pressure (GPa). Flags: completed, and converged, true when the final force "
         "janus logs is within fmax (janus only warns when it stops short). Outputs: "
