@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--@@CSP@@-->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>aiida-tasks result viewer</title>
+<style>
+/*@@APP_STYLE@@*/
+.fixtures { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.provenance { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin: 0 0 8px; }
+#chart { overflow-x: auto; }
+#chart .vega-embed { display: block; }
+</style>
+<script>
+/*@@APP_BRIDGE@@*/
+</script>
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Result</h1>
+  <span id="meta" class="meta"></span>
+  <button id="back" type="button" hidden>Back</button>
+</header>
+<div id="provenance" class="provenance" hidden></div>
+<div id="fixtures" class="fixtures" hidden></div>
+<div id="notices"></div>
+<div id="status" class="status" role="status">Waiting for the host to send a result&hellip;</div>
+<div id="app"></div>
+<div id="chart" aria-live="polite" hidden></div>
+<div id="card" hidden></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

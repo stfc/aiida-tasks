@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--@@CSP@@-->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>aiida-tasks plot viewer (Vega-Lite)</title>
+<style>
+/*@@APP_STYLE@@*/
+.fixtures { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.provenance { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin: 0 0 8px; }
+#chart { overflow-x: auto; }
+[role=tab][aria-selected=true] { background: var(--accent); color: #fff; border-color: var(--accent); }
+#chart .vega-embed { display: block; }
+</style>
+<script>
+/*@@APP_BRIDGE@@*/
+</script>
+</head>
+<body>
+<header class="top"><h1 id="title">Result view</h1><span id="meta" class="meta"></span></header>
+<div id="fixtures" class="fixtures" hidden></div>
+<div id="notices"></div>
+<div id="provenance" class="provenance" hidden></div>
+<div id="status" class="status" role="status">Waiting for the host to send a view&hellip;</div>
+<div id="chart" aria-live="polite"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

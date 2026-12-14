@@ -1,0 +1,8 @@
+# Headless Chromium + Playwright for the viewer tests. Built and run with podman only.
+FROM docker.io/library/node:24-bookworm-slim
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+WORKDIR /opt/pw
+RUN npm init -y >/dev/null && npm install --save-exact playwright@1.65.1 \
+ && npx playwright install --with-deps chromium \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /work/test

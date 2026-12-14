@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>mock MCP Apps host</title>
+<body style="margin:0;background:#888">
+<iframe id="f" style="width:100%;height:760px;border:0;background:#fff"></iframe>
+<script>
+// Minimal MCP Apps host: answers ui/initialize, then sends tool-input and tool-result with a
+// fixture payload (structuredContent), in the JSON-RPC shape app_bridge.js expects.
+const q = new URLSearchParams(location.search);
+const frame = document.getElementById('f');
+const host = window.__host = { timeOrigin: performance.timeOrigin, initialized: false, sizes: [], toolCalls: [], callLog: [], sentAt: null, onCall: null };
+frame.setAttribute('sandbox', q.get('sandbox') ?? 'allow-scripts allow-same-origin');
+frame.src = q.get('app');
+const post = (msg) => frame.contentWindow.postMessage(Object.assign({ jsonrpc: '2.0' }, msg), '*');
+host.sendPayload = (payload, input) => {
+  if (input) post({ method: 'ui/notifications/tool-input', params: { arguments: input } });
+  host.sentAt = performance.now();
+  host.timeOrigin = performance.timeOrigin;
+  post({ method: 'ui/notifications/tool-result', params: { structuredContent: payload, content: [] } });
+};
+host.sendResult = async (fixture, input) => {
+  const payload = await (await fetch(fixture)).json();
+  host.sendPayload(payload, input);
+};
+window.addEventListener('message', (ev) => {
+  if (ev.source !== frame.contentWindow) return;
+  const m = ev.data;
+  if (!m || m.jsonrpc !== '2.0') return;
+  if (m.method === 'ui/initialize') {
+    post({ id: m.id, result: { protocolVersion: '2026-01-26', hostInfo: { name: 'mock', version: '0' },
+      hostCapabilities: {}, hostContext: { theme: q.get('theme') || 'light' } } });
+  } else if (m.method === 'ui/notifications/initialized') {
+    host.initialized = true;
+    if (q.get('fixture')) host.sendResult(q.get('fixture'), q.get('input') ? JSON.parse(q.get('input')) : null);
+  } else if (m.method === 'ui/notifications/size-changed') {
+    host.sizes.push(m.params.height);
+    frame.style.height = Math.min(m.params.height, 4000) + 'px';
+  } else if (m.id !== undefined && m.method) {
+    host.toolCalls.push(m.method);
+    host.callLog.push({ method: m.method, params: m.params });
+    if (typeof host.onCall === 'function') {
+      Promise.resolve(host.onCall(m)).then((reply) => {
+        if (reply && reply.error) post({ id: m.id, error: reply.error });
+        else post({ id: m.id, result: reply });
+      }).catch((err) => {
+        post({ id: m.id, error: { code: -32000, message: String(err && err.message || err) } });
+      });
+    } else {
+      post({ id: m.id, error: { code: -32601, message: 'not implemented in mock host' } });
+    }
+  }
+});
+</script>

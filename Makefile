@@ -12,7 +12,7 @@ AIIDA_UID ?= $(or $(call envval,AIIDA_UID),1000)
 AIIDA_GID ?= $(or $(call envval,AIIDA_GID),1000)
 JANUS_IMAGE ?= aiida-tasks-janus:latest
 
-.PHONY: build test openapi runtime-image janus-image
+.PHONY: build test openapi viewers runtime-image janus-image
 
 # The compose stack's images. Compose cannot use build contexts without buildx under Podman, so build with the engine.
 runtime-image:
@@ -31,3 +31,9 @@ test:
 
 openapi:
 	$(ENGINE) run --rm -v $(CURDIR):/app $(IMAGE) aiida-tasks openapi --output docs/openapi.json
+
+viewers:
+	./viewers/build.sh plot lean
+	cp viewers/dist/plot.lean.html src/aiida_tasks/transports/plot_viewer.html
+	./viewers/build.sh structure-trajectory lean
+	cp viewers/dist/structure-trajectory.lean.html src/aiida_tasks/transports/structure_viewer.html

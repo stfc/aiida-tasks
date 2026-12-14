@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>CSP probe</title>
+<script>
+// Parse-time inline script: CDP-evaluated code is exempt from CSP, a page's own script is not.
+window.__probe = {};
+try { new Function('return 1')(); window.__probe.new_function = 'ALLOWED'; } catch (e) { window.__probe.new_function = 'blocked'; }
+try { eval('1'); window.__probe.eval = 'ALLOWED'; } catch (e) { window.__probe.eval = 'blocked'; }
+WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(
+  () => { window.__probe.wasm = 'ALLOWED'; }, () => { window.__probe.wasm = 'blocked'; });
+try { new Worker(URL.createObjectURL(new Blob(['1'], { type: 'text/javascript' }))); window.__probe.blob_worker = 'constructed (may still fail async)'; } catch (e) { window.__probe.blob_worker = 'blocked'; }
+</script>
