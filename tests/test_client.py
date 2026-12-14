@@ -153,7 +153,11 @@ def test_search_tasks_returns_task_info(agent, core):
     tasks = agent.search_tasks("md")
     assert all(isinstance(task, TaskInfo) for task in tasks)
     assert tasks[0].id == "mlip.md.v1"
-    assert core.calls[-1][1] == ("md",)
+    assert core.calls[-1] == ("search_tasks", ("md",), {"detail": "summary"})
+
+    full = agent.search_tasks("md", detail="full")
+    assert full[0].input_schema == {}
+    assert core.calls[-1] == ("search_tasks", ("md",), {"detail": "full"})
 
 
 def test_propose_run_sends_plan_and_returns_proposal(agent, core):
@@ -164,7 +168,7 @@ def test_propose_run_sends_plan_and_returns_proposal(agent, core):
     assert core.calls[-1][1] == (plan,)
 
 
-def test_check_and_get_proposal_return_their_models(agent):
+def test_check_and_get_proposal_return_their_models(agent, core):
     check = agent.check(PLAN_ID)
     assert isinstance(check, CheckResponse)
     assert check.state == "awaiting_approval"
@@ -172,16 +176,32 @@ def test_check_and_get_proposal_return_their_models(agent):
     proposal = agent.get_proposal(PLAN_ID)
     assert isinstance(proposal, ProposeResponse)
     assert proposal.steps[0].inputs == {"steps": 100, "supercell": [1, 1, 1]}
+    assert core.calls[-1] == ("get_proposal", (PLAN_ID,), {"include_cifs": False})
+
+    agent.get_proposal(PLAN_ID, include_cifs=True)
+    assert core.calls[-1] == ("get_proposal", (PLAN_ID,), {"include_cifs": True})
 
 
 def test_list_chains_sends_filters(agent, core):
-    chains = agent.list_chains(states=["running", "paused"], task_id="mlip.md.v1", active=True)
+    chains = agent.list_chains(
+        states=["running", "paused"],
+        task_id="mlip.md.v1",
+        active=True,
+        investigation="test-investigation",
+        element="Cu",
+        query="smoke",
+        limit=10,
+    )
     assert all(isinstance(chain, ChainSummary) for chain in chains)
     assert core.calls[-1][2] == {
         "states": ["running", "paused"],
         "task_id": "mlip.md.v1",
         "since": None,
         "active": True,
+        "investigation": "test-investigation",
+        "element": "Cu",
+        "query": "smoke",
+        "limit": 10,
     }
 
 

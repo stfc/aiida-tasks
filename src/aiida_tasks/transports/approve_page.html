@@ -385,7 +385,7 @@
     setMessage("Loading plan...");
     try {
       const [loadedProposal, loadedCheck, capabilities] = await Promise.all([
-        api("GET", planRoute + "/proposal"),
+        api("GET", planRoute + "/proposal?include_cifs=true"),
         api("GET", planRoute),
         api("GET", "/capabilities").catch(() => null),
       ]);

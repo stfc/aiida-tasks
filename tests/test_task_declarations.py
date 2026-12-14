@@ -68,8 +68,11 @@ def test_search_tasks_exposes_usage_and_examples(tmp_path, aiida_profile):
     )
     harness = build_harness(tmp_path, [documented])
     try:
-        (info,) = harness.api.search_tasks()
+        (summary,) = harness.api.search_tasks()
+        (full,) = harness.api.search_tasks(detail="full")
     finally:
         close_harness(harness)
-    assert info.usage == "Adds one to the value."
-    assert info.examples == [DEMO_EXAMPLE]
+    assert (summary.usage, summary.examples, summary.input_schema) == (None, None, None)
+    assert full.usage == "Adds one to the value."
+    assert full.examples == [DEMO_EXAMPLE]
+    assert full.input_schema is not None

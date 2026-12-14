@@ -43,6 +43,7 @@ canvas:focus-visible, summary:focus-visible, a:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 a { color: var(--accent); }
+a.btn, a.chip { text-decoration: none; }
 .notice { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; font-size: 12px; }
 .notice.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .notice.err { background: var(--err-bg); color: var(--err-fg); }

@@ -4,8 +4,23 @@
 #   podman build -f deploy/Dockerfile -t aiida-tasks-dev:latest .
 #
 # At runtime the host repo is bind-mounted over /app; the editable install
-# of /app keeps resolving to the mounted source. The environment is installed from uv.lock, and a copy
-# of the lock stays at /etc/aiida-tasks/uv.lock (AIIDA_TASKS_LOCK_PATH).
+# of /app keeps resolving to the mounted source (run `make viewers` once on a fresh checkout so
+# the gitignored viewer bundles exist on the host too). The environment is installed from uv.lock,
+# and a copy of the lock stays at /etc/aiida-tasks/uv.lock (AIIDA_TASKS_LOCK_PATH).
+
+FROM docker.io/library/node:24-bookworm-slim AS viewers
+WORKDIR /build
+COPY viewers/plot/package.json viewers/plot/package-lock.json /build/plot/
+COPY viewers/structure-trajectory/package.json viewers/structure-trajectory/package-lock.json /build/structure-trajectory/
+RUN cd /build/plot && npm ci --no-audit --no-fund \
+    && cd /build/structure-trajectory && npm ci --no-audit --no-fund
+COPY viewers/shared /build/shared
+COPY src/aiida_tasks/transports/app_bridge.js src/aiida_tasks/transports/app_common.css /build/shared/
+COPY viewers/plot /build/plot
+COPY viewers/structure-trajectory /build/structure-trajectory
+ENV VIEWER_LEAN=1
+RUN cd /build/plot && npx vite build \
+    && cd /build/structure-trajectory && npx vite build
 
 FROM python:3.12-slim
 
@@ -42,5 +57,7 @@ RUN LARCH_BIN="$(python -c 'import larch, os; print(os.path.join(os.path.dirname
     && rm /tmp/feff8l-wrapper.sh
 
 COPY . /app
+COPY --from=viewers /build/plot/dist/index.html /app/src/aiida_tasks/transports/plot_viewer.html
+COPY --from=viewers /build/structure-trajectory/dist/index.html /app/src/aiida_tasks/transports/structure_viewer.html
 RUN uv sync --locked --inexact --extra testing \
     && install -D -m 0644 /app/uv.lock /etc/aiida-tasks/uv.lock

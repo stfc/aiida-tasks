@@ -5,7 +5,7 @@ import re
 import anyio
 import pytest
 from mcp import Client
-from test_mcp import PLAN_ID, SESSION_ID, TOOL_NAMES, FakeBackend
+from test_mcp import PLAN_ID, SESSION_ID, TOOL_NAMES, ApprovingBackend, FakeBackend
 
 from aiida_tasks.transports.mcp import build_mcp
 from aiida_tasks.transports.mcp_apps import (
@@ -28,10 +28,14 @@ PAGES = {
 }
 BINDINGS = {
     "get_view": PLOT_VIEWER_URI,
+    "propose_run": WORKFLOW_VIEWER_URI,
     "check": WORKFLOW_VIEWER_URI,
     "get_proposal": WORKFLOW_VIEWER_URI,
     "get_result": STRUCTURE_VIEWER_URI,
 }
+APP_ONLY_BINDINGS = {"approve_from_app": WORKFLOW_VIEWER_URI}
+BUNDLED = {PLOT_VIEWER_URI, STRUCTURE_VIEWER_URI}
+MAX_PERSISTED_APP_BYTES = 4 * 1024 * 1024
 
 
 def _run(body, backend: FakeBackend | None = None):
@@ -54,6 +58,28 @@ def test_only_the_viewed_tools_are_bound_to_a_viewer():
         if tool.meta and "ui" in tool.meta
     }
     assert bound == BINDINGS
+
+
+def test_the_approval_tool_is_bound_to_the_workflow_viewer_for_the_app_only():
+    async def body(client):
+        return (await client.list_tools()).tools
+
+    tools = _run(body, ApprovingBackend())
+    app_only = {
+        tool.name: tool.meta["ui"]["resourceUri"]
+        for tool in tools
+        if tool.meta and tool.meta["ui"].get("visibility") == ["app"]
+    }
+    assert app_only == APP_ONLY_BINDINGS
+    assert {tool.name for tool in tools} == TOOL_NAMES | set(APP_ONLY_BINDINGS)
+
+
+def test_the_workflow_viewer_has_an_inline_approval_form():
+    html = load_workflow_viewer_html()
+    assert "approve_from_app" in html
+    assert "Approve & Run" in html
+    assert "Open approval page" in html
+    assert 'Type "approve" or' in html
 
 
 def test_every_viewer_is_a_default_deny_app_resource():
@@ -91,7 +117,8 @@ def test_each_page_is_self_contained_and_speaks_the_apps_protocol(uri):
     assert not re.search(r"<(script|link|img|iframe)\b[^>]*\b(src|href)=[\"']?(https?:)?//", html)
     assert "@import" not in html
     assert "url(http" not in html
-    assert not re.search(r"(fetch|XMLHttpRequest|WebSocket|importScripts)\(", html)
+    if uri not in BUNDLED:
+        assert not re.search(r"(fetch|XMLHttpRequest|WebSocket|importScripts)\(", html)
     assert len(re.findall(r"<script\b", html)) == len(re.findall(r"</script>", html))
 
 
@@ -102,29 +129,36 @@ def test_the_pages_call_the_tools_they_are_built_around():
         load_structure_viewer_html(),
         load_notebook_viewer_html(),
     )
-    assert "get_view" in plot
     assert "check" in flow and "get_proposal" in flow and "get_result" in flow
     assert "get_result" in struct and "get_view" in struct
     assert "get_result" in note and "notebook_diff" in note
-    for html in (flow, struct, note):
+    for html in (plot, flow, struct, note):
         assert "[[aiida:" in html
 
 
-def test_the_plot_viewer_marks_displayed_series_as_not_citable():
+@pytest.mark.parametrize("uri", sorted(BUNDLED))
+def test_the_bundled_viewers_stay_under_the_persisted_app_cap(uri):
+    assert len(PAGES[uri]().encode("utf-8")) < MAX_PERSISTED_APP_BYTES
+
+
+def test_the_plot_viewer_bundles_vega_embed_and_marks_series_as_not_citable():
     html = load_plot_viewer_html()
-    assert "Display-only preview" in html
-    assert "Not citable" in html
-    assert "[[aiida:&lt;uuid&gt;]]" in html
+    assert "vega-embed" in html
+    assert "AppKit" in html
+    assert "Display only, not citable" in html
     assert "display_only" in html
+    assert "[[aiida:<uuid>]]" in html
+    assert "matterviz" not in html
 
 
-def test_the_plot_viewer_stores_a_chi_r_only_through_a_proposed_exafs_chir_step():
-    html = load_plot_viewer_html()
-    assert "Store this chi(R)" in html
-    assert "exafs.chir.v1" in html
-    assert "propose_run" in html
-    assert "list_investigations" in html
-    assert "citable" in html and "a person approves" in html
+def test_the_structure_viewer_bundles_matterviz_and_the_node_card_fallback():
+    html = load_structure_viewer_html()
+    assert "matterviz" in html
+    assert "nodeCard" in html and "AppKit" in html
+    assert "ui/open-link" in html
+    assert "Trajectory too large" in html
+    assert "vega-embed" not in html
+    assert "PhononModeExplorer" not in html
 
 
 def test_the_notebook_viewer_is_registered_with_no_bound_tool():

@@ -19,9 +19,10 @@ LIFECYCLE: tuple[str, ...] = (
     "create_investigation (or choose one with list_investigations), then session_start to get "
     "a session_id. Pass the session_id to propose_run, and end with session_end, uploading "
     "your transcript.",
-    "1. search_tasks lists the tasks with their version, targets, unavailable targets, "
-    "input_schema, usage and examples. Build each step from them, and never use a target "
-    "that is listed as unavailable.",
+    "1. search_tasks lists the tasks (summary by default: id, version, description, targets, "
+    "unavailable targets and outputs). Call search_tasks with query and detail='full' to read "
+    "each task's input_schema, usage and examples. Build each step from them, and never use a "
+    "target that is listed as unavailable.",
     "2. propose_run validates the plan and stores it. It submits nothing. Name the investigation "
     "and your session_id, and give every step a note saying why it is run and why its inputs are "
     "set as they are. The reply has the plan_id, the resolved steps with their predicted "
@@ -263,7 +264,7 @@ def render_guide(tasks: Sequence[TaskInfo]) -> str:
             parts.append(f"Unavailable on {target}: {reason}.")
         if task.usage:
             parts.append(f"Usage: {task.usage}")
-        for example in task.examples:
+        for example in task.examples or ():
             parts.append("Example:\n```json\n" + json.dumps(example) + "\n```")
     return "\n\n".join(parts) + "\n"
 

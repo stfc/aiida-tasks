@@ -11,7 +11,7 @@ from collections.abc import Callable
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import Body, Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -27,6 +27,7 @@ from aiida_tasks.models import (
     APPROVED_VIA_CLI,
     APPROVED_VIA_HTTP,
     APPROVED_VIA_PAGE,
+    CHAINS_DEFAULT_LIMIT,
     CLIENT_HEADER,
     EVENTS_DEFAULT_LIMIT,
     ApproveRequest,
@@ -45,6 +46,7 @@ from aiida_tasks.models import (
     PlanSpec,
     PlanState,
     ProposeResponse,
+    SearchTasksRequest,
     Session,
     SessionEnd,
     SessionStart,
@@ -53,6 +55,14 @@ from aiida_tasks.models import (
     WhatChanged,
 )
 from aiida_tasks.ops import Operation, by_name
+from aiida_tasks.transports.mcp_apps import (
+    VIEWER_CSP,
+    inject_standalone_data,
+    load_plot_viewer_html,
+    load_structure_viewer_html,
+    load_workflow_viewer_html,
+    verify_view_sig,
+)
 
 if TYPE_CHECKING:
     from aiida_tasks.api import AiidaTasks
@@ -64,6 +74,8 @@ APPROVE_PAGE_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+# Views that the structure viewer page renders rather than the plot viewer.
+STRUCTURE_VIEW_NAMES = frozenset({"structure", "trajectory"})
 # FastAPI's own documentation routes; they are not operations.
 DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
 
@@ -74,11 +86,20 @@ def openapi_document() -> dict[str, Any]:
     return create_app(cast("AiidaTasks", None), cast(Tokens, None)).openapi()
 
 
-def create_app(core: AiidaTasks, tokens: Tokens, verifier: OAuthVerifier | None = None) -> FastAPI:
+def create_app(
+    core: AiidaTasks,
+    tokens: Tokens,
+    verifier: OAuthVerifier | None = None,
+    view_secret: bytes | None = None,
+) -> FastAPI:
     """Build the HTTP app. Endpoints are sync because the API blocks on the AiiDA worker.
 
     With a `verifier`, OAuth JWTs are accepted (and the static tokens too when it allows them).
     An approval or continue by an OAuth principal is recorded under its verified subject.
+
+    With a `view_secret`, the read-only viewer pages `/ui/*` are served. They take no bearer
+    token: each URL carries an expiry and an HMAC signature (`sign_view_url`) that covers its
+    path and query, so a link works for whoever holds it until it expires.
     """
     app = FastAPI(title="aiida-tasks", version="0.0.1")
     approve_page = (
@@ -168,9 +189,13 @@ def create_app(core: AiidaTasks, tokens: Tokens, verifier: OAuthVerifier | None 
     def approval_page() -> HTMLResponse:
         return HTMLResponse(approve_page, headers={"Content-Security-Policy": APPROVE_PAGE_CSP})
 
+    if view_secret is not None:
+        _add_viewer_routes(app, core, view_secret)
+
     @route("search_tasks", response_model=list[TaskInfo])
-    def search_tasks(query: str | None = Body(default=None, embed=True)) -> list[TaskInfo]:
-        return core.search_tasks(query)
+    def search_tasks(body: SearchTasksRequest | None = None) -> list[TaskInfo]:
+        request = body or SearchTasksRequest()
+        return core.search_tasks(request.query, detail=request.detail)
 
     @route("propose_run", response_model=ProposeResponse)
     def propose_run(plan: PlanSpec) -> ProposeResponse:
@@ -182,16 +207,29 @@ def create_app(core: AiidaTasks, tokens: Tokens, verifier: OAuthVerifier | None 
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
+        investigation: str | None = None,
+        element: str | None = None,
+        query: str | None = None,
+        limit: int = CHAINS_DEFAULT_LIMIT,
     ) -> list[ChainSummary]:
-        return core.list_chains(states=states, task_id=task_id, since=since, active=active)
+        return core.list_chains(
+            states=states,
+            task_id=task_id,
+            since=since,
+            active=active,
+            investigation=investigation,
+            element=element,
+            query=query,
+            limit=limit,
+        )
 
     @route("check", response_model=CheckResponse)
     def check(plan_id: str) -> CheckResponse:
         return core.check(plan_id)
 
     @route("get_proposal", response_model=ProposeResponse)
-    def get_proposal(plan_id: str) -> ProposeResponse:
-        return core.get_proposal(plan_id)
+    def get_proposal(plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        return core.get_proposal(plan_id, include_cifs=include_cifs)
 
     @route("advance", response_model=CheckResponse)
     def advance(plan_id: str) -> CheckResponse:
@@ -290,6 +328,87 @@ def create_app(core: AiidaTasks, tokens: Tokens, verifier: OAuthVerifier | None 
         return core.stop(plan_id)
 
     return app
+
+
+def _add_viewer_routes(app: FastAPI, core: AiidaTasks, secret: bytes) -> None:
+    def page(
+        request: Request,
+        html_of: Callable[[Any], str],
+        payload_of: Callable[[dict[str, str]], Any],
+    ) -> Any:
+        """The page `html_of(payload)` with the payload embedded, for a valid signature."""
+        query = dict(request.query_params)
+        if not verify_view_sig(
+            request.url.path,
+            secret,
+            exp=query.pop("exp", None),
+            sig=query.pop("sig", None),
+            query=query,
+        ):
+            return _error_response(
+                403,
+                [
+                    Issue(
+                        code="invalid_signature",
+                        message="the link is invalid or has expired",
+                        hint="ask for a new link",
+                    )
+                ],
+            )
+        params = {k: v for k, v in query.items() if v}
+        payload = payload_of(params)
+        return HTMLResponse(
+            inject_standalone_data(html_of(payload), payload),
+            headers={"Content-Security-Policy": VIEWER_CSP, "Cache-Control": "no-store"},
+        )
+
+    @app.get("/ui/plans/{plan_id}", response_class=HTMLResponse, include_in_schema=False)
+    def plan_page(plan_id: str, request: Request) -> Any:
+        def payload(params: dict[str, str]) -> Any:
+            read = core.get_proposal if params.get("kind") == "proposal" else core.check
+            return read(plan_id).model_dump(mode="json")
+
+        return page(request, lambda _: load_workflow_viewer_html(), payload)
+
+    @app.get("/ui/results/{uuid}", response_class=HTMLResponse, include_in_schema=False)
+    def result_page(uuid: str, request: Request) -> Any:
+        return page(
+            request,
+            lambda _: load_structure_viewer_html(),
+            lambda params: _result_viewer_payload(core, uuid),
+        )
+
+    @app.get("/ui/views/{uuid}/{view_name}", response_class=HTMLResponse, include_in_schema=False)
+    def view_page(uuid: str, view_name: str, request: Request) -> Any:
+        def html_of(view: dict[str, Any]) -> str:
+            if (
+                view_name in STRUCTURE_VIEW_NAMES
+                or "structure" in view
+                or "trajectory" in view
+                or view.get("too_large") is True
+            ):
+                return load_structure_viewer_html()
+            return load_plot_viewer_html()
+
+        return page(request, html_of, lambda params: core.get_view(uuid, view_name, params or None))
+
+
+def _result_viewer_payload(core: AiidaTasks, uuid: str) -> dict[str, Any]:
+    """Result descriptor/envelope with its structure or trajectory view merged in, matching MCP
+    `get_result`, so standalone `/ui/results/{uuid}` pages carry drawable atoms."""
+    result = core.get_result(uuid).model_dump(mode="json")
+    name = next(
+        (ref["name"] for ref in result.get("views", []) if ref["name"] in STRUCTURE_VIEW_NAMES),
+        None,
+    )
+    if name is None:
+        return result
+    try:
+        view = core.get_view(uuid, name, None)
+    except TaskError:
+        return result
+    drawn = {key: value for key, value in view.items() if key != "summary"}
+    return {**result, **drawn}
 
 
 def _approver_name(http_request: Request, requested: str) -> str:

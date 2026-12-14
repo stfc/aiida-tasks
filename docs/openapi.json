@@ -16,23 +16,6 @@
         "title": "ApproveRequest",
         "type": "object"
       },
-      "Body_search_tasks_search_tasks_post": {
-        "properties": {
-          "query": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Query"
-          }
-        },
-        "title": "Body_search_tasks_search_tasks_post",
-        "type": "object"
-      },
       "Capabilities": {
         "additionalProperties": false,
         "properties": {
@@ -88,6 +71,17 @@
             "title": "Created",
             "type": "string"
           },
+          "formulas": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Formulas",
+            "type": "array"
+          },
+          "investigation": {
+            "title": "Investigation",
+            "type": "string"
+          },
           "plan_id": {
             "title": "Plan Id",
             "type": "string"
@@ -128,6 +122,7 @@
           "plan_id",
           "state",
           "created",
+          "investigation",
           "task_ids",
           "correlation_id"
         ],
@@ -990,6 +985,33 @@
         "title": "ResolvedStep",
         "type": "object"
       },
+      "SearchTasksRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "default": "summary",
+            "enum": [
+              "summary",
+              "full"
+            ],
+            "title": "Detail",
+            "type": "string"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          }
+        },
+        "title": "SearchTasksRequest",
+        "type": "object"
+      },
       "Session": {
         "additionalProperties": false,
         "properties": {
@@ -1309,6 +1331,17 @@
             "title": "State",
             "type": "string"
           },
+          "structure_uuid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Structure Uuid"
+          },
           "task_id": {
             "title": "Task Id",
             "type": "string"
@@ -1330,12 +1363,19 @@
             "type": "string"
           },
           "examples": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Examples",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Examples"
           },
           "fingerprint": {
             "title": "Fingerprint",
@@ -1346,9 +1386,16 @@
             "type": "string"
           },
           "input_schema": {
-            "additionalProperties": true,
-            "title": "Input Schema",
-            "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Schema"
           },
           "outputs": {
             "additionalProperties": {
@@ -1372,9 +1419,15 @@
             "type": "object"
           },
           "usage": {
-            "default": "",
-            "title": "Usage",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage"
           },
           "version": {
             "title": "Version",
@@ -1387,7 +1440,6 @@
           "description",
           "fingerprint",
           "targets",
-          "input_schema",
           "outputs"
         ],
         "title": "TaskInfo",
@@ -2039,6 +2091,64 @@
             }
           },
           {
+            "in": "query",
+            "name": "investigation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Investigation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "element",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Element"
+            }
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -2459,6 +2569,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "include_cifs",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Cifs",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -2766,7 +2886,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Body_search_tasks_search_tasks_post"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SearchTasksRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
           }

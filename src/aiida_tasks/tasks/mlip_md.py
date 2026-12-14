@@ -177,6 +177,18 @@ class MlipMdTask(MlipTask):
                 "steps": 1000,
             },
         },
+        {
+            "task_id": "mlip.md.v1",
+            "version": 1,
+            "inputs": {
+                "structure": {"mp_id": "mp-13"},
+                "supercell": [2, 2, 2],
+                "ensemble": "nvt",
+                "temperature": 300,
+                "steps": 300,
+                "traj_every": 30,
+            },
+        },
     )
 
     @classmethod

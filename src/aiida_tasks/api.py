@@ -9,6 +9,7 @@ result reads to `Results`.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -19,6 +20,8 @@ from aiida_tasks.config import Settings
 from aiida_tasks.models import (
     ACTIVE_PLAN_STATES,
     APPROVED_VIA_HTTP,
+    CHAINS_DEFAULT_LIMIT,
+    CHAINS_MAX_LIMIT,
     DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
@@ -39,6 +42,7 @@ from aiida_tasks.models import (
     ResolvedStep,
     Session,
     SessionStart,
+    TaskDetail,
     TaskError,
     TaskInfo,
     WhatChanged,
@@ -119,14 +123,16 @@ class AiidaTasks:
 
     # ---- tasks and proposals ----------------------------------------------------------
 
-    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
-        return self.worker.run(self.planner.search, query)
+    def search_tasks(
+        self, query: str | None = None, detail: TaskDetail = "summary"
+    ) -> list[TaskInfo]:
+        return self.worker.run(self.planner.search, query, detail)
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse:
         return self.worker.run(self._propose, plan)
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse:
-        return self.worker.run(self._get_proposal, plan_id)
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        return self.worker.run(self._get_proposal, plan_id, include_cifs)
 
     def approve(
         self,
@@ -174,8 +180,14 @@ class AiidaTasks:
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
+        investigation: str | None = None,
+        element: str | None = None,
+        query: str | None = None,
+        limit: int = CHAINS_DEFAULT_LIMIT,
     ) -> list[ChainSummary]:
-        return self.worker.run(self._list_chains, states, task_id, since, active)
+        return self.worker.run(
+            self._list_chains, states, task_id, since, active, investigation, element, query, limit
+        )
 
     def reconcile(self) -> dict[str, Any]:
         return self.worker.run(self._reconcile)
@@ -289,21 +301,27 @@ class AiidaTasks:
             sessions.touch(session)
         return self._proposal_view(self._plan(plan_id))
 
-    def _get_proposal(self, plan_id: str) -> ProposeResponse:
-        return self._proposal_view(self._plan(plan_id))
+    def _get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        return self._proposal_view(self._plan(plan_id), include_cifs=include_cifs)
 
-    def _proposal_view(self, plan: PlanRecord) -> ProposeResponse:
+    def _proposal_view(self, plan: PlanRecord, *, include_cifs: bool = False) -> ProposeResponse:
         structure = None
         for key, entry in plan.structures.items():
             if entry["summary"] is not None:
                 structure = {"step": int(key), **entry["summary"]}
                 break
         approve_base = self.settings.approve_base_url or self.settings.base_url
+        steps = [
+            ResolvedStep.model_validate(
+                r if include_cifs else _redacted_step(r, plan.structures)
+            )
+            for r in plan.resolved
+        ]
         return ProposeResponse(
             plan_id=plan.plan_id,
             approve_url=f"{approve_base.rstrip('/')}/approve/{plan.plan_id}",
             state=plan.state,
-            steps=[ResolvedStep.model_validate(r) for r in plan.resolved],
+            steps=steps,
             structure=structure,
             policy=self.policy.describe(),
             taskset_hash=plan.taskset_hash,
@@ -490,21 +508,56 @@ class AiidaTasks:
         task_id: str | None,
         since: str | None,
         active: bool,
+        investigation: str | None,
+        element: str | None,
+        query: str | None,
+        limit: int,
     ) -> list[ChainSummary]:
+        if not 1 <= limit <= CHAINS_MAX_LIMIT:
+            raise TaskError(
+                [
+                    Issue(
+                        code="invalid_limit",
+                        message=f"limit must be between 1 and {CHAINS_MAX_LIMIT}",
+                        field="limit",
+                    )
+                ],
+                status=422,
+            )
         if active:
             wanted = states if states is not None else list(ACTIVE_PLAN_STATES)
             states = [s for s in wanted if s in ACTIVE_PLAN_STATES]
-        return [
-            ChainSummary(
-                plan_id=p.plan_id,
-                state=p.state,
-                created=p.created,
-                task_ids=[s["task_id"] for s in p.spec["steps"]],
-                correlation_id=p.correlation_id,
-                superseded_by=p.superseded_by,
+        target_element = element.strip().lower() if element and element.strip() else None
+        needle = query.strip().lower() if query and query.strip() else None
+        out: list[ChainSummary] = []
+        for p in self.plans.list(
+            states=states,
+            task_id=task_id,
+            since=since,
+            investigation=investigation,
+            newest_first=True,
+        ):
+            formulas = _plan_formulas(p)
+            if target_element is not None and not _matches_element(formulas, target_element):
+                continue
+            task_ids = [s["task_id"] for s in p.spec["steps"]]
+            if needle is not None and not _matches_query(p, formulas, task_ids, needle):
+                continue
+            out.append(
+                ChainSummary(
+                    plan_id=p.plan_id,
+                    state=p.state,
+                    created=p.created,
+                    investigation=p.investigation,
+                    formulas=formulas,
+                    task_ids=task_ids,
+                    correlation_id=p.correlation_id,
+                    superseded_by=p.superseded_by,
+                )
             )
-            for p in self.plans.list(states=states, task_id=task_id, since=since)
-        ]
+            if len(out) >= limit:
+                break
+        return out
 
     def _plan(self, plan_id: str) -> PlanRecord:
         plan = self.plans.get(plan_id)
@@ -556,3 +609,63 @@ def _events_page(
         )
     ]
     return EventsResponse(events=events, next_after=events[-1].seq if events else after)
+
+
+_ELEMENT_PATTERN = re.compile(r"[A-Z][a-z]?")
+
+
+def _redacted_step(raw: dict[str, Any], structures: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Return a copy of a resolved step with inline CIF text replaced by a compact summary."""
+    inputs = raw.get("inputs")
+    if not isinstance(inputs, dict):
+        return raw
+    entry = structures.get(str(raw.get("index")))
+    summary = entry.get("summary") if isinstance(entry, dict) else None
+    cleaned = {key: _redact_cif(value, summary) for key, value in inputs.items()}
+    return {**raw, "inputs": cleaned}
+
+
+def _redact_cif(value: Any, summary: dict[str, Any] | None) -> Any:
+    if isinstance(value, dict) and set(value) == {"cif"} and isinstance(value["cif"], str):
+        out: dict[str, Any] = {
+            "cif_omitted": True,
+            "cif_bytes": len(value["cif"].encode("utf-8")),
+        }
+        if isinstance(summary, dict):
+            if "formula" in summary:
+                out["formula"] = summary["formula"]
+            if "natoms" in summary:
+                out["natoms"] = summary["natoms"]
+        return out
+    return value
+
+
+def _plan_formulas(plan: PlanRecord) -> list[str]:
+    """Unique structure formulas recorded on `plan`, ordered by step index."""
+    seen: list[str] = []
+    for key in sorted(plan.structures, key=lambda k: int(k) if k.isdigit() else -1):
+        entry = plan.structures[key]
+        summary = entry.get("summary") if isinstance(entry, dict) else None
+        formula = summary.get("formula") if isinstance(summary, dict) else None
+        if isinstance(formula, str) and formula and formula not in seen:
+            seen.append(formula)
+    return seen
+
+
+def _matches_element(formulas: list[str], element_lower: str) -> bool:
+    return any(
+        element_lower in {sym.lower() for sym in _ELEMENT_PATTERN.findall(formula)}
+        for formula in formulas
+    )
+
+
+def _matches_query(
+    plan: PlanRecord, formulas: list[str], task_ids: list[str], needle: str
+) -> bool:
+    fields: list[str] = [plan.plan_id, plan.investigation, plan.correlation_id or "", *formulas]
+    fields.extend(task_ids)
+    for step in plan.spec.get("steps", []):
+        note = step.get("note")
+        if isinstance(note, str):
+            fields.append(note)
+    return any(needle in text.lower() for text in fields)

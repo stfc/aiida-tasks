@@ -162,6 +162,30 @@ def test_list_filters(store):
         "plan_000000000002",
         "plan_000000000003",
     ]
+    assert ids(store.list(newest_first=True)) == [
+        "plan_000000000003",
+        "plan_000000000002",
+        "plan_000000000001",
+    ]
+
+
+def test_list_filters_by_investigation(store):
+    store.create(
+        PlanRecord(
+            plan_id="plan_000000000001",
+            investigation="inv-a",
+            created="2026-01-01T00:00:00+00:00",
+        )
+    )
+    store.create(
+        PlanRecord(
+            plan_id="plan_000000000002",
+            investigation="inv-b",
+            created="2026-02-01T00:00:00+00:00",
+        )
+    )
+    assert [p.plan_id for p in store.list(investigation="inv-a")] == ["plan_000000000001"]
+    assert [p.plan_id for p in store.list(investigation="inv-none")] == []
 
 
 def test_events_in_order_and_per_plan(store):
@@ -304,8 +328,10 @@ def test_events_after_filters_by_investigation_including_plan_less_events(store)
 def test_the_schema_has_the_investigation_index_and_a_nullable_event_plan(store):
     with store._connect() as conn:
         indexes = {r["name"] for r in conn.execute("PRAGMA index_list(events)")}
+        plan_indexes = {r["name"] for r in conn.execute("PRAGMA index_list(plans)")}
         columns = {r["name"]: r["notnull"] for r in conn.execute("PRAGMA table_info(events)")}
     assert "events_by_investigation" in indexes
+    assert "plans_by_investigation" in plan_indexes
     assert columns["plan_id"] == 0
     assert "investigation" in columns
 

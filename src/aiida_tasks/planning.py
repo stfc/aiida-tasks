@@ -30,6 +30,7 @@ from aiida_tasks.models import (
     ResolvedStep,
     StepRef,
     StepSpec,
+    TaskDetail,
     TaskError,
     TaskInfo,
 )
@@ -129,8 +130,9 @@ class Planner:
         self._mp_fetcher = mp_fetcher or _mp_fetcher_from_env(settings.mp_api_key_env)
         self._uuid_loader = uuid_loader or load_structure_node
 
-    def search(self, query: str | None) -> list[TaskInfo]:
+    def search(self, query: str | None, detail: TaskDetail = "summary") -> list[TaskInfo]:
         needle = query.lower() if query else None
+        full = detail == "full"
         found = []
         for task in self.registry.list():
             if needle and needle not in task.id.lower() and needle not in task.description.lower():
@@ -140,12 +142,12 @@ class Planner:
                     id=task.id,
                     version=task.version,
                     description=task.description,
-                    usage=task.usage,
-                    examples=[dict(example) for example in task.examples],
+                    usage=task.usage if full else None,
+                    examples=[dict(example) for example in task.examples] if full else None,
                     fingerprint=self.registry.fingerprint(task),
                     targets=list(task.targets),
                     unavailable=self._unavailable_targets(task),
-                    input_schema=task.input_model.model_json_schema(),
+                    input_schema=task.input_model.model_json_schema() if full else None,
                     outputs=dict(task.output_types),
                 )
             )
@@ -427,7 +429,7 @@ def validation_issues(exc: ValidationError) -> list[Issue]:
                 code="invalid_input",
                 message=f"{loc or 'inputs'}: {err['msg']}",
                 field=loc,
-                hint="Check the field against the input_schema from search_tasks.",
+                hint="Check the field against the input_schema from search_tasks(detail='full').",
             )
         )
     return issues

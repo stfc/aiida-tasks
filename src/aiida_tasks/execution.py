@@ -504,12 +504,15 @@ class Execution:
 
     def _status(self, plan: PlanRecord, step: _Step) -> StepStatus:
         envelope = self._envelope(plan, step) if step.raw in TERMINAL_STATES else None
+        entry = plan.structures.get(str(step.index))
+        structure_uuid = entry.get("node_uuid") if isinstance(entry, dict) else None
         return StepStatus(
             index=step.index,
             task_id=step.task_id,
             state=step.state,
             process_uuid=step.node.uuid if step.node is not None else None,
             pk=step.node.pk if step.node is not None else None,
+            structure_uuid=structure_uuid,
             envelope=envelope,
             failed_flags=_failed_flags(step),
         )

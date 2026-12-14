@@ -141,6 +141,57 @@ def test_propose_takes_the_investigation_and_session_from_options(config, client
     assert spec["session_id"] == UUID
 
 
+def test_search_and_list_forward_detail_and_discovery_filters(config, clients):
+    config_path, _ = config
+    search = CliRunner().invoke(main, ["--config", str(config_path), "search", "md", "--full"])
+    assert search.exit_code == 0, search.output
+    assert json.loads(search.output) == {
+        "method": "search_tasks",
+        "args": ["md"],
+        "kwargs": {"detail": "full"},
+    }
+
+    listed = CliRunner().invoke(
+        main,
+        [
+            "--config",
+            str(config_path),
+            "list",
+            "--state",
+            "running",
+            "--state",
+            "paused",
+            "--since",
+            "2026-01-01T00:00:00+00:00",
+            "--investigation",
+            "inv-1",
+            "--element",
+            "Au",
+            "--query",
+            "smoke",
+            "--task-id",
+            "mlip.md.v1",
+            "--limit",
+            "15",
+        ],
+    )
+    assert listed.exit_code == 0, listed.output
+    assert json.loads(listed.output) == {
+        "method": "list_chains",
+        "args": [],
+        "kwargs": {
+            "states": ["running", "paused"],
+            "task_id": "mlip.md.v1",
+            "since": "2026-01-01T00:00:00+00:00",
+            "active": False,
+            "investigation": "inv-1",
+            "element": "Au",
+            "query": "smoke",
+            "limit": 15,
+        },
+    }
+
+
 def test_propose_without_an_investigation_is_refused_before_any_call(config, clients, tmp_path):
     config_path, _ = config
     plan = tmp_path / "bare.json"

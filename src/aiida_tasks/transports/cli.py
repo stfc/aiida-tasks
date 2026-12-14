@@ -33,9 +33,12 @@ from aiida_tasks.config import (
 )
 from aiida_tasks.models import (
     APPROVED_VIA_CLI,
+    CHAINS_DEFAULT_LIMIT,
+    CHAINS_MAX_LIMIT,
     DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
+    PLAN_STATES,
     InvestigationSpec,
     InvestigationStatus,
     InvestigationUpdate,
@@ -135,10 +138,12 @@ def serve(
 
 @main.command()
 @click.argument("query", required=False)
+@click.option("--full", is_flag=True, help="Include input_schema, usage and examples.")
 @click.pass_context
-def search(ctx: click.Context, query: str | None) -> None:
-    """List tasks, optionally filtered by text."""
-    _run(ctx, "agent", lambda client: client.search_tasks(query))
+def search(ctx: click.Context, query: str | None, full: bool) -> None:
+    """List tasks, optionally filtered by text (summary by default)."""
+    detail = "full" if full else "summary"
+    _run(ctx, "agent", lambda client: client.search_tasks(query, detail=detail))
 
 
 @main.command()
@@ -175,10 +180,51 @@ def check(ctx: click.Context, plan_id: str) -> None:
 
 @main.command("list")
 @click.option("--active", is_flag=True, help="Only plans awaiting approval, running or paused.")
+@click.option(
+    "--state",
+    "states",
+    multiple=True,
+    type=click.Choice(PLAN_STATES),
+    help="Only plans in this state (repeatable).",
+)
+@click.option("--since", default=None, help="ISO 8601 timestamp; plans created at or after it.")
+@click.option("--investigation", default=None, help="Only plans of this investigation slug.")
+@click.option("--element", default=None, help="Only plans containing this element (e.g. Au).")
+@click.option("--query", default=None, help="Substring match over investigation, formulas, notes.")
+@click.option("--task-id", default=None, help="Only plans containing this task ID.")
+@click.option(
+    "--limit",
+    default=CHAINS_DEFAULT_LIMIT,
+    type=click.IntRange(min=1, max=CHAINS_MAX_LIMIT),
+    show_default=True,
+)
 @click.pass_context
-def list_plans(ctx: click.Context, active: bool) -> None:
+def list_plans(
+    ctx: click.Context,
+    active: bool,
+    states: tuple[str, ...],
+    since: str | None,
+    investigation: str | None,
+    element: str | None,
+    query: str | None,
+    task_id: str | None,
+    limit: int,
+) -> None:
     """List plans, newest first."""
-    _run(ctx, "agent", lambda client: client.list_chains(active=active))
+    _run(
+        ctx,
+        "agent",
+        lambda client: client.list_chains(
+            states=list(states) if states else None,
+            task_id=task_id,
+            since=since,
+            active=active,
+            investigation=investigation,
+            element=element,
+            query=query,
+            limit=limit,
+        ),
+    )
 
 
 @main.command()

@@ -37,6 +37,8 @@ from aiida_tasks.auth import OAuthVerifier, Tokens, identify
 from aiida_tasks.guidance import render_guide
 from aiida_tasks.models import (
     APPROVED_VIA_ELICITATION,
+    CHAINS_DEFAULT_LIMIT,
+    CHAINS_MAX_LIMIT,
     DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
     EVENTS_MAX_LIMIT,
@@ -61,8 +63,11 @@ from aiida_tasks.models import (
     Session,
     SessionStart,
     StepSpec,
+    StepStatus,
+    TaskDetail,
     TaskError,
     TaskInfo,
+    ViewRef,
     WhatChanged,
 )
 from aiida_tasks.transports.mcp_apps import (
@@ -70,6 +75,7 @@ from aiida_tasks.transports.mcp_apps import (
     STRUCTURE_VIEWER_URI,
     WORKFLOW_VIEWER_URI,
     build_apps,
+    sign_view_url,
 )
 from aiida_tasks.transports.mcp_events import build_events_extension
 from aiida_tasks.transports.mcp_tasks import build_tasks_extension
@@ -77,6 +83,13 @@ from aiida_tasks.transports.mcp_tasks import build_tasks_extension
 T = TypeVar("T")
 
 log = logging.getLogger(__name__)
+
+#: The most JSON text of a view or result that goes into the model's context. A bigger view
+#: reaches the viewer through `structuredContent` and the text carries only its summary.
+TEXT_LIMIT_BYTES = 8 * 1024
+SUMMARY_LIMIT_BYTES = 2 * 1024
+#: Views whose payload `get_result` hands to the result viewer for a node.
+VIEWER_VIEWS = ("structure", "trajectory")
 
 PLAN_ID_PATTERN = r"^plan_[0-9a-f]{12}$"
 PlanId = Annotated[str, Field(pattern=PLAN_ID_PATTERN, description="e.g. plan_0a1b2c3d4e5f")]
@@ -87,6 +100,7 @@ APPROVER_NAME_MAX_LENGTH = 100
 APPROVAL_INPUT = "approval"
 REQUEST_STATE_TTL_S = 86400.0
 REQUEST_STATE_KEY_LABEL = b"aiida-tasks-request-state-v1:"
+VIEW_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.\-]+")
 # Plan states in which a person has approved the plan (it started, or ran and ended).
 APPROVED_STATES = frozenset({"running", "paused", "finished", "failed"})
 Slug = Annotated[
@@ -109,12 +123,54 @@ TranscriptText = Annotated[
 ]
 
 INPUTS_HELP = (
-    "Task inputs, as listed by search_tasks. A structure input takes exactly one of: "
-    '{"mp_id": "mp-13"} (Materials Project ID), {"cif": "<CIF text>"}, or {"uuid": "<existing '
-    'StructureData node>"}. To use an output of an earlier step in this plan, pass '
+    "Task inputs, as listed by search_tasks(detail='full'). A structure input takes exactly one "
+    'of: {"mp_id": "mp-13"} (Materials Project ID), {"cif": "<CIF text>"}, or {"uuid": '
+    '"<existing StructureData node>"}. To use an output of an earlier step in this plan, pass '
     '{"step": <0-based index of that step>, "output": "<output port name>"}, for example '
     '{"step": 0, "output": "traj_output"}. Do not invent values the task does not list.'
 )
+
+
+_VIEW_URL_FIELD = Field(
+    default=None, description="Signed, expiring link to a page that shows this, to open in a tab."
+)
+
+
+class ViewRefReply(ViewRef):
+    view_url: str | None = _VIEW_URL_FIELD
+
+
+class EnvelopeReply(Envelope):
+    """An envelope with the signed links of its page, its views and its output nodes."""
+
+    view_url: str | None = _VIEW_URL_FIELD
+    output_view_urls: dict[str, str] = Field(
+        default_factory=dict, description="Output port to the signed link of that node's page."
+    )
+    views: list[ViewRefReply] = Field(default_factory=list)
+
+
+class StepStatusReply(StepStatus):
+    view_url: str | None = _VIEW_URL_FIELD
+    structure_view_url: str | None = _VIEW_URL_FIELD
+    envelope: EnvelopeReply | None = None
+
+
+class CheckReply(CheckResponse):
+    """`check` with the optional `view_url` of the plan's standalone page and of its steps."""
+
+    view_url: str | None = Field(
+        default=None, description="Signed, expiring link to a page that shows this plan."
+    )
+    steps: list[StepStatusReply]
+
+
+class ProposalReply(ProposeResponse):
+    """`get_proposal` with the optional `view_url` of the plan's standalone page."""
+
+    view_url: str | None = Field(
+        default=None, description="Signed, expiring link to a page that shows this plan."
+    )
 
 
 class ProposeStep(StepSpec):
@@ -165,13 +221,15 @@ class ProposePlan(PlanSpec):
 class TasksBackend(Protocol):
     """The methods the MCP tools call. Implemented by `AiidaTasks` and `TasksClient`."""
 
-    def search_tasks(self, query: str | None = None) -> list[TaskInfo]: ...
+    def search_tasks(
+        self, query: str | None = None, detail: TaskDetail = "summary"
+    ) -> list[TaskInfo]: ...
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse: ...
 
     def check(self, plan_id: str) -> CheckResponse: ...
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse: ...
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse: ...
 
     def plan_events(
         self, plan_id: str, after: int = 0, limit: int = EVENTS_DEFAULT_LIMIT
@@ -185,6 +243,10 @@ class TasksBackend(Protocol):
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
+        investigation: str | None = None,
+        element: str | None = None,
+        query: str | None = None,
+        limit: int = CHAINS_DEFAULT_LIMIT,
     ) -> list[ChainSummary]: ...
 
     def get_result(self, uuid: str) -> Envelope | NodeDescriptor: ...
@@ -217,18 +279,28 @@ class TasksBackend(Protocol):
 
 
 SEARCH_DESCRIPTION = (
-    "List the available computational tasks and their input schemas. Call this first, then "
-    "build a plan from the returned task IDs and versions, and targets. Optional query filters "
-    "by text in the task ID or description. A task marked unavailable for a target cannot run "
-    "there yet."
+    "List the available computational tasks. Defaults to detail='summary' (id, version, "
+    "description, targets, unavailable, outputs) to keep the catalogue compact. Pass "
+    "detail='full' (ideally with query naming a task) to read input_schema, usage and examples "
+    "before proposing a plan. Optional query filters by text in the task ID or description. A "
+    "task marked unavailable for a target cannot run there yet."
 )
 
+LINK_RULE = (
+    "Always write an approve_url or view_url as a clickable Markdown link, for example "
+    "[Open approval page](url) or [Open interactive viewer](url), never inside backticks or "
+    "inline code."
+)
+VIEWER_RULE = (
+    "To display a StructureData or TrajectoryData inline in the 3D viewer call get_result on "
+    "it; use get_view for plots (series) or standalone links."
+)
 _PROPOSE_COMMON = (
     "Validate a plan and store it for approval. Nothing is submitted and no calculation runs "
     "until a person approves it. The plan names an existing investigation and, with it, your "
     "session_id. Every step names its task_id and exact version and carries a note saying why. "
-    "The usage and examples of each task come from search_tasks. The reply contains plan_id and "
-    "a list of resolved steps with predicted outputs and warnings. "
+    "The usage and examples of each task come from search_tasks(detail='full'). The reply "
+    "contains plan_id and a list of resolved steps with predicted outputs and warnings. "
 )
 _PROPOSE_INPUTS = (
     "If the reply is an error, its errors list says what to change in the inputs; fix them and "
@@ -238,7 +310,8 @@ _PROPOSE_INPUTS = (
 PROPOSE_DESCRIPTION_URL = (
     _PROPOSE_COMMON
     + "The reply also has approve_url. Show the approve_url to the user and tell them a person "
-    "must open it and approve the plan. Do not treat the plan as running. " + _PROPOSE_INPUTS
+    "must open it and approve the plan. Do not treat the plan as running. " + LINK_RULE + " "
+    + _PROPOSE_INPUTS
 )
 PROPOSE_DESCRIPTION_ELICITATION = (
     _PROPOSE_COMMON
@@ -248,7 +321,7 @@ PROPOSE_DESCRIPTION_ELICITATION = (
     "open approve_url. Only when the reply's state is still awaiting_approval (the user "
     "declined, or the client cannot show the form) is the plan not running: then show the "
     "approve_url in the reply to the user and tell them a person must open it and approve the "
-    "plan. " + _PROPOSE_INPUTS
+    "plan. " + LINK_RULE + " " + _PROPOSE_INPUTS
 )
 
 _INSTRUCTIONS_START = (
@@ -260,9 +333,9 @@ _INSTRUCTIONS_START = (
 _INSTRUCTIONS_END = (
     " Use what_changed (or events, check) to follow progress, get_result to "
     "read results, and cite every value with its [[aiida:<uuid>]] cite string. A view "
-    "from get_view is for display and is not citable. At the end call session_end with "
-    "your transcript. The aiida_tasks_guide prompt has the full guidance, including the "
-    "task catalogue and what to do when a plan pauses."
+    "from get_view is for display and is not citable. " + VIEWER_RULE + " " + LINK_RULE + " "
+    "At the end call session_end with your transcript. The aiida_tasks_guide prompt has the "
+    "full guidance, including the task catalogue and what to do when a plan pauses."
 )
 INSTRUCTIONS_URL = (
     _INSTRUCTIONS_START
@@ -278,20 +351,30 @@ INSTRUCTIONS_ELICITATION = (
     "approve_url to the user: a person approves; you never can." + _INSTRUCTIONS_END
 )
 
+APPROVE_FROM_APP_DESCRIPTION = (
+    "Approve a plan from the workflow viewer. Only the viewer's approval form calls it, after a "
+    "person typed the confirmation; it is not for the model."
+)
+
 CHECK_DESCRIPTION = (
-    "Return the status of a plan: its state, each step's state, and the envelope of each "
-    "finished step. Check only reads: the service moves plans on by itself, about every 30 "
-    "seconds, so a step that just finished may still show as waiting for the next one. Use "
-    "what_changed or events to see what changed. next_actions says what to do now for this "
-    "state and pause, and it is the guidance to follow; the usage and examples of each task "
-    "come from search_tasks. Quote every value from an envelope with its cite string, which "
+    "Return the status of a plan: its state, each step's state, input structure_uuid (set after "
+    "approval, and for chained steps after the upstream step finishes), process_uuid, and the "
+    "envelope (including outputs: port -> node uuid) of each finished step. Pass a structure_uuid "
+    "or output node uuid directly to get_result to inspect or render it in the 3D viewer. Check "
+    "only reads: the service moves plans on by itself, about every 30 seconds, so a step that "
+    "just finished may still show as waiting for the next one. Use what_changed or events to see "
+    "what changed. next_actions says what to do now for this state and pause, and it is the "
+    "guidance to follow; the usage and examples of each task come from "
+    "search_tasks(detail='full'). Quote every value from an envelope with its cite string, which "
     "carries the node's [[aiida:<uuid>]] link (for example 'mlip.md.v1 [[aiida:<uuid>]] "
     "(pk=1234)')."
 )
 
 GET_PROPOSAL_DESCRIPTION = (
     "Return the stored proposal of a plan: its resolved steps, predicted outputs, warnings and "
-    "approve_url. It reads only. Use it to show a person what they are asked to approve."
+    "approve_url. Inline CIF text in step inputs is replaced by a compact summary by default; "
+    "pass include_cifs=true to include raw CIF text. It reads only. Use it to show a person what "
+    "they are asked to approve."
 )
 
 EVENTS_DESCRIPTION = (
@@ -307,9 +390,13 @@ PLAN_EVENTS_DESCRIPTION = (
 )
 
 LIST_CHAINS_DESCRIPTION = (
-    "List past and current plans, newest first. Filter by states (any of the plan states), "
-    "task_id (plans containing that task), since (ISO 8601 timestamp, plans created at or "
-    "after it), or active=true for plans still awaiting approval, running or paused."
+    "List past and current plans, newest first, including each plan's investigation and "
+    "structure formulas. Filter by states (any of the plan states), task_id (plans containing "
+    "that task), investigation (exact investigation slug), element (chemical element symbol in "
+    "any structure formula resolved at propose time, e.g. 'Au' or 'Pb'), query "
+    "(case-insensitive substring in plan_id, investigation, correlation_id, formulas, task_ids or "
+    "step notes), since (ISO 8601 timestamp, plans created at or after it), active=true (only "
+    "awaiting_approval, running or paused), and limit."
 )
 
 GET_RESULT_DESCRIPTION = (
@@ -317,14 +404,20 @@ GET_RESULT_DESCRIPTION = (
     "(headline values, flags, outputs, warnings: quote values with their cite string). "
     "The envelope's views list the named views of the result; read one with get_view. A view is "
     "for display: do not cite it, cite a stored output node by its uuid. Any other "
-    "node gives a small descriptor (type, producer, array shapes, views); it never gives arrays."
+    "node gives a small descriptor (type, producer, array shapes, views); it never gives arrays. "
+    "For a StructureData or TrajectoryData this call draws the structure or trajectory in the "
+    "3D viewer at once: call it to show one. " + LINK_RULE
 )
 
 GET_VIEW_DESCRIPTION = (
     "Read one view of a result: a read-only, plot-ready or tabular rendering. Name it as listed "
     "in the result's views, and pass params as listed in that view's params_schema (scalar "
     "values only). The view is data for you to report, not a plan or a submission. It is "
-    "computed on request and not stored: a value read from a view is not citable."
+    "computed on request and not stored: a value read from a view is not citable. Use it for "
+    "plots (series; EXAFS series supports format='vega-lite', and the default format='series' "
+    "also plots interactively in the viewer) and for the view_url, a link to open the view in "
+    "its own tab; to show a StructureData or TrajectoryData in the 3D viewer call get_result "
+    "instead. " + LINK_RULE
 )
 
 CAPABILITIES_DESCRIPTION = (
@@ -375,6 +468,7 @@ def build_mcp(
     approve_base_url: str | None = None,
     approval_mode: ApprovalMode = "elicitation",
     request_state_key: bytes | None = None,
+    view_secret: bytes | None = None,
 ) -> MCPServer:
     """Build the MCP server with the agent tools over `backend`. `approve_base_url` is where an
     approval link of an `events/poll` event or a refused `tasks/cancel` points.
@@ -386,8 +480,62 @@ def build_mcp(
     `approval_mode` is how `propose_run` asks a person to approve a plan. `elicitation` shows the
     plan in a form-mode elicitation and approves it (as `approved_via="elicitation"`) when the
     person types the confirmation; it needs a backend with `approve` that the caller may use.
-    `url` sends the person to the approval page and never approves from MCP."""
+    `url` sends the person to the approval page and never approves from MCP.
+
+    With `approve_base_url` and `view_secret` the results of `propose_run`, `check`,
+    `get_proposal`, `get_result` and `get_view` carry a `view_url`: a signed, expiring link to the
+    standalone page of the HTTP transport (`/ui/*`) that shows what the viewer app shows."""
     apps = build_apps()
+
+    def view_url(path: str, query: Mapping[str, str] | None = None) -> str | None:
+        if not approve_base_url or view_secret is None:
+            return None
+        return sign_view_url(approve_base_url, path, view_secret, query=query)
+
+    def with_view_url(structured: dict[str, Any], url: str | None) -> dict[str, Any]:
+        return structured if url is None else {**structured, "view_url": url}
+
+    def with_node_links(node: dict[str, Any]) -> dict[str, Any]:
+        """`node`, an envelope or a node descriptor, with the signed link of its page, of each of
+        its views (`views[].view_url`) and of each output node (`output_view_urls`)."""
+        uuid = node.get("uuid")
+        if not isinstance(uuid, str):
+            return node
+        linked = with_view_url(node, view_url(f"/ui/results/{uuid}"))
+        if node.get("views"):
+            linked["views"] = [
+                with_view_url(
+                    ref,
+                    view_url(f"/ui/views/{uuid}/{ref['name']}")
+                    if VIEW_NAME_PATTERN.fullmatch(ref["name"])
+                    else None,
+                )
+                for ref in node["views"]
+            ]
+        outputs = {
+            port: url
+            for port, out_uuid in (node.get("outputs") or {}).items()
+            if (url := view_url(f"/ui/results/{out_uuid}")) is not None
+        }
+        if outputs:
+            linked["output_view_urls"] = outputs
+        return linked
+
+    def with_step_links(checked: dict[str, Any]) -> dict[str, Any]:
+        steps = []
+        for step in checked.get("steps", []):
+            uuid = step.get("process_uuid")
+            if isinstance(uuid, str):
+                step = with_view_url(step, view_url(f"/ui/results/{uuid}"))
+            struct_uuid = step.get("structure_uuid")
+            if isinstance(struct_uuid, str):
+                struct_url = view_url(f"/ui/results/{struct_uuid}")
+                if struct_url is not None:
+                    step = {**step, "structure_view_url": struct_url}
+            if isinstance(step.get("envelope"), dict):
+                step = {**step, "envelope": with_node_links(step["envelope"])}
+            steps.append(step)
+        return {**checked, "steps": steps}
 
     @apps.tool(resource_uri=PLOT_VIEWER_URI, name="get_view", description=GET_VIEW_DESCRIPTION)
     def get_view(
@@ -397,59 +545,46 @@ def build_mcp(
             dict[str, Any] | None,
             Field(description="View parameters, as listed in its params_schema."),
         ] = None,
-    ) -> dict[str, Any]:
-        return _guard(lambda: backend.get_view(uuid, name, params))
+    ) -> CallToolResult:
+        view = _guard(lambda: backend.get_view(uuid, name, params))
+        query = _view_query(params)
+        url = view_url(f"/ui/views/{uuid}/{name}", query) if query is not None else None
+        return _bounded_result(
+            with_view_url(view, url if VIEW_NAME_PATTERN.fullmatch(name) else None)
+        )
 
     @apps.tool(resource_uri=WORKFLOW_VIEWER_URI, name="check", description=CHECK_DESCRIPTION)
-    def check(plan_id: PlanId) -> CheckResponse:
-        return _guard(lambda: backend.check(plan_id))
+    def check(plan_id: PlanId) -> Annotated[CallToolResult, CheckReply]:
+        checked = _guard(lambda: backend.check(plan_id)).model_dump(mode="json")
+        checked = with_step_links(checked)
+        return _result(with_view_url(checked, view_url(f"/ui/plans/{plan_id}")))
 
     @apps.tool(
         resource_uri=WORKFLOW_VIEWER_URI,
         name="get_proposal",
         description=GET_PROPOSAL_DESCRIPTION,
     )
-    def get_proposal(plan_id: PlanId) -> ProposeResponse:
-        return _guard(lambda: backend.get_proposal(plan_id))
+    def get_proposal(
+        plan_id: PlanId,
+        include_cifs: Annotated[
+            bool,
+            Field(description="True: include raw inline CIF text in step inputs (default false)."),
+        ] = False,
+    ) -> Annotated[CallToolResult, ProposalReply]:
+        proposal = _guard(
+            lambda: backend.get_proposal(plan_id, include_cifs=include_cifs)
+        ).model_dump(mode="json")
+        url = view_url(f"/ui/plans/{plan_id}", {"kind": "proposal"})
+        return _result(with_view_url(proposal, url))
 
     @apps.tool(
         resource_uri=STRUCTURE_VIEWER_URI, name="get_result", description=GET_RESULT_DESCRIPTION
     )
     def get_result(
         uuid: Annotated[str, Field(description="AiiDA node or process UUID.")],
-    ) -> dict[str, Any]:
-        return _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
-
-    server = MCPServer(
-        name="aiida-tasks",
-        extensions=[
-            apps,
-            build_events_extension(backend, approve_base_url),
-            build_tasks_extension(backend, approve_base_url),
-        ],
-        instructions=(
-            INSTRUCTIONS_ELICITATION if approval_mode == "elicitation" else INSTRUCTIONS_URL
-        ),
-        request_state_security=_request_state_security(request_state_key),
-    )
-
-    @server.prompt(
-        name="aiida_tasks_guide",
-        description=(
-            "The aiida-tasks lifecycle, what to do next for each plan state and pause, and the "
-            "current task catalogue with each task's usage and examples."
-        ),
-    )
-    def aiida_tasks_guide() -> str:
-        return render_guide(_guard(lambda: backend.search_tasks(None)))
-
-    @server.tool(name="search_tasks", description=SEARCH_DESCRIPTION)
-    def search_tasks(
-        query: Annotated[
-            str | None, Field(description="Optional text to match in task IDs or descriptions.")
-        ] = None,
-    ) -> list[TaskInfo]:
-        return _guard(lambda: backend.search_tasks(query))
+    ) -> CallToolResult:
+        result = _guard(lambda: backend.get_result(uuid).model_dump(mode="json"))
+        return _with_viewer_payload(backend, uuid, with_node_links(result))
 
     propose_description = (
         PROPOSE_DESCRIPTION_ELICITATION
@@ -457,8 +592,19 @@ def build_mcp(
         else PROPOSE_DESCRIPTION_URL
     )
 
-    @server.tool(name="propose_run", description=propose_description)
+    @apps.tool(
+        resource_uri=WORKFLOW_VIEWER_URI, name="propose_run", description=propose_description
+    )
     async def propose_run(plan: ProposePlan, ctx: Context) -> CallToolResult | InputRequiredResult:
+        outcome = await _propose_run(plan, ctx)
+        if isinstance(outcome, CallToolResult) and isinstance(outcome.structured_content, dict):
+            plan_id = outcome.structured_content.get("plan_id")
+            url = view_url(f"/ui/plans/{plan_id}") if isinstance(plan_id, str) else None
+            if url is not None:
+                return _result(with_view_url(outcome.structured_content, url))
+        return outcome
+
+    async def _propose_run(plan: ProposePlan, ctx: Context) -> CallToolResult | InputRequiredResult:
         if ctx.request_state is not None:
             return _approval_outcome(backend, ctx)
         spec = PlanSpec.model_validate(plan.model_dump())
@@ -502,6 +648,74 @@ def build_mcp(
             ),
         )
 
+    if approval_mode == "elicitation" and hasattr(backend, "approve"):
+
+        @apps.tool(
+            resource_uri=WORKFLOW_VIEWER_URI,
+            visibility=["app"],
+            name="approve_from_app",
+            description=APPROVE_FROM_APP_DESCRIPTION,
+        )
+        async def approve_from_app(
+            plan_id: PlanId, confirm: str, approver_name: str = ""
+        ) -> CallToolResult:
+            typed = confirm.strip()
+            if typed.lower() != "approve" and typed != plan_id:
+                raise ToolError('type "approve" or the plan_id to confirm the approval')
+            name = approver_name.strip()[:APPROVER_NAME_MAX_LENGTH]
+            if name.lower() in RESERVED_APPROVER_NAMES:
+                raise ToolError(f"the approver name {name!r} is reserved: choose another")
+            name = name or DEFAULT_APPROVER_NAME
+            await anyio.to_thread.run_sync(
+                lambda: _guard(
+                    lambda: backend.approve(  # type: ignore[attr-defined]
+                        plan_id, approver_name=name, approved_via=APPROVED_VIA_ELICITATION
+                    )
+                )
+            )
+            check = await anyio.to_thread.run_sync(lambda: _guard(lambda: backend.check(plan_id)))
+            return _result(check.model_dump(mode="json"))
+
+    server = MCPServer(
+        name="aiida-tasks",
+        extensions=[
+            apps,
+            build_events_extension(backend, approve_base_url),
+            build_tasks_extension(backend, approve_base_url),
+        ],
+        instructions=(
+            INSTRUCTIONS_ELICITATION if approval_mode == "elicitation" else INSTRUCTIONS_URL
+        ),
+        request_state_security=_request_state_security(request_state_key),
+    )
+
+    @server.prompt(
+        name="aiida_tasks_guide",
+        description=(
+            "The aiida-tasks lifecycle, what to do next for each plan state and pause, and the "
+            "current task catalogue with each task's usage and examples."
+        ),
+    )
+    def aiida_tasks_guide() -> str:
+        return render_guide(_guard(lambda: backend.search_tasks(None, detail="full")))
+
+    @server.tool(name="search_tasks", description=SEARCH_DESCRIPTION)
+    def search_tasks(
+        query: Annotated[
+            str | None, Field(description="Optional text to match in task IDs or descriptions.")
+        ] = None,
+        detail: Annotated[
+            TaskDetail,
+            Field(
+                description=(
+                    "'summary' (default) omits input_schema, usage and examples; 'full' includes "
+                    "them."
+                )
+            ),
+        ] = "summary",
+    ) -> list[TaskInfo]:
+        return _guard(lambda: backend.search_tasks(query, detail=detail))
+
     @server.tool(name="plan_events", description=PLAN_EVENTS_DESCRIPTION)
     def plan_events(
         plan_id: PlanId,
@@ -535,6 +749,25 @@ def build_mcp(
         active: Annotated[
             bool, Field(description="True: only plans awaiting approval, running or paused.")
         ] = False,
+        investigation: Annotated[
+            str | None, Field(description="Only plans belonging to this investigation slug.")
+        ] = None,
+        element: Annotated[
+            str | None,
+            Field(description="Only plans whose structure formula contains this element, e.g. Au."),
+        ] = None,
+        query: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Case-insensitive substring matched against plan_id, investigation, "
+                    "correlation_id, formulas, task_ids and step notes."
+                )
+            ),
+        ] = None,
+        limit: Annotated[
+            int, Field(ge=1, le=CHAINS_MAX_LIMIT, description="Most plans to return.")
+        ] = CHAINS_DEFAULT_LIMIT,
     ) -> list[ChainSummary]:
         return _guard(
             lambda: backend.list_chains(
@@ -542,6 +775,10 @@ def build_mcp(
                 task_id=task_id,
                 since=since,
                 active=active,
+                investigation=investigation,
+                element=element,
+                query=query,
+                limit=limit,
             )
         )
 
@@ -626,6 +863,21 @@ def build_mcp(
     return server
 
 
+def _view_query(params: Mapping[str, Any] | None) -> dict[str, str] | None:
+    """View parameters as URL query values, or None when one is not a scalar (no page link)."""
+    query: dict[str, str] = {}
+    for key, value in (params or {}).items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            query[key] = "true" if value else "false"
+        elif isinstance(value, str | int | float):
+            query[key] = str(value)
+        else:
+            return None
+    return query
+
+
 def _is_modern(ctx: Context) -> bool:
     return ctx.protocol_version is not None and is_version_at_least(
         ctx.protocol_version, URL_ELICITATION_VERSION
@@ -668,6 +920,71 @@ def _client_opens_urls(ctx: Context) -> bool:
 def _result(structured: dict[str, Any]) -> CallToolResult:
     text = pydantic_core.to_json(structured, indent=2).decode()
     return CallToolResult(content=[TextContent(text=text)], structured_content=structured)
+
+
+def _json_bytes(value: Any) -> int:
+    return len(pydantic_core.to_json(value))
+
+
+def _outline(value: Any) -> Any:
+    """A value reduced to its kind and size, so a payload's text never carries its data."""
+    if isinstance(value, list | tuple):
+        return f"list of {len(value)}"
+    if isinstance(value, dict):
+        return f"object with {len(value)} keys"
+    if isinstance(value, str) and len(value) > 80:
+        return f"string of {len(value)} characters"
+    return value
+
+
+def _bounded_result(payload: dict[str, Any]) -> CallToolResult:
+    """The payload as `structuredContent`, for the host's viewer. The text, which a model reads,
+    is the whole payload when it is small, else the payload's `summary` and the outline of its
+    keys."""
+    text = pydantic_core.to_json(payload, indent=2)
+    if len(text) <= TEXT_LIMIT_BYTES:
+        return CallToolResult(content=[TextContent(text=text.decode())], structured_content=payload)
+    summary = payload.get("summary")
+    outline = {
+        "summary": summary if _json_bytes(summary) <= SUMMARY_LIMIT_BYTES else None,
+        **({"view_url": payload["view_url"]} if "view_url" in payload else {}),
+        "outline": {
+            key: _outline(value)
+            for key, value in payload.items()
+            if key not in ("summary", "view_url")
+        },
+        "note": (
+            "The full view went to the viewer, not into this text. Report from the summary, and "
+            "cite stored nodes by their uuid."
+        ),
+    }
+    return CallToolResult(
+        content=[TextContent(text=pydantic_core.to_json(outline, indent=2).decode())],
+        structured_content=payload,
+    )
+
+
+def _with_viewer_payload(
+    backend: TasksBackend, uuid: str, result: dict[str, Any]
+) -> CallToolResult:
+    """`result` for the model as text, and for the result viewer with the node's atoms added to
+    `structuredContent` when the node has such a view. A view too large to draw adds its notice to
+    the text and its `too_large` flag and `download_url` to the viewer."""
+    text = TextContent(text=pydantic_core.to_json(result, indent=2).decode())
+    name = next(
+        (ref["name"] for ref in result.get("views", []) if ref["name"] in VIEWER_VIEWS), None
+    )
+    if name is None:
+        return CallToolResult(content=[text], structured_content=result)
+    try:
+        payload = backend.get_view(uuid, name, None)
+    except TaskError:
+        return CallToolResult(content=[text], structured_content=result)
+    drawn = {key: value for key, value in payload.items() if key != "summary"}
+    if payload.get("too_large"):
+        said = pydantic_core.to_json({**result, "notice": payload["notice"]}, indent=2).decode()
+        text = TextContent(text=said)
+    return CallToolResult(content=[text], structured_content={**result, **drawn})
 
 
 class ApprovalForm(BaseModel):
@@ -902,12 +1219,16 @@ def mounted_app(
     approve_base_url: str | None = None,
     approval_mode: ApprovalMode = "elicitation",
     request_state_key: bytes | None = None,
+    view_secret: bytes | None = None,
 ) -> Callable[..., Any]:
     """Streamable-HTTP ASGI app for the agent tools, guarded by the bearer token.
 
     The `requestState` of a pending approval is sealed under `request_state_key`, which defaults
     to a key derived from the agent token: a restart, or a person who takes longer than the
     MCP default of ten minutes, does not invalidate a pending approval form.
+
+    `view_secret` signs the `view_url` of tool results (see `build_mcp`); the HTTP app must verify
+    with the same secret.
 
     With a `verifier`, OAuth JWTs are accepted as well. A 401 then names the RFC 9728 protected
     resource metadata in `WWW-Authenticate` when `resource_metadata_url` is set.
@@ -931,9 +1252,9 @@ def mounted_app(
         request_state_key
         or hashlib.sha256(REQUEST_STATE_KEY_LABEL + tokens.agent.encode()).digest()
     )
-    inner = build_mcp(backend, approve_base_url, approval_mode, key).streamable_http_app(
-        streamable_http_path="/", transport_security=security
-    )
+    inner = build_mcp(
+        backend, approve_base_url, approval_mode, key, view_secret
+    ).streamable_http_app(streamable_http_path="/", transport_security=security)
     inner.add_middleware(
         _BearerGuard, tokens=tokens, verifier=verifier, resource_metadata_url=resource_metadata_url
     )

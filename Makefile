@@ -14,6 +14,12 @@ JANUS_IMAGE ?= aiida-tasks-janus:latest
 
 .PHONY: build test openapi viewers runtime-image janus-image
 
+VIEWER_ASSETS := src/aiida_tasks/transports/plot_viewer.html \
+	src/aiida_tasks/transports/structure_viewer.html
+
+$(VIEWER_ASSETS):
+	$(MAKE) viewers
+
 # The compose stack's images. Compose cannot use build contexts without buildx under Podman, so build with the engine.
 runtime-image:
 	$(ENGINE) build --build-arg AIIDA_UID=$(AIIDA_UID) --build-arg AIIDA_GID=$(AIIDA_GID) \
@@ -25,7 +31,7 @@ janus-image:
 build:
 	$(ENGINE) build -f deploy/Dockerfile -t $(IMAGE) .
 
-test:
+test: $(VIEWER_ASSETS)
 	$(ENGINE) run --rm -v $(CURDIR):/app -e AIIDA_TASKS_IMAGE_DIGEST=$(AIIDA_TASKS_IMAGE_DIGEST) \
 		$(IMAGE) pytest -q
 

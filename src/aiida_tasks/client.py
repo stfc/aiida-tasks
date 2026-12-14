@@ -12,6 +12,7 @@ import httpx
 from pydantic import ValidationError
 
 from aiida_tasks.models import (
+    CHAINS_DEFAULT_LIMIT,
     CLIENT_HEADER,
     DEFAULT_APPROVER_NAME,
     EVENTS_DEFAULT_LIMIT,
@@ -30,9 +31,11 @@ from aiida_tasks.models import (
     NodeDescriptor,
     PlanSpec,
     ProposeResponse,
+    SearchTasksRequest,
     Session,
     SessionEnd,
     SessionStart,
+    TaskDetail,
     TaskError,
     TaskInfo,
     WhatChanged,
@@ -76,8 +79,11 @@ class TasksClient:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
-    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
-        data = self._call("search_tasks", json={"query": query})
+    def search_tasks(
+        self, query: str | None = None, detail: TaskDetail = "summary"
+    ) -> list[TaskInfo]:
+        body = SearchTasksRequest(query=query, detail=detail).model_dump(mode="json")
+        data = self._call("search_tasks", json=body)
         return [TaskInfo.model_validate(item) for item in data]
 
     def propose_run(self, plan: PlanSpec) -> ProposeResponse:
@@ -88,8 +94,9 @@ class TasksClient:
         data = self._call("check", plan_id=plan_id)
         return CheckResponse.model_validate(data)
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse:
-        data = self._call("get_proposal", plan_id=plan_id)
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        params = {"include_cifs": True} if include_cifs else None
+        data = self._call("get_proposal", plan_id=plan_id, params=params)
         return ProposeResponse.model_validate(data)
 
     def advance(self, plan_id: str) -> CheckResponse:
@@ -114,14 +121,24 @@ class TasksClient:
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
+        investigation: str | None = None,
+        element: str | None = None,
+        query: str | None = None,
+        limit: int = CHAINS_DEFAULT_LIMIT,
     ) -> list[ChainSummary]:
-        params: dict[str, Any] = {"active": active}
+        params: dict[str, Any] = {"active": active, "limit": limit}
         if states is not None:
             params["states"] = states
         if task_id is not None:
             params["task_id"] = task_id
         if since is not None:
             params["since"] = since
+        if investigation is not None:
+            params["investigation"] = investigation
+        if element is not None:
+            params["element"] = element
+        if query is not None:
+            params["query"] = query
         data = self._call("list_chains", params=params)
         return [ChainSummary.model_validate(item) for item in data]
 

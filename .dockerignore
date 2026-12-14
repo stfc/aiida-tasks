@@ -7,3 +7,6 @@
 .ruff_cache
 .mypy_cache
 deploy/.env
+viewers/dist
+src/aiida_tasks/transports/plot_viewer.html
+src/aiida_tasks/transports/structure_viewer.html

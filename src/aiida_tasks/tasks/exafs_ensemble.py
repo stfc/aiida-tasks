@@ -377,20 +377,24 @@ class ExafsEnsembleTask(Task):
         "traj_output}, or a stored TrajectoryData given by {uuid}. absorber and edge have no "
         "defaults: set them. absorber is an element symbol (every atom of that element, e.g. Fe), "
         "'Fe:0,1' (the 1st and 2nd Fe atoms), or 0-based atom indices (an int or a list of ints, "
-        "counted after the supercell). edge is K, L1, L2, L3 or M1 to M5. protocol: fast (4.0 Å "
-        "cluster, for screening only), moderate (5.5 Å, the default), or precise (8.0 Å, the most "
-        "expensive). Frames: skip_frames drops leading frames (the first is the unthermalised "
-        "input, so skipping some is usually right); sample_interval keeps every N-th frame; "
-        "step_ids gives explicit 0-based frame positions and overrides both. The cost is one FEFF "
-        "run per frame and site (feff_jobs); calcjobs is 1 batch job plus 1 potentials job per "
-        "site when pre-computing. Outputs: averaged_xas (XasData), archive (ExafsArchiveData), "
-        "path_contributions, n_failed and chir (ArrayData: the grand average's chi(R) at the "
-        "default Fourier parameters, which are recorded on it in fourier_params; absent only if "
-        "that transform failed). Chain exafs.chir.v1 from {step, output: averaged_xas__all} for a "
-        "stored chi(R) with other parameters. Headline: chir_first_peak_r_uncorrected (Å) and "
-        "chir_first_peak_amplitude. Cite the stored chir node for chi(R) values: the archive's "
-        "series view gives plot-ready spectra for display only, and its chi(R) must not be cited. "
-        "A partial exit (some frames failed) pauses the plan on partial_outcome."
+        "counted after the supercell). edge is K, L1, L2, L3 or M1 to M5 (typically K for 3d/4d "
+        "metals such as Fe, Cu or Ag, and L3 for 5d and heavier elements such as Pt, Au or Pb). "
+        "protocol: fast (4.0 Å cluster, for screening only), moderate (5.5 Å, the default), or "
+        "precise (8.0 Å, the most expensive). For a quick smoke test, use protocol='fast', a "
+        "single absorber site (e.g. absorber=0), skip_frames=1, and a supercell large enough "
+        "for the 4.0 Å cluster under periodic boundary conditions. Frames: skip_frames drops "
+        "leading frames (the first is the unthermalised input, so skipping some is usually "
+        "right); sample_interval keeps every N-th frame; step_ids gives explicit 0-based frame "
+        "positions and overrides both. The cost is one FEFF run per frame and site (feff_jobs); "
+        "calcjobs is 1 batch job plus 1 potentials job per site when pre-computing. Outputs: "
+        "averaged_xas (XasData), archive (ExafsArchiveData), path_contributions, n_failed and "
+        "chir (ArrayData: the grand average's chi(R) at the default Fourier parameters, which "
+        "are recorded on it in fourier_params; absent only if that transform failed). Chain "
+        "exafs.chir.v1 from {step, output: averaged_xas__all} for a stored chi(R) with other "
+        "parameters. Headline: chir_first_peak_r_uncorrected (Å) and chir_first_peak_amplitude. "
+        "Cite the stored chir node for chi(R) values: the archive's series view gives plot-ready "
+        "spectra for display only, and its chi(R) must not be cited. A partial exit (some "
+        "frames failed) pauses the plan on partial_outcome."
     )
     examples: ClassVar[tuple[dict[str, Any], ...]] = (
         {
@@ -400,6 +404,17 @@ class ExafsEnsembleTask(Task):
                 "trajectory": {"step": 0, "output": "traj_output"},
                 "absorber": "Fe",
                 "edge": "K",
+                "skip_frames": 1,
+            },
+        },
+        {
+            "task_id": "exafs.ensemble.v1",
+            "version": 1,
+            "inputs": {
+                "trajectory": {"step": 0, "output": "traj_output"},
+                "absorber": 0,
+                "edge": "K",
+                "protocol": "fast",
                 "skip_frames": 1,
             },
         },

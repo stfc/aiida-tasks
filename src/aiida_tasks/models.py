@@ -75,6 +75,9 @@ EVENT_KINDS: tuple[str, ...] = get_args(EventKind)
 ACTIVE_PLAN_STATES: tuple[PlanState, ...] = ("awaiting_approval", "running", "paused")
 EVENTS_DEFAULT_LIMIT = 100
 EVENTS_MAX_LIMIT = 500
+CHAINS_DEFAULT_LIMIT = 100
+CHAINS_MAX_LIMIT = 500
+TaskDetail = Literal["summary", "full"]
 # How an approval reached the service. A client states it in CLIENT_HEADER; the HTTP transport
 # accepts only the values below it, and anything else (or no header) counts as "http".
 CLIENT_HEADER = "x-aiida-tasks-client"
@@ -255,6 +258,7 @@ class StepStatus(Model):
     state: StepState
     process_uuid: str | None = None
     pk: int | None = None
+    structure_uuid: str | None = None
     envelope: Envelope | None = None
     failed_flags: list[str] = Field(default_factory=list)
 
@@ -303,6 +307,8 @@ class ChainSummary(Model):
     plan_id: str
     state: PlanState
     created: str
+    investigation: str
+    formulas: list[str] = Field(default_factory=list)
     task_ids: list[str]
     correlation_id: str
     superseded_by: str | None = None
@@ -412,14 +418,19 @@ class Capabilities(Model):
     limits: dict[str, Any] = Field(default_factory=dict)  # policy summary
 
 
+class SearchTasksRequest(Model):
+    query: str | None = None
+    detail: TaskDetail = "summary"
+
+
 class TaskInfo(Model):
     id: str
     version: int
     description: str
-    usage: str = ""  # how to use the task; documentation, not part of the fingerprint
-    examples: list[dict[str, Any]] = Field(default_factory=list)  # StepSpec-shaped; same caveat
+    usage: str | None = None  # omitted when detail='summary'; not part of the fingerprint
+    examples: list[dict[str, Any]] | None = None  # StepSpec-shaped; same caveat
     fingerprint: str
     targets: list[str]
     unavailable: dict[str, str] = Field(default_factory=dict)  # target -> failed preflight reason
-    input_schema: dict[str, Any]
+    input_schema: dict[str, Any] | None = None  # omitted when detail='summary'
     outputs: dict[str, str]  # port -> AiiDA valid_type name

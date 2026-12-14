@@ -37,6 +37,7 @@ PLAN_ID = "plan_0a1b2c3d4e5f"
 SESSION_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 TOKENS = Tokens(agent="agent-secret-token", approver_sha256=hash_token("approver-secret-token"))
 TOOL_NAMES = {op.mcp_name for op in agent_ops() if op.mcp_name is not None}
+APP_ONLY_TOOL_NAMES = {"approve_from_app"}
 
 
 class FakeBackend:
@@ -44,27 +45,34 @@ class FakeBackend:
         self.calls: list[tuple[str, Any]] = []
         self.propose_error: TaskError | None = None
 
-    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
-        self.calls.append(("search_tasks", query))
+    def search_tasks(self, query: str | None = None, detail: str = "summary") -> list[TaskInfo]:
+        self.calls.append(("search_tasks", (query, detail)))
+        full = detail == "full"
         return [
             TaskInfo(
                 id="mlip.md.v1",
                 version=1,
                 description="MLIP molecular dynamics",
-                usage="Runs MD with the MLIP; chain it into the EXAFS task.",
-                examples=[{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}],
+                usage="Runs MD with the MLIP; chain it into the EXAFS task." if full else None,
+                examples=(
+                    [{"task_id": "mlip.md.v1", "version": 1, "inputs": {"steps": 100}}]
+                    if full
+                    else None
+                ),
                 fingerprint="f" * 16,
                 targets=["gpu"],
-                input_schema={"type": "object"},
+                input_schema={"type": "object"} if full else None,
                 outputs={"traj_output": "TrajectoryData"},
             ),
             TaskInfo(
                 id="exafs.ensemble.v1",
                 version=1,
                 description="Ensemble-averaged EXAFS",
+                usage="" if full else None,
+                examples=[] if full else None,
                 fingerprint="e" * 16,
                 targets=["gpu"],
-                input_schema={"type": "object"},
+                input_schema={"type": "object"} if full else None,
                 outputs={"archive": "ExafsArchiveData"},
             ),
         ]
@@ -102,8 +110,8 @@ class FakeBackend:
             correlation_id="none",
         )
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse:
-        self.calls.append(("get_proposal", plan_id))
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        self.calls.append(("get_proposal", (plan_id, include_cifs)))
         return ProposeResponse(
             plan_id=plan_id,
             approve_url=f"http://127.0.0.1:8765/approve/{plan_id}",
@@ -122,13 +130,30 @@ class FakeBackend:
         self.calls.append(("events", (after, limit)))
         return EventsResponse(events=[_event(PLAN_ID)], next_after=4)
 
-    def list_chains(self, states=None, task_id=None, since=None, active=False):
-        self.calls.append(("list_chains", (states, task_id, since, active)))
+    def list_chains(
+        self,
+        states=None,
+        task_id=None,
+        since=None,
+        active=False,
+        investigation=None,
+        element=None,
+        query=None,
+        limit=100,
+    ):
+        self.calls.append(
+            (
+                "list_chains",
+                (states, task_id, since, active, investigation, element, query, limit),
+            )
+        )
         return [
             ChainSummary(
                 plan_id=PLAN_ID,
                 state="running",
                 created="2026-11-05T10:00:00",
+                investigation=INVESTIGATION,
+                formulas=["Au32"],
                 task_ids=["mlip.md.v1"],
                 correlation_id="none",
             )
@@ -213,6 +238,26 @@ class FakeBackend:
         )
 
 
+class ApprovingBackend(FakeBackend):
+    """A backend the caller may approve through: `approve_from_app` is registered over it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.approved = False
+
+    def approve(
+        self, plan_id: str, approver_name: str = "approver", approved_via: str = "http"
+    ) -> None:
+        self.calls.append(("approve", (plan_id, approver_name, approved_via)))
+        self.approved = True
+
+    def check(self, plan_id: str) -> CheckResponse:
+        result = super().check(plan_id)
+        if self.approved:
+            result.state = "running"
+        return result
+
+
 def _event(plan_id: str) -> PlanEvent:
     return PlanEvent(
         seq=4,
@@ -242,19 +287,23 @@ def _plan_args() -> dict[str, Any]:
     }
 
 
-def _run(backend: FakeBackend, body):
+def _run(backend: FakeBackend, body, **build_kwargs):
     async def main():
-        async with Client(build_mcp(backend)) as client:
+        async with Client(build_mcp(backend, **build_kwargs)) as client:
             return await body(client)
 
     return anyio.run(main)
 
 
-def _list_tools(backend: FakeBackend | None = None):
+def _list_tools(backend: FakeBackend | None = None, **build_kwargs):
     async def body(client):
         return await client.list_tools()
 
-    return _run(backend or FakeBackend(), body).tools
+    return _run(backend or FakeBackend(), body, **build_kwargs).tools
+
+
+def _app_only(tool) -> bool:
+    return bool(tool.meta) and tool.meta.get("ui", {}).get("visibility") == ["app"]
 
 
 def _walk_keys(node: Any):
@@ -288,6 +337,55 @@ def test_tools_are_exactly_the_agent_operations_that_name_a_tool():
         "session_end",
         "what_changed",
     }
+
+
+def test_approve_from_app_is_an_app_only_tool_of_an_approving_backend():
+    tools = _list_tools(ApprovingBackend())
+    assert {tool.name for tool in tools if not _app_only(tool)} == TOOL_NAMES
+    assert {tool.name for tool in tools if _app_only(tool)} == APP_ONLY_TOOL_NAMES
+
+
+def test_approve_from_app_is_not_registered_without_elicitation_approval():
+    names = {tool.name for tool in _list_tools(ApprovingBackend(), approval_mode="url")}
+    assert not names & APP_ONLY_TOOL_NAMES
+    assert not {tool.name for tool in _list_tools(FakeBackend())} & APP_ONLY_TOOL_NAMES
+
+
+def _approve_from_app(backend: ApprovingBackend, **arguments):
+    async def body(client):
+        proposed = await client.call_tool("propose_run", {"plan": _plan_args()})
+        plan_id = proposed.structured_content["plan_id"]
+        return await client.call_tool("approve_from_app", {"plan_id": plan_id, **arguments})
+
+    return _run(backend, body)
+
+
+def test_approve_from_app_approves_and_returns_the_check():
+    backend = ApprovingBackend()
+    result = _approve_from_app(backend, confirm=" Approve ", approver_name=" Alice ")
+    assert not result.is_error
+    assert result.structured_content["plan_id"] == PLAN_ID
+    assert result.structured_content["state"] == "running"
+    assert ("approve", (PLAN_ID, "Alice", "elicitation")) in backend.calls
+
+
+def test_approve_from_app_accepts_the_plan_id_and_defaults_the_name():
+    backend = ApprovingBackend()
+    result = _approve_from_app(backend, confirm=PLAN_ID)
+    assert not result.is_error
+    assert ("approve", (PLAN_ID, "approver", "elicitation")) in backend.calls
+
+
+def test_approve_from_app_refuses_a_wrong_confirmation():
+    backend = ApprovingBackend()
+    assert _approve_from_app(backend, confirm="yes").is_error
+    assert not backend.approved
+
+
+def test_approve_from_app_refuses_a_reserved_approver_name():
+    backend = ApprovingBackend()
+    assert _approve_from_app(backend, confirm="approve", approver_name="Auto").is_error
+    assert not backend.approved
 
 
 def test_the_guide_prompt_lists_every_task_with_its_usage_and_the_pause_guidance():
@@ -400,19 +498,30 @@ def test_read_tools_forward_arguments():
     backend = FakeBackend()
 
     async def body(client):
-        await client.call_tool("search_tasks", {"query": "md"})
+        await client.call_tool("search_tasks", {"query": "md", "detail": "full"})
         await client.call_tool("check", {"plan_id": PLAN_ID})
         await client.call_tool(
             "list_chains",
-            {"states": ["paused"], "task_id": "mlip.md.v1", "active": True},
+            {
+                "states": ["paused"],
+                "task_id": "mlip.md.v1",
+                "active": True,
+                "investigation": INVESTIGATION,
+                "element": "Au",
+                "query": "smoke",
+                "limit": 10,
+            },
         )
         return await client.call_tool("get_result", {"uuid": "abc-123"})
 
     result = _run(backend, body)
     assert result.structured_content["pk"] == 7
-    assert backend.calls[0] == ("search_tasks", "md")
+    assert backend.calls[0] == ("search_tasks", ("md", "full"))
     assert backend.calls[1] == ("check", PLAN_ID)
-    assert backend.calls[2] == ("list_chains", (["paused"], "mlip.md.v1", None, True))
+    assert backend.calls[2] == (
+        "list_chains",
+        (["paused"], "mlip.md.v1", None, True, INVESTIGATION, "Au", "smoke", 10),
+    )
     assert backend.calls[3] == ("get_result", "abc-123")
 
 
@@ -420,14 +529,14 @@ def test_proposal_and_event_tools_forward_arguments():
     backend = FakeBackend()
 
     async def body(client):
-        await client.call_tool("get_proposal", {"plan_id": PLAN_ID})
+        await client.call_tool("get_proposal", {"plan_id": PLAN_ID, "include_cifs": True})
         await client.call_tool("plan_events", {"plan_id": PLAN_ID, "after": 2, "limit": 9})
         return await client.call_tool("events", {"after": 4})
 
     result = _run(backend, body)
     assert not result.is_error
     assert result.structured_content["next_after"] == 4
-    assert backend.calls[0] == ("get_proposal", PLAN_ID)
+    assert backend.calls[0] == ("get_proposal", (PLAN_ID, True))
     assert backend.calls[1] == ("plan_events", (PLAN_ID, 2, 9))
     assert backend.calls[2] == ("events", (4, 100))
 

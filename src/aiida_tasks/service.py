@@ -23,6 +23,7 @@ from aiida_tasks.registry import Registry, ViewRegistry
 from aiida_tasks.results import Results
 from aiida_tasks.transports.http import create_app
 from aiida_tasks.transports.mcp import mounted_app
+from aiida_tasks.transports.mcp_apps import derive_view_secret
 from aiida_tasks.worker import AiiDAWorker
 
 ALLOWED_HOSTS_ENV = "AIIDA_TASKS_ALLOWED_HOSTS"
@@ -99,6 +100,9 @@ def assemble_app(
 
     `approval_mode` is how `propose_run` asks an MCP client's person to approve (see
     `Settings.approval_mode`).
+
+    The signed viewer pages (`/ui/*`) and the `view_url` of MCP tool results share one secret,
+    derived from the agent token, so a link survives a restart until it expires.
     """
     resource_metadata_url = None
     if oauth is not None:
@@ -109,7 +113,8 @@ def assemble_app(
             verifier = OAuthVerifier(oauth, tokens, audience=oauth.audience or resource_url)
         resource = AnyHttpUrl(resource_url)
         resource_metadata_url = str(build_resource_metadata_url(resource))
-    app = create_app(core, tokens, verifier)
+    view_secret = derive_view_secret(tokens.agent)
+    app = create_app(core, tokens, verifier, view_secret)
     if oauth is not None:
         app.router.routes.extend(
             create_protected_resource_routes(
@@ -127,6 +132,7 @@ def assemble_app(
         resource_metadata_url,
         approve_base_url or base_url,
         approval_mode,
+        view_secret=view_secret,
     )
     app.mount("/mcp", mcp_app)
     app.add_middleware(_McpTrailingSlash)

@@ -371,7 +371,7 @@ class ApprovalBackend:
         self.proposed.append(plan)
         return self.get_proposal(PLAN)
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse:
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
         return ProposeResponse(
             plan_id=plan_id,
             approve_url=f"{BASE_URL}/approve/{plan_id}",

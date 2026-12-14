@@ -28,7 +28,13 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
 .card .trust-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .actions-list { margin: 0 0 8px; }
 .actions-list li { margin: 2px 0; }
-.approve { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.approve { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.approve-form { display: flex; flex-direction: column; gap: 4px; max-width: 420px; }
+.approve-form label { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.approve-form input { font: inherit; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--fg); }
+.approve-form button { margin-top: 8px; align-self: flex-start; }
+.approve-msg.err { color: var(--err-fg); font-size: 12px; }
+.approve-fallback { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 </style>
 </head>
 <body>
@@ -111,6 +117,7 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
       trust: raw.trust || extra.trust || 'registered',
       pk: raw.pk !== undefined && raw.pk !== null ? raw.pk : env.pk,
       uuid: env.uuid || raw.process_uuid || raw.uuid || null,
+      view_url: raw.view_url || env.view_url || null,
       headline: env.headline || raw.headline || {},
       failed: raw.failed_flags || [],
       warnings: issueTexts(env.warnings).concat(issueTexts(raw.warnings)),
@@ -257,15 +264,48 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
 
   function approveBlock(p) {
     var box = el('div', { 'class': 'approve' });
-    box.appendChild(el('span', { text: 'A person must approve before any compute runs.' }));
-    var open = el('button', { type: 'button', text: 'Open approval page' });
-    open.addEventListener('click', function () {
-      AppKit.openLink(p.approve_url).catch(function () {
-        AppKit.showNotices($('notices'), ['The host did not open the link; copy it: ' + p.approve_url], 'info');
+    box.appendChild(el('strong', { text: 'A person must approve before any compute runs.' }));
+    var form = el('form', { 'class': 'approve-form' });
+    var confirm = el('input', { type: 'text', id: 'approve-confirm', placeholder: 'approve', autocomplete: 'off' });
+    var who = el('input', { type: 'text', id: 'approve-name', placeholder: 'e.g. Jane Doe', maxlength: '100', autocomplete: 'off' });
+    var go = el('button', { type: 'submit', 'class': 'primary', text: 'Approve & Run' });
+    var msg = el('div', { 'class': 'approve-msg', role: 'status' });
+    go.disabled = true;
+    form.appendChild(el('label', { 'for': 'approve-confirm', text: 'Type "approve" or ' + p.plan_id + ' to confirm' }));
+    form.appendChild(confirm);
+    form.appendChild(el('label', { 'for': 'approve-name', text: 'Approver name (optional, recorded in provenance)' }));
+    form.appendChild(who);
+    form.appendChild(go);
+    form.appendChild(msg);
+    var confirmed = function () {
+      var t = confirm.value.trim();
+      return t.toLowerCase() === 'approve' || t === p.plan_id;
+    };
+    confirm.addEventListener('input', function () { go.disabled = !confirmed(); });
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      if (!confirmed()) return;
+      go.disabled = true;
+      go.textContent = 'Approving\u2026';
+      msg.textContent = '';
+      AppKit.call('approve_from_app', { plan_id: p.plan_id, confirm: confirm.value.trim(), approver_name: who.value.trim() }).then(function (data) {
+        check = data;
+        AppKit.showNotices($('notices'), [], 'err');
+        render();
+      }).catch(function (e) {
+        msg.textContent = 'Approval failed: ' + e.message;
+        msg.className = 'approve-msg err';
+        go.textContent = 'Approve & Run';
+        go.disabled = !confirmed();
+        AppKit.reportSizeSoon();
       });
     });
-    box.appendChild(open);
-    box.appendChild(el('code', { 'class': 'meta', text: p.approve_url }));
+    box.appendChild(form);
+    var open = el('a', { 'class': 'btn', href: p.approve_url, target: '_blank', rel: 'noopener', text: 'Open approval page' });
+    var fallback = el('div', { 'class': 'approve-fallback' });
+    fallback.appendChild(open);
+    fallback.appendChild(el('code', { 'class': 'meta', text: p.approve_url }));
+    box.appendChild(fallback);
     return box;
   }
 
@@ -324,7 +364,7 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
     var dl = el('dl');
     if (nd.pk !== undefined && nd.pk !== null) AppKit.row(dl, 'pk', String(nd.pk));
     if (nd.target) AppKit.row(dl, 'target', nd.target);
-    if (nd.uuid) AppKit.row(dl, 'node', AppKit.chip(nd.uuid, openNode));
+    if (nd.uuid) AppKit.row(dl, 'node', AppKit.chip(nd.uuid, openNode, nd.view_url));
     if (nd.failed.length) AppKit.row(dl, 'failed flags', nd.failed.join(', '));
     card.appendChild(dl);
     if (nd.failed.length) {
@@ -338,7 +378,11 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
         var li = el('li');
         li.appendChild(el('strong', { text: k + ': ' }));
         li.appendChild(document.createTextNode(String(hv.value) + (hv.unit ? ' ' + hv.unit : '')));
-        if (hv.cite) li.appendChild(el('div', { 'class': 'meta', text: hv.cite }));
+        if (hv.cite) {
+          li.appendChild(nd.view_url
+            ? el('div', { 'class': 'meta' }, el('a', { href: nd.view_url, target: '_blank', rel: 'noopener', text: hv.cite }))
+            : el('div', { 'class': 'meta', text: hv.cite }));
+        }
         ul.appendChild(li);
       });
       card.appendChild(ul);
@@ -413,6 +457,7 @@ svg g.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
 
   function onData(data) {
     AppKit.showNotices($('notices'), [], 'err');
+    if (isObj(data) && isObj(data.proposal) && data.proposal.approve_url !== undefined) data = data.proposal;
     if (isObj(data) && (data.nodes || data.edges) && !data.steps) {
       generic = data;
       planId = planId || data.plan_id || data.root_uuid || null;

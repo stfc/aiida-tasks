@@ -4,8 +4,10 @@ Offline, single-file viewers for the MCP apps and standalone `/ui/*` pages. Ever
 containers: nothing is installed on the host and there is no `node_modules` here. Measured
 benchmarks from the initial evaluation are in `RESULTS.md`.
 
-Run `make viewers` from the repository root to rebuild the shipped lean bundles and copy them
-into `src/aiida_tasks/transports/`.
+Run `make viewers` from the repository root to build the gitignored lean bundles into
+`src/aiida_tasks/transports/{plot_viewer,structure_viewer}.html` for local bind-mounted dev runs.
+Container builds (`deploy/Dockerfile` and `deploy/Dockerfile.service`) run the same Vite build
+automatically in a `node:24-bookworm-slim` build stage, so built HTML files are never committed.
 
 | viewer | source | single-file output |
 |---|---|---|

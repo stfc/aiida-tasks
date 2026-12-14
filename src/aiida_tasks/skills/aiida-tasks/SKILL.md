@@ -28,25 +28,33 @@ Do the steps in order. Each ends on a criterion.
    --mcp aiida-tasks=V --goal "..."` / `session_start`. Done when you hold the `session_id`. Pass it to
    every call that takes one. A session closes on its own after it has been idle too long; if a call says
    `session_ended`, start a new one. A closed session can still take its transcript (step 10), once.
-4. **Search.** `search [QUERY]` / `search_tasks`. Read each task's `usage`, `input_schema`, `examples`,
-   `targets` and `unavailable`. Done when every step you plan uses a listed task, its exact `version`, and a
-   target that is not unavailable. Use only inputs the schema lists.
+4. **Search.** `search [QUERY]` / `search_tasks`. Returns compact summaries by default (`id`, `version`,
+   `description`, `targets`, `unavailable`, `outputs`). Pass `--full` / `detail="full"` with a `query`
+   naming the task(s) you plan to use to read their `usage`, `input_schema` and `examples`. Done when every
+   step you plan uses a listed task, its exact `version`, and a target that is not unavailable. Use only
+   inputs the schema lists.
 5. **Propose.** Write the plan as JSON (`steps`, each with `task_id`, `version`, `inputs`, `target`, `note`).
    `aiida-tasks propose plan.json --investigation SLUG --session SESSION_ID` / `propose_run`. **Every step
    carries a `note`**: why this step is run and why its inputs have these values, in a sentence or two. It is
    stored on the step's process. Chain steps with `{"step": i, "output": "port"}`. Done when the reply holds a
-   `plan_id` and an `approve_url`. If it holds errors, change the inputs they name and propose again. To
-   replace a plan, set `supersedes` to its `plan_id`.
-6. **Hand over for approval.** Give the person the `approve_url` and a summary of the plan: steps, predicted
-   sizes, notes. Done when you have told them that they must open it and approve. Then wait. Approval needs
-   the approver token, which only the person holds: you never `approve`, `continue` or `stop`, and you never
-   ask for or pass that token.
+   `plan_id`. If it holds errors, change the inputs they name and propose again. To replace a plan, set
+   `supersedes` to its `plan_id`.
+6. **Hand over for approval.** Under MCP elicitation, `propose_run` asks the person directly through an
+   inline confirmation form: when it returns `approved: true`, the plan is already approved and running —
+   go straight to step 7 and do not ask the person to open `approve_url`. Only when the state is still
+   `awaiting_approval` (CLI, URL mode, or declined/unsupported form) give the person the `approve_url` as a
+   clickable Markdown link (never in backticks) with a summary of the plan (steps, predicted sizes, notes)
+   and tell them they must open it and approve. Approval needs the approver token or confirmation, which
+   only the person holds: you never `approve`, `continue` or `stop`, and you never ask for or pass that token.
 7. **Follow.** `what-changed SLUG --after N --session SESSION_ID` / `what_changed`: start at `0`, then pass
    the reply's `next_after` as the next `after`. Always pass the session id: polling with it keeps your session
    from timing out while a long run goes on; if the reply shows `session_ended` for your session, the timeout
    closed it: start a new one. It returns every event of the investigation in order: plan, session and
-   investigation events. `check PLAN_ID` / `check` gives one plan's state and its `next_actions`; do what they
-   say. Done when the plan is `finished`, `failed` or `stopped`.
+   investigation events. `check PLAN_ID` / `check` gives one plan's state, its `next_actions`, each step's
+   `structure_uuid` and `process_uuid`, and every finished step's `envelope` (including `outputs`). To find
+   existing plans, filter `list` / `list_chains` by `investigation`, `element`, `query`, `task_id`, `states`
+   or `active` (newest first, with `investigation` and `formulas`). Done when the plan is `finished`, `failed`
+   or `stopped`.
 8. **Pauses.** A paused plan waits for a person. Read `pause_code` and `pause_reason`, tell the person, and
    wait.
    - `differs`: a later step would run differently from what was approved (another transport, computer,
@@ -57,8 +65,12 @@ Do the steps in order. Each ends on a criterion.
      person the new differences and let them continue again. When a limit is exceeded, propose again instead.
    - `flags`: the person decides whether the failed flags are acceptable.
    - `fingerprint_changed`, `step_blocked`: propose again with `supersedes`.
-9. **Results.** `result UUID` / `get_result`. Done when every number you will quote comes from an envelope or
-   a stored node you read in this session.
+9. **Results & 3D viewer.** `result UUID` / `get_result`. Use `check(plan_id)` to get any step's input
+   `structure_uuid` (present after approval, and for chained steps after the upstream step finishes) or
+   finished `envelope.outputs[port]` UUID directly (no need to scan `plan_events`). Calling
+   `get_result(uuid)` on a `StructureData` or `TrajectoryData` renders it inline in the 3D viewer; use
+   `get_view` for plots (`series`) or standalone `view_url` links (always as clickable Markdown links).
+   Done when every number you will quote comes from an envelope or a stored node you read in this session.
 10. **End.** Write the session as JSONL, one `{"role", "content", "tool"?}` per line, then
     `session-end SESSION_ID --transcript FILE` / `session_end`. The service shortens long tool output and
     removes known secrets (and any pasted approver token) before it stores the transcript, and caps every

@@ -654,8 +654,21 @@ def test_a_chained_structure_is_derived_once_across_repeated_advances(harness_fa
             ),
         ],
     )
-    proposed, _ = propose_and_approve(harness, spec)
+    proposed = harness.api.propose_run(spec)
+    before = harness.api.check(proposed.plan_id)
+    assert [s.structure_uuid for s in before.steps] == [None, None]
+
+    harness.api.approve(proposed.plan_id)
+    after_approve = harness.api.check(proposed.plan_id)
+    assert after_approve.steps[0].structure_uuid is not None
+    assert after_approve.steps[1].structure_uuid is None
+    assert isinstance(orm.load_node(uuid=after_approve.steps[0].structure_uuid), orm.StructureData)
+
     produce_structure(harness, pid(harness, proposed.plan_id))
     harness.api.advance(proposed.plan_id)
     harness.api.advance(proposed.plan_id)
     assert len(harness.submitter.calls) == 2
+
+    after_advance = harness.api.check(proposed.plan_id)
+    assert after_advance.steps[1].structure_uuid is not None
+    assert isinstance(orm.load_node(uuid=after_advance.steps[1].structure_uuid), orm.StructureData)

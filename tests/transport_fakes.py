@@ -150,17 +150,20 @@ class FakeApi:
             correlation_id="corr-1",
         )
 
-    def search_tasks(self, query: str | None = None) -> list[TaskInfo]:
-        self._record("search_tasks", query)
+    def search_tasks(self, query: str | None = None, detail: str = "summary") -> list[TaskInfo]:
+        self._record("search_tasks", query, detail=detail)
+        full = detail == "full"
         return [
             TaskInfo(
                 id="mlip.md.v1",
                 version=1,
                 description="MD with an MLIP",
+                usage="Runs MD." if full else None,
+                examples=[] if full else None,
                 fingerprint="f" * 16,
                 targets=["local"],
                 unavailable={},
-                input_schema={},
+                input_schema={} if full else None,
                 outputs={"traj_output": "TrajectoryData"},
             )
         ]
@@ -172,8 +175,8 @@ class FakeApi:
         self.states[PLAN_ID] = "awaiting_approval"
         return proposal()
 
-    def get_proposal(self, plan_id: str) -> ProposeResponse:
-        self._record("get_proposal", plan_id)
+    def get_proposal(self, plan_id: str, include_cifs: bool = False) -> ProposeResponse:
+        self._record("get_proposal", plan_id, include_cifs=include_cifs)
         self._plan_state(plan_id)
         return proposal(plan_id)
 
@@ -200,13 +203,29 @@ class FakeApi:
         task_id: str | None = None,
         since: str | None = None,
         active: bool = False,
+        investigation: str | None = None,
+        element: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
     ) -> list[ChainSummary]:
-        self._record("list_chains", states=states, task_id=task_id, since=since, active=active)
+        self._record(
+            "list_chains",
+            states=states,
+            task_id=task_id,
+            since=since,
+            active=active,
+            investigation=investigation,
+            element=element,
+            query=query,
+            limit=limit,
+        )
         return [
             ChainSummary(
                 plan_id=PLAN_ID,
                 state=self.states[PLAN_ID],
                 created="2026-11-05T10:00:00+00:00",
+                investigation=INVESTIGATION,
+                formulas=["Cu4"],
                 task_ids=["mlip.md.v1"],
                 correlation_id="corr-1",
             )

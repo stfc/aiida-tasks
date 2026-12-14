@@ -80,7 +80,13 @@ def _plan_count(harness) -> int:
 
 def test_search_lists_loaded_tasks_with_fingerprints_and_unavailable_targets(harness_factory):
     harness = harness_factory([StructureProducer, GatedTask])
-    found = {t.id: t for t in harness.api.search_tasks()}
+    summary = {t.id: t for t in harness.api.search_tasks()}
+    assert set(summary) == {"stub.structure.v1", "stub.gated.v1"}
+    assert summary["stub.structure.v1"].input_schema is None
+    assert summary["stub.structure.v1"].usage is None
+    assert summary["stub.structure.v1"].examples is None
+
+    found = {t.id: t for t in harness.api.search_tasks(detail="full")}
 
     assert set(found) == {"stub.structure.v1", "stub.gated.v1"}
     producer = found["stub.structure.v1"]
@@ -763,3 +769,92 @@ def test_supersedes_must_name_an_existing_plan(harness_factory):
             PlanSpec(investigation=INVESTIGATION, steps=[PRODUCE], supersedes="plan_000000000000")
         )
     assert _codes(excinfo.value) == {"unknown_plan"}
+
+
+# ---- get_proposal CIF redaction and list_chains discovery ---------------------------------
+
+
+def test_proposal_redacts_inline_cifs_unless_requested(harness_factory):
+    cif = Structure(Lattice.cubic(5.43), ["Si", "Si"], [[0, 0, 0], [0.25, 0.25, 0.25]]).to(
+        fmt="cif"
+    )
+    harness = harness_factory([StructureProducer], mp=MP_OK)
+    cif_step = StepSpec(task_id="stub.structure.v1", version=1, inputs={"structure": {"cif": cif}})
+    proposed = harness.api.propose_run(
+        PlanSpec(investigation=INVESTIGATION, steps=[cif_step, PRODUCE])
+    )
+
+    redacted = proposed.steps[0].inputs["structure"]
+    assert redacted["cif_omitted"] is True
+    assert redacted["cif_bytes"] == len(cif.encode("utf-8"))
+    assert redacted["formula"] == "Si2"
+    assert redacted["natoms"] == 2
+    assert proposed.steps[1].inputs["structure"] == {"mp_id": "mp-1"}
+
+    assert harness.api.get_proposal(proposed.plan_id).steps[0].inputs["structure"] == redacted
+    with_cif = harness.api.get_proposal(proposed.plan_id, include_cifs=True)
+    assert with_cif.steps[0].inputs["structure"] == {"cif": cif}
+    # Approval still materialises from the stored CIF without error.
+    harness.api.approve(proposed.plan_id)
+
+
+def test_list_chains_returns_newest_first_with_metadata_and_filters(harness_factory):
+    au = Structure(Lattice.cubic(4.08), ["Au"], [[0, 0, 0]])
+    mapi = Structure(
+        Lattice.cubic(6.3),
+        ["Pb", "I", "C", "N", "H"],
+        [[0, 0, 0], [0.5, 0, 0], [0.5, 0.5, 0.5], [0.5, 0.5, 0.25], [0.5, 0.25, 0.5]],
+    )
+    harness = harness_factory([StructureProducer, NoopTask], mp={"mp-81": au, "mp-99": mapi})
+    harness.api.create_investigation(InvestigationSpec(slug="au-smoke", goal="Au test"))
+    harness.api.create_investigation(InvestigationSpec(slug="mapi-bulk", goal="MAPI test"))
+
+    p1 = harness.api.propose_run(
+        PlanSpec(
+            investigation="au-smoke",
+            correlation_id="au-run",
+            steps=[
+                StepSpec(
+                    task_id="stub.structure.v1",
+                    version=1,
+                    inputs={"structure": {"mp_id": "mp-81"}},
+                    note="fcc gold smoke test",
+                )
+            ],
+        )
+    )
+    p2 = harness.api.propose_run(
+        PlanSpec(
+            investigation="mapi-bulk",
+            correlation_id="perovskite-1",
+            steps=[
+                StepSpec(
+                    task_id="stub.structure.v1",
+                    version=1,
+                    inputs={"structure": {"mp_id": "mp-99"}},
+                    note="bulk halide perovskite",
+                )
+            ],
+        )
+    )
+
+    all_chains = harness.api.list_chains()
+    assert [c.plan_id for c in all_chains] == [p2.plan_id, p1.plan_id]
+    assert all_chains[0].investigation == "mapi-bulk"
+    assert all_chains[0].formulas == ["CHINPb"]
+    assert all_chains[1].investigation == "au-smoke"
+    assert all_chains[1].formulas == ["Au"]
+
+    assert [c.plan_id for c in harness.api.list_chains(investigation="au-smoke")] == [p1.plan_id]
+    assert [c.plan_id for c in harness.api.list_chains(element="pb")] == [p2.plan_id]
+    assert [c.plan_id for c in harness.api.list_chains(element="Au")] == [p1.plan_id]
+    assert harness.api.list_chains(element="Cl") == []
+    assert [c.plan_id for c in harness.api.list_chains(query="gold")] == [p1.plan_id]
+    assert [c.plan_id for c in harness.api.list_chains(query="MAPI")] == [p2.plan_id]
+    assert [c.plan_id for c in harness.api.list_chains(limit=1)] == [p2.plan_id]
+
+    for bad_limit in (0, 501):
+        with pytest.raises(TaskError) as excinfo:
+            harness.api.list_chains(limit=bad_limit)
+        assert excinfo.value.status == 422
+        assert _codes(excinfo.value) == {"invalid_limit"}

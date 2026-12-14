@@ -183,14 +183,32 @@ def test_step_missing_its_version_is_rejected(client, core):
 
 
 def test_happy_path_passes_arguments_to_the_api(client, core):
-    response = client.post("/search_tasks", headers=AGENT, json={"query": "md"})
+    response = client.post("/search_tasks", headers=AGENT, json={"query": "md", "detail": "full"})
     assert response.json()[0]["id"] == "mlip.md.v1"
-    assert core.calls[-1] == ("search_tasks", ("md",), {})
+    assert core.calls[-1] == ("search_tasks", ("md",), {"detail": "full"})
+
+    response = client.post("/search_tasks", headers=AGENT)
+    assert response.status_code == 200
+    assert core.calls[-1] == ("search_tasks", (None,), {"detail": "summary"})
+
+    response = client.get(
+        f"/plans/{PLAN_ID}/proposal", headers=AGENT, params={"include_cifs": "true"}
+    )
+    assert response.status_code == 200
+    assert core.calls[-1] == ("get_proposal", (PLAN_ID,), {"include_cifs": True})
 
     response = client.get(
         "/plans",
         headers=AGENT,
-        params={"states": ["running", "paused"], "task_id": "mlip.md.v1", "active": "true"},
+        params={
+            "states": ["running", "paused"],
+            "task_id": "mlip.md.v1",
+            "active": "true",
+            "investigation": "test-investigation",
+            "element": "Cu",
+            "query": "smoke",
+            "limit": "25",
+        },
     )
     assert response.status_code == 200
     _, _, kwargs = core.calls[-1]
@@ -199,6 +217,10 @@ def test_happy_path_passes_arguments_to_the_api(client, core):
         "task_id": "mlip.md.v1",
         "since": None,
         "active": True,
+        "investigation": "test-investigation",
+        "element": "Cu",
+        "query": "smoke",
+        "limit": 25,
     }
 
     core.states[PLAN_ID] = "paused"

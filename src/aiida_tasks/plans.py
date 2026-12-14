@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     detail TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS plans_by_investigation ON plans(investigation, created);
 CREATE INDEX IF NOT EXISTS events_by_plan ON events(plan_id, seq);
 CREATE INDEX IF NOT EXISTS events_by_investigation ON events(investigation, seq);
 """
@@ -176,10 +177,14 @@ class PlanStore:
         states: list[str] | None = None,
         task_id: str | None = None,
         since: str | None = None,
+        investigation: str | None = None,
+        *,
+        newest_first: bool = False,
     ) -> list[PlanRecord]:
-        """Plans ordered by creation time. `states` filters on state, `since` keeps plans
-        created at or after that ISO timestamp, and `task_id` keeps plans with a step of
-        that task."""
+        """Plans ordered by creation time (oldest first unless `newest_first=True`). `states`
+        filters on state, `since` keeps plans created at or after that ISO timestamp,
+        `investigation` keeps plans of that investigation, and `task_id` keeps plans with a step
+        of that task."""
         clauses: list[str] = []
         params: list[Any] = []
         if states is not None:
@@ -190,10 +195,14 @@ class PlanStore:
         if since is not None:
             clauses.append("created >= ?")
             params.append(since)
+        if investigation is not None:
+            clauses.append("investigation = ?")
+            params.append(investigation)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = "created DESC, plan_id DESC" if newest_first else "created, plan_id"
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM plans {where} ORDER BY created, plan_id", params
+                f"SELECT * FROM plans {where} ORDER BY {order}", params
             ).fetchall()
         records = [_from_row(row) for row in rows]
         if task_id is not None:

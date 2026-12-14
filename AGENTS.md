@@ -7,14 +7,18 @@ pip/uv/venv/brew). Never push to GitHub.
 ## Running things
 
 ```bash
-make build                      # builds aiida-tasks-dev:latest from uv.lock
+make viewers                    # builds gitignored plot_viewer.html & structure_viewer.html in a node container
+make build                      # builds aiida-tasks-dev:latest from uv.lock (also builds viewers in-image)
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest pytest -q tests/test_x.py
 podman run --rm -v $PWD:/app aiida-tasks-dev:latest ruff check src tests   # image lacks ruff: uv pip install --system ruff in a throwaway container run
 make openapi                    # regenerates docs/openapi.json; commit it with every API change
 ```
 
 The host repo is bind-mounted over `/app`; the install is editable, so new `.py` files are picked up
-without a rebuild. New entry points, entry-point groups or dependencies need `make build`. The Podman
+without a rebuild. On a fresh checkout, run `make viewers` once so the gitignored single-file viewer
+HTML bundles exist under `src/aiida_tasks/transports/` for bind-mounted test runs (`make test` runs
+it automatically when they are absent). New entry points, entry-point groups or dependencies need
+`make build`. The Podman
 machine has 2GiB RAM: unit tests only, with the in-process `aiida_profile` fixture
 (`aiida.tools.pytest_fixtures`, sqlite backend, no broker); start no RabbitMQ or Postgres. The image is
 arm64 on the Mac, and the bundled FEFF binary is x86_64-only, so tests use a fake FEFF script as

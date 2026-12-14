@@ -129,13 +129,31 @@ var AppKit = (function () {
   }
 
   function openLink(url) {
+    if (!inFrame) { window.open(url, '_blank', 'noopener'); return Promise.resolve({}); }
     return request('ui/open-link', { url: url });
+  }
+
+  function standalone() {
+    var embedded = document.getElementById('aiida-standalone-data');
+    if (embedded && handlers.onToolResult) {
+      var parsed;
+      try { parsed = { data: JSON.parse(embedded.textContent) }; }
+      catch (e) { parsed = { error: [{ message: 'the embedded data is not valid JSON' }] }; }
+      handlers.onToolResult(parsed);
+    } else if (handlers.onStandalone) {
+      handlers.onStandalone();
+    }
   }
 
   function init(name, h) {
     handlers = h || {};
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(reportSizeSoon).observe(document.documentElement);
-    if (!inFrame) { if (handlers.onStandalone) handlers.onStandalone(); return; }
+    if (!inFrame) {
+      // The embedded data sits at the end of the body: an inline script runs before it is parsed.
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', standalone);
+      else standalone();
+      return;
+    }
     request('ui/initialize', {
       protocolVersion: APP_PROTOCOL,
       appInfo: { name: 'aiida-tasks-' + name, version: '0.1.0' },
@@ -198,7 +216,15 @@ var AppKit = (function () {
   }
 
   // A `[[aiida:<uuid>]]` citation that opens the node when clicked.
-  function chip(uuid, onOpen) {
+  // A signed `href` opens the node's page in a new tab with no host involved; without one the chip
+  // calls `onOpen`.
+  function chip(uuid, onOpen, href) {
+    if (href) {
+      return el('a', {
+        'class': 'chip', href: href, target: '_blank', rel: 'noopener',
+        title: 'Open this node in a new tab (' + uuid + ')', text: '[[aiida:' + uuid + ']]'
+      });
+    }
     var b = el('button', {
       type: 'button', 'class': 'chip', title: 'Open this node (' + uuid + ')',
       text: '[[aiida:' + uuid + ']]'
@@ -273,7 +299,7 @@ var AppKit = (function () {
       var ol = el('ul');
       ports.forEach(function (p) {
         var li = el('li', { text: p + ' ' });
-        li.appendChild(chip(data.outputs[p], o.onOpen));
+        li.appendChild(chip(data.outputs[p], o.onOpen, (data.output_view_urls || {})[p]));
         ol.appendChild(li);
       });
       card.appendChild(ol);
@@ -287,8 +313,16 @@ var AppKit = (function () {
       card.appendChild(el('div', { 'class': 'meta', text: 'Views' }));
       var vb = el('div');
       data.views.forEach(function (v) {
-        var b = el('button', { type: 'button', title: v.description || '', text: v.name });
-        if (o.onView) b.addEventListener('click', function () { o.onView(v.name, data.uuid); });
+        var b;
+        if (v.view_url) {
+          b = el('a', {
+            'class': 'btn', href: v.view_url, target: '_blank', rel: 'noopener',
+            title: v.description || '', text: v.name
+          });
+        } else {
+          b = el('button', { type: 'button', title: v.description || '', text: v.name });
+          if (o.onView) b.addEventListener('click', function () { o.onView(v.name, data.uuid); });
+        }
         vb.appendChild(b);
         vb.appendChild(document.createTextNode(' '));
       });

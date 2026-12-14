@@ -100,5 +100,7 @@ with every plugin from PyPI. Nothing is installed on the host; everything runs i
 ## Tests
 
 ```bash
-make build && make test
+make viewers && make build && make test
 ```
+
+The single-file plot and structure viewer bundles (`src/aiida_tasks/transports/{plot_viewer,structure_viewer}.html`) are built from `viewers/` and gitignored: Docker image builds (`deploy/Dockerfile`, `deploy/Dockerfile.service`) compile them automatically in a Node build stage, and `make viewers` (or `make test` on a fresh checkout) builds them locally via a throwaway Node container for bind-mounted dev runs.
