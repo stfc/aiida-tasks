@@ -88,6 +88,9 @@ class Availability:
         self._cache[key] = (now + self._ttl_s, found)
         return found
 
+    def clear(self) -> None:
+        self._cache.clear()
+
 
 def unavailable_reason(issues: list[Issue]) -> str | None:
     """The error messages of a preflight, joined, or None when there are none."""

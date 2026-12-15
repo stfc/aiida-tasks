@@ -28,6 +28,7 @@ from aiida_tasks.models import (
     PlanEvent,
     PlanSpec,
     ProposeResponse,
+    ReloadResponse,
     ResolvedStep,
     Session,
     SessionStart,
@@ -297,6 +298,16 @@ class FakeApi:
         self.states[plan_id] = "stopped"
         return self._check(plan_id)
 
+    def reload(self) -> ReloadResponse:
+        self._record("reload")
+        return ReloadResponse(
+            loaded=["mlip.md.v1@1"],
+            skipped={},
+            delisted={},
+            taskset_hash="abc123",
+            policy_problems=[],
+        )
+
     def capabilities(self) -> Capabilities:
         self._record("capabilities")
         return Capabilities(
@@ -348,7 +359,8 @@ class FakeApi:
         return WhatChanged(investigation=investigation, events=[EVENT], next_after=EVENT.seq)
 
     def approver_calls(self) -> list[str]:
-        return [name for name, _, _ in self.calls if name in ("approve", "continue_", "stop")]
+        approver = ("approve", "continue_", "stop", "reload")
+        return [name for name, _, _ in self.calls if name in approver]
 
 
 def make_tokens(tmp_path, agent: str = "agent-secret", approver: str = "approver-secret") -> Tokens:

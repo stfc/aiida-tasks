@@ -94,6 +94,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("approve", "approver", "POST", "/plans/{plan_id}/approve", cli_name="approve"),
     Operation("continue_", "approver", "POST", "/plans/{plan_id}/continue", cli_name="continue"),
     Operation("stop", "approver", "POST", "/plans/{plan_id}/stop", cli_name="stop"),
+    Operation("reload", "approver", "POST", "/reload", cli_name="reload"),
 )
 
 # Routes served without a bearer token and outside the operation table.

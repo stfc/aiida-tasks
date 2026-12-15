@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar
 
 import numpy as np
@@ -13,7 +14,7 @@ from pydantic import BaseModel, create_model
 
 from aiida_tasks.models import Envelope, Model, NodeDescriptor, TaskError
 from aiida_tasks.registry import Registry, ViewRegistry
-from aiida_tasks.results import Results
+from aiida_tasks.results import RECENT_LOG_LIMIT, RECENT_LOG_MAX_CHARS, Results
 from aiida_tasks.task import Task, View
 
 STUB = "stub.task.v1"
@@ -391,6 +392,80 @@ def test_unknown_uuid_is_404(results):
     with pytest.raises(TaskError) as excinfo:
         results.get_view(missing, "structure-view")
     assert excinfo.value.status == 404
+
+
+def _envelope_with_status(status: str) -> Task:
+    class _StatusTask(_StubTask):
+        id = STUB
+        version = 1
+
+        def summarise(self, node):
+            return Envelope(
+                task_id=self.id,
+                task_version=self.version,
+                uuid=node.uuid,
+                pk=node.pk,
+                status=status,
+                extra={"kept": 1},
+            )
+
+    return _StatusTask()
+
+
+def _log_entry(node, message: str, minute: int, level: str = "INFO") -> None:
+    orm.Log(
+        time=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=minute),
+        loggername="aiida_tasks.test",
+        levelname=level,
+        dbnode_id=node.pk,
+        message=message,
+    )
+
+
+def test_failed_envelope_carries_bounded_recent_logs(results):
+    wc = _workchain()
+    for minute in range(25):
+        _log_entry(wc, f"m{minute}", minute)
+    _log_entry(wc, "y" * 600, 25, level="ERROR")
+
+    envelope = results.envelope(_envelope_with_status("failed"), wc)
+
+    recent = envelope.extra["recent_logs"]
+    assert len(recent) == RECENT_LOG_LIMIT
+    assert [row["message"] for row in recent[:-1]] == [f"m{m}" for m in range(6, 25)]
+    assert recent[-1]["message"] == "y" * RECENT_LOG_MAX_CHARS + "..."
+    assert set(recent[0]) == {"time", "level", "logger", "message"}
+    assert recent[-1]["level"] == "ERROR"
+    assert envelope.extra["kept"] == 1
+
+
+@pytest.mark.parametrize("status", ["failed", "needs_attention"])
+def test_diagnostic_statuses_get_recent_logs(results, status):
+    wc = _workchain()
+    _log_entry(wc, "boom", 0, level="ERROR")
+
+    envelope = results.envelope(_envelope_with_status(status), wc)
+
+    assert [row["message"] for row in envelope.extra["recent_logs"]] == ["boom"]
+
+
+def test_finished_envelope_has_no_recent_logs(results):
+    wc = _workchain()
+    _log_entry(wc, "fine", 0)
+
+    envelope = results.envelope(_envelope_with_status("finished"), wc)
+
+    assert "recent_logs" not in envelope.extra
+    assert envelope.extra == {"kept": 1}
+
+
+def test_failed_envelope_without_logs_has_no_recent_logs(results):
+    wc = _workchain()
+
+    envelope = results.envelope(_envelope_with_status("failed"), wc)
+
+    assert "recent_logs" not in envelope.extra
+    assert envelope.extra == {"kept": 1}
 
 
 def test_reads_store_nothing(results):

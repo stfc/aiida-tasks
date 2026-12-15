@@ -1,6 +1,7 @@
-"""Conformance suite: every task loaded from the `aiida_tasks.tasks` entry points meets the `Task`
-contract. A new task is covered by adding its entry point; the only per-task data is `CASES`, which
-says what structure, upstream shapes and stored nodes to run its examples against."""
+"""Conformance suite: every task loaded from the `aiida_tasks.tasks` entry points and the packaged
+YAML manifests meets the `Task` contract. A new task is covered by adding its entry point or
+manifest; the only per-task data is `CASES`, which says what structure, upstream shapes and stored
+nodes to run its examples against."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from aiida_tasks.config import TargetConfig, load_settings
 from aiida_tasks.models import Issue, StepRef
 from aiida_tasks.planning import _data_class
 from aiida_tasks.policy import Policy
-from aiida_tasks.registry import ENTRY_POINT_GROUP, Registry
+from aiida_tasks.registry import ENTRY_POINT_GROUP, PACKAGED_MANIFESTS_DIR, Registry
 from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import to_structure_data
 from aiida_tasks.targets import role_issues
@@ -34,6 +35,7 @@ from aiida_tasks.task import (
     StepContext,
     Task,
 )
+from aiida_tasks.tasks.declarative import read_manifest
 from aiida_tasks.tasks.workchain import WorkChainTask
 
 PRESETS = PRESET_PATH.parent
@@ -137,8 +139,15 @@ def sssp(aiida_profile_clean):
 
 def test_every_entry_point_loads_and_is_named_by_its_task_id():
     assert REGISTRY.delisted == {}
-    registered = {ep.name for ep in entry_points(group=ENTRY_POINT_GROUP)}
-    assert registered == {task.id for task in LOADED}
+    skipped = set(REGISTRY.skipped)
+    registered = {ep.name for ep in entry_points(group=ENTRY_POINT_GROUP)} - skipped
+    packaged = {
+        read_manifest(path).id
+        for path in PACKAGED_MANIFESTS_DIR.glob("*.yaml")
+        if str(path) not in skipped
+    }
+    assert registered | packaged == {task.id for task in LOADED}
+    assert {"dft.scf.v1", "exafs.chir.v1"} <= packaged
 
 
 @tasks

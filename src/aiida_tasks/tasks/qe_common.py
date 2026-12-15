@@ -128,6 +128,7 @@ class PwTask(WorkChainTask):
     """
 
     code_roles: ClassVar[tuple[str, ...]] = (PW_ROLE,)
+    role_plugins: ClassVar[dict[str, str]] = {PW_ROLE: "quantumespresso.pw"}
     structure_field: ClassVar[str | None] = "structure"
     supercell_field: ClassVar[str | None] = None
     allowlisted_fields: ClassVar[dict[str, str]] = {}

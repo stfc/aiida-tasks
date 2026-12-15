@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import logging
+import signal
 import stat
+import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import click
 import pytest
+import yaml
+from aiida import orm
 from click.testing import CliRunner
 
 from aiida_tasks.auth import authenticate, hash_token, load_tokens
 from aiida_tasks.config import TargetConfig, load_settings
-from aiida_tasks.models import Issue, TaskError
+from aiida_tasks.models import Issue, ReloadResponse, TaskError
 from aiida_tasks.ops import OPERATIONS
+from aiida_tasks.policy import Policy
 from aiida_tasks.transports import cli
 from aiida_tasks.transports.cli import main
 
@@ -97,6 +102,7 @@ def _argv(tmp_path) -> dict[str, list[str]]:
         "approve": ["approve", PLAN_ID],
         "continue": ["continue", PLAN_ID],
         "stop": ["stop", PLAN_ID],
+        "reload": ["reload"],
         "advance": ["advance", PLAN_ID],
         "events": ["events"],
         "capabilities": ["capabilities"],
@@ -317,10 +323,11 @@ def test_stop_asks_for_no_name(config, clients, monkeypatch):
     assert result.exit_code == 0, result.output
 
 
-@pytest.mark.parametrize("command", ["approve", "stop", "continue"])
+@pytest.mark.parametrize("command", ["approve", "stop", "continue", "reload"])
 def test_approver_commands_refuse_without_a_terminal(config, clients, command):
     config_path, _ = config
-    result = CliRunner().invoke(main, ["--config", str(config_path), command, PLAN_ID])
+    args = [] if command == "reload" else [PLAN_ID]
+    result = CliRunner().invoke(main, ["--config", str(config_path), command, *args])
     assert result.exit_code == 1
     assert "terminal" in result.output
     assert clients == []
@@ -649,6 +656,254 @@ def test_init_config_is_idempotent_and_never_rotates(tmp_path, monkeypatch):
     assert _agent_token(base) == token_before
 
 
+def test_reload_sends_the_typed_approver_token(config, clients, tty):
+    config_path, _ = config
+    result = CliRunner().invoke(main, ["--config", str(config_path), "reload"])
+    assert result.exit_code == 0, result.output
+    assert clients[-1].token == TYPED
+    assert json.loads(result.output)["method"] == "reload"
+
+
+class FakeReloadApi:
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.reloaded = threading.Event()
+
+    def reload(self) -> ReloadResponse:
+        self.reloaded.set()
+        if self.error is not None:
+            raise self.error
+        return ReloadResponse(
+            loaded=["a@1"], skipped={}, delisted={}, taskset_hash="h", policy_problems=[]
+        )
+
+
+class FakeReconciler:
+    def __init__(self):
+        self.events: list[str] = []
+
+    def start(self):
+        self.events.append("start")
+
+    def stop(self):
+        self.events.append("stop")
+
+
+def _serve_and_hup(monkeypatch, config_path, api, reconciler=None):
+    """Run `serve` with the service and uvicorn faked; send SIGHUP's handler once while serving.
+    Returns (handler seen while serving, handler after serve returned)."""
+    import uvicorn
+
+    import aiida_tasks.service as service
+
+    reconciler = reconciler or FakeReconciler()
+    monkeypatch.setattr(service, "build_service", lambda settings: (api, object(), reconciler))
+    seen = {}
+
+    def run(app, **kwargs):
+        seen["handler"] = signal.getsignal(signal.SIGHUP)
+        seen["handler"](signal.SIGHUP, None)
+        for thread in threading.enumerate():
+            if thread.name == "aiida-tasks-reload":
+                thread.join(timeout=10)
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    before = signal.getsignal(signal.SIGHUP)
+    try:
+        result = CliRunner().invoke(main, ["--config", str(config_path), "serve"])
+        after = signal.getsignal(signal.SIGHUP)
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert result.exit_code == 0, result.output
+    return before, seen["handler"], after
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="no SIGHUP on this platform")
+def test_serve_reloads_on_sighup_and_restores_the_previous_handler(
+    monkeypatch, caplog, config
+):
+    config_path, _ = config
+    api = FakeReloadApi()
+    reconciler = FakeReconciler()
+    with caplog.at_level(logging.INFO, logger="aiida_tasks.transports.cli"):
+        before, during, after = _serve_and_hup(monkeypatch, config_path, api, reconciler)
+    assert api.reloaded.is_set()
+    assert during is not before
+    assert after is before
+    assert reconciler.events == ["start", "stop"]
+    assert any("reloaded on SIGHUP" in record.message for record in caplog.records)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="no SIGHUP on this platform")
+def test_a_failed_reload_on_sighup_is_logged_and_does_not_stop_the_server(
+    monkeypatch, caplog, config
+):
+    config_path, _ = config
+    api = FakeReloadApi(error=RuntimeError("policy is broken"))
+    with caplog.at_level(logging.ERROR, logger="aiida_tasks.transports.cli"):
+        _serve_and_hup(monkeypatch, config_path, api)
+    assert api.reloaded.is_set()
+    failures = [r for r in caplog.records if "reload on SIGHUP failed" in r.message]
+    assert failures and failures[0].exc_info is not None
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="no SIGHUP on this platform")
+def test_the_sighup_handler_is_skipped_off_the_main_thread():
+    found = []
+    thread = threading.Thread(target=lambda: found.append(cli._install_reload_handler(object())))
+    thread.start()
+    thread.join()
+    assert found == [None]
+
+
+@pytest.fixture
+def profile_with_codes(aiida_profile_clean, aiida_localhost):
+    from aiida.manage.configuration import get_profile
+
+    orm.InstalledCode(
+        label="janus",
+        computer=aiida_localhost,
+        filepath_executable="/bin/true",
+        default_calc_job_plugin="mlip.md",
+    ).store()
+    return get_profile().name
+
+
+def _init_from_profile(base, *args):
+    return CliRunner().invoke(main, ["init-config", "--dir", str(base), *args])
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["named", "default-profile"])
+def test_init_config_from_profile_writes_loadable_files_and_a_summary(
+    profile_with_codes, tmp_path, bare
+):
+    base = tmp_path / "cfg"
+    args = ["--from-profile"] if bare else ["--from-profile", profile_with_codes]
+    result = _init_from_profile(base, *args)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["config"] == str(base / "config.yaml")
+    assert payload["written"] == [str(base / "config.yaml"), str(base / "policy.yaml")]
+    assert payload["tokens"]["agent"]["created"] is True
+    discovery = payload["discovery"]
+    assert discovery["profile"] == profile_with_codes
+    assert discovery["targets"] == {
+        "local": {"computer": "localhost", "codes": {"janus": "janus@localhost"}}
+    }
+    assert "mlip.md.v1@1" in discovery["enabled_tasks"]
+    assert "dft.scf.v1@1" in discovery["excluded_tasks"]
+    assert discovery["unmapped_roles"]["pw"] == ["quantumespresso.pw"]
+    assert discovery["skipped_tasks"] == {}
+
+    settings = load_settings(base / "config.yaml")
+    assert settings.profile == profile_with_codes
+    assert settings.targets["local"].codes == {"janus": "janus@localhost"}
+    policy = Policy.load(settings.policy_path)
+    assert "mlip.md.v1@1" in policy.tasks
+    assert "dft.scf.v1@1" not in policy.tasks
+    assert stat.S_IMODE((base / "agent.token").stat().st_mode) == 0o600
+
+
+def test_init_config_from_profile_is_idempotent_and_force_rewrites(profile_with_codes, tmp_path):
+    base = tmp_path / "cfg"
+    _init_from_profile(base, "--from-profile")
+    config_before = (base / "config.yaml").read_text()
+    token_before = _agent_token(base)
+    (base / "policy.yaml").write_text("tasks: {}\n")
+
+    again = json.loads(_init_from_profile(base, "--from-profile").output)
+    assert again["written"] == []
+    assert again["tokens"]["agent"]["created"] is False
+    assert (base / "policy.yaml").read_text() == "tasks: {}\n"
+
+    forced = json.loads(_init_from_profile(base, "--from-profile", "--force").output)
+    assert forced["written"] == [str(base / "config.yaml"), str(base / "policy.yaml")]
+    assert (base / "config.yaml").read_text() == config_before
+    assert "mlip.md.v1@1" in Policy.load(base / "policy.yaml").tasks
+    assert _agent_token(base) == token_before
+
+
+def test_init_config_from_an_unknown_profile_is_a_clean_error(aiida_profile_clean, tmp_path):
+    base = tmp_path / "cfg"
+    result = _init_from_profile(base, "--from-profile", "no-such-profile")
+    assert result.exit_code == 1
+    assert "no-such-profile" in result.output
+    assert not base.exists()
+
+
+def test_init_config_from_profile_skips_discovery_when_nothing_will_be_written(
+    profile_with_codes, tmp_path, monkeypatch
+):
+    from aiida_tasks import discover
+
+    base = tmp_path / "cfg"
+    assert _init_from_profile(base, "--from-profile").exit_code == 0
+
+    def fail(*args, **kwargs):
+        raise AssertionError("discover_profile should not be called when files already exist")
+
+    monkeypatch.setattr(discover, "discover_profile", fail)
+    result = _init_from_profile(base, "--from-profile")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["written"] == []
+    assert "discovery" not in payload
+
+
+def test_init_config_from_profile_maps_targets_and_reads_tasks_dir(
+    aiida_profile_clean, aiida_computer, tmp_path
+):
+    from aiida_tasks.registry import PACKAGED_MANIFESTS_DIR
+
+    cluster = aiida_computer(label="cluster1")
+    orm.InstalledCode(
+        label="janus",
+        computer=cluster,
+        filepath_executable="/bin/true",
+        default_calc_job_plugin="mlip.md",
+    ).store()
+    orm.InstalledCode(
+        label="pwx",
+        computer=cluster,
+        filepath_executable="/bin/true",
+        default_calc_job_plugin="quantumespresso.pw",
+    ).store()
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+    data = yaml.safe_load((PACKAGED_MANIFESTS_DIR / "dft_scf.yaml").read_text(encoding="utf-8"))
+    data["id"] = "site.scf.v1"
+    data["targets"] = ["scarf"]
+    (tasks_dir / "site.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    base = tmp_path / "cfg"
+    result = _init_from_profile(
+        base, "--from-profile", "--target", "scarf=cluster1", "--tasks-dir", str(tasks_dir)
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["discovery"]["targets"]["scarf"]["computer"] == "cluster1"
+    assert {"mlip.md.v1@1", "site.scf.v1@1"} <= set(payload["discovery"]["enabled_tasks"])
+    settings = load_settings(base / "config.yaml")
+    assert settings.tasks_dir == tasks_dir
+
+
+def test_init_config_rejects_target_or_tasks_dir_without_from_profile(tmp_path):
+    base = tmp_path / "cfg"
+    for flag in (("--target", "local=mybox"), ("--tasks-dir", str(tmp_path))):
+        result = _init_from_profile(base, *flag)
+        assert result.exit_code == 2
+        assert "--from-profile" in result.output
+
+
+def test_init_config_without_from_profile_still_writes_the_presets(tmp_path):
+    base = tmp_path / "cfg"
+    result = _init_from_profile(base)
+    assert result.exit_code == 0, result.output
+    assert "discovery" not in json.loads(result.output)
+    assert "mlip.md.v1@1" in Policy.load(base / "policy.yaml").tasks
+    assert set(load_settings(base / "config.yaml").targets) == {"local", "scarf"}
+
+
 @dataclass
 class FakeTask:
     id: str
@@ -717,6 +972,10 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
 
     class FakeRegistry:
         delisted = {"broken.v1": "ImportError: boom"}
+        skipped: dict[str, str] = {}
+
+        def __init__(self, **kwargs):
+            pass
 
         def list(self):
             return []
@@ -728,6 +987,33 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
     delisted = next(item for item in checks if item["check"] == "task broken.v1")
     assert delisted["ok"] is False
     assert "boom" in delisted["detail"]
+
+
+def test_doctor_reports_skipped_tasks_as_ok_and_still_exits_0(config, monkeypatch):
+    config_path, _ = config
+
+    class FakeRegistry:
+        delisted: dict[str, str] = {}
+        skipped = {"gated.v1": "GatedTask is unavailable (optional plugin not installed)"}
+
+        def __init__(self, **kwargs):
+            pass
+
+        def list(self):
+            return []
+
+    monkeypatch.setattr(cli, "Registry", FakeRegistry)
+    monkeypatch.setattr(cli, "_doctor_policy", lambda settings, registry, add: None)
+    monkeypatch.setattr(cli, "_aiida_checks", lambda settings, registry, policy, add: None)
+    monkeypatch.setattr("aiida.load_profile", lambda profile: None)
+    result = CliRunner().invoke(main, ["--config", str(config_path), "doctor"])
+    assert result.exit_code == 0, result.output
+    checks = json.loads(result.output)
+    skipped = next(item for item in checks if item["check"] == "task gated.v1")
+    assert skipped["ok"] is True
+    assert skipped["detail"].startswith("skipped: GatedTask is unavailable")
+    summary = next(item for item in checks if item["check"] == "tasks")
+    assert summary["detail"] == "0 loaded, 1 skipped"
 
 
 def test_doctor_names_the_config_file_it_read(config, monkeypatch):

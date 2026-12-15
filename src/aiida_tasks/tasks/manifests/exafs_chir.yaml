@@ -1,0 +1,82 @@
+id: exafs.chir.v1
+version: 1
+description: >-
+  Fourier-transform an EXAFS chi(k) spectrum to chi(R) and store the result, with
+  chosen transform parameters. No calculation is launched.
+process: feff.chir
+builder: direct
+targets: [local]
+ref_fields:
+  xas_data: XasData
+ref_descriptions:
+  xas_data: >-
+    The spectrum to transform: an earlier exafs.ensemble.v1 step's grand average
+    ({step, output: 'averaged_xas__all'}), or a stored XasData by {uuid}, for example
+    an `averaged_xas.all` or `averaged_xas.site_NNNN` output of an ensemble result.
+inputs:
+  kmin:
+    type: float
+    optional: true
+    ge: 0
+    description: "Start of the k window, Å^-1. Unset: the plugin default."
+    dict_port: ft_params
+  kmax:
+    type: float
+    optional: true
+    gt: 0
+    description: "End of the k window, Å^-1. Unset: the plugin default."
+    dict_port: ft_params
+  # kweight bounds are md_exafs.archive_series.KWEIGHT_RANGE, rmax's ceiling is RMAX_MAX and the
+  # windows are md_exafs.spectra.FT_WINDOWS; tests/test_declarative_task.py checks they agree.
+  kweight:
+    type: int
+    optional: true
+    ge: 0
+    le: 4
+    description: "k-weighting exponent. Unset: the plugin default."
+    dict_port: ft_params
+  dk:
+    type: float
+    optional: true
+    ge: 0
+    description: "Window taper width, Å^-1. Unset: the plugin default."
+    dict_port: ft_params
+  rmax:
+    type: float
+    optional: true
+    gt: 0
+    le: 30
+    description: "Largest R of the transform, Å. Unset: the plugin default."
+    dict_port: ft_params
+  window:
+    type: str
+    optional: true
+    choices: [hanning, parzen, welch, gaussian, sine, kaiser]
+    description: "Window function. Unset: the plugin default."
+    dict_port: ft_params
+quantities: [calcjobs, stored_bytes]
+calcjobs_default: 0
+hook: aiida_tasks.tasks.exafs_chir
+usage: >-
+  Stores chi(R) of one chi(k) spectrum, computed by aiida-feff's feff.chir with the
+  Fourier parameters given. An exafs.ensemble.v1 result already stores its grand
+  average's chi(R) at the plugin defaults as the chir output: use this task only for
+  other parameters. xas_data is {step, output: 'averaged_xas__all'} of an earlier
+  exafs.ensemble.v1 step, or {uuid} of a stored XasData (an averaged_xas.all or
+  averaged_xas.site_NNNN output, from the result's outputs). kmin, kmax, kweight, dk,
+  rmax and window are optional and unset ones take the plugin's defaults; the values
+  used are recorded on the output as fourier_params, and chi(R) has units
+  Å^-(kweight+1). Output: chir (ArrayData with r, chir_mag, chir_re, chir_im). No
+  headline: cite the chir node. It launches no CalcJob (calcjobs is 0).
+examples:
+  - task_id: exafs.chir.v1
+    version: 1
+    inputs:
+      xas_data: {step: 1, output: averaged_xas__all}
+  - task_id: exafs.chir.v1
+    version: 1
+    inputs:
+      xas_data: {uuid: "<uuid of a stored XasData>"}
+      kmin: 2.0
+      kmax: 12.0
+      kweight: 3

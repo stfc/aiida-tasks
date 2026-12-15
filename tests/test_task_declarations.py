@@ -76,3 +76,20 @@ def test_search_tasks_exposes_usage_and_examples(tmp_path, aiida_profile):
     assert full.usage == "Adds one to the value."
     assert full.examples == [DEMO_EXAMPLE]
     assert full.input_schema is not None
+
+
+@pytest.mark.parametrize("task", LOADED, ids=_task_id)
+def test_role_plugins_name_declared_roles_only(task):
+    assert set(task.role_plugins) <= set(task.code_roles)
+
+
+def test_the_tasks_declare_the_plugins_their_codes_run():
+    plugins = {
+        role: pattern for task in LOADED for role, pattern in task.role_plugins.items()
+    }
+    assert plugins == {
+        "pw": "quantumespresso.pw",
+        "janus": "mlip.*",
+        "feff": "feff.*",
+        "script": "core.shell",
+    }

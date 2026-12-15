@@ -121,6 +121,9 @@ class Task(ABC):
     code_roles: ClassVar[tuple[str, ...]] = ()  # role names; operator config maps role -> code
     # roles in code_roles that a target may leave unmapped; absent from BuildContext.codes then
     optional_code_roles: ClassVar[tuple[str, ...]] = ()
+    # code role -> fnmatch pattern over an AiiDA `default_calc_job_plugin`; read by profile
+    # discovery to map a profile's codes onto roles. NOT part of the fingerprint.
+    role_plugins: ClassVar[dict[str, str]] = {}
     structure_field: ClassVar[str | None] = None  # input holding a StructureInput
     supercell_field: ClassVar[str | None] = None  # input holding the supercell, if any (default
     # derive_structure reads it)
@@ -139,6 +142,12 @@ class Task(ABC):
     @abstractmethod
     def process_class(cls) -> type:
         """The AiiDA CalcJob or WorkChain class, named in code (never a free string)."""
+
+    @classmethod
+    def is_available(cls) -> bool:
+        """Whether the plugin this task needs is installed. False makes the registry record the
+        task as `skipped`, not `delisted`. Default: True."""
+        return True
 
     def preflight(self, target: TargetConfig) -> list[Issue]:
         """Check this task's runtime on `target`. Any error issue marks the task unavailable
@@ -213,6 +222,12 @@ class View(ABC):
     name: ClassVar[str]
     description: ClassVar[str]
     params_model: ClassVar[type[BaseModel] | None] = None
+
+    @classmethod
+    def is_available(cls) -> bool:
+        """Whether the plugin this view needs is installed. False makes the registry record the
+        view as `skipped`, not `delisted`. Default: True."""
+        return True
 
     @abstractmethod
     def applies(self, node: Any) -> bool:

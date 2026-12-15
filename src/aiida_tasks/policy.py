@@ -6,6 +6,7 @@ Limits and allowlists are hard gates. Their values come only from this file, nev
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,16 @@ class Policy(Model):
             issues.extend(_limit_issues(found.limits, prediction))
         issues.extend(_allowlist_issues(task, found, inputs))
         return issues
+
+    def check_targets(self, targets: Collection[str]) -> None:
+        """Raises ValueError for an entry that names a target not in `targets`."""
+        for key, entry in self.tasks.items():
+            for name in {*entry.targets, entry.default_target}:
+                if name not in targets:
+                    raise ValueError(
+                        f"policy entry {key!r} names target {name!r}, which is not in the "
+                        f"operator config (targets: {sorted(targets)})"
+                    )
 
     def default_target(self, task: Task) -> str:
         return self.entry(task.id, task.version).default_target

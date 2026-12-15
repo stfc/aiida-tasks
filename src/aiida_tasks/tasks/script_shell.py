@@ -188,6 +188,7 @@ class ScriptShellTask(WorkChainTask):
     )
     targets: ClassVar[tuple[str, ...]] = ("local",)
     code_roles: ClassVar[tuple[str, ...]] = (SCRIPT_ROLE,)
+    role_plugins: ClassVar[dict[str, str]] = {SCRIPT_ROLE: "core.shell"}
     input_model: ClassVar[type[Model]] = ScriptShellInputs
     structure_field: ClassVar[str | None] = "structure"
     output_types: ClassVar[dict[str, str]] = {

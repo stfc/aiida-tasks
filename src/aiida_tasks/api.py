@@ -39,6 +39,7 @@ from aiida_tasks.models import (
     PlanSpec,
     PlanState,
     ProposeResponse,
+    ReloadResponse,
     ResolvedStep,
     Session,
     SessionStart,
@@ -50,7 +51,8 @@ from aiida_tasks.models import (
 from aiida_tasks.planning import Availability, Planner
 from aiida_tasks.plans import PlanRecord, PlanStore, new_plan_id
 from aiida_tasks.policy import Policy
-from aiida_tasks.registry import Registry
+from aiida_tasks.provenance import environment_record
+from aiida_tasks.registry import Registry, ViewRegistry, clear_entry_point_cache
 from aiida_tasks.worker import AiiDAWorker
 
 if TYPE_CHECKING:
@@ -65,7 +67,12 @@ class Execution(Protocol):
     `advance` submits what is due, then observes the plan (records a `state_changed` event if its
     derived state moved). `observe` does that observation alone. `check` reports the plan and
     writes nothing. `is_live` says whether any step process of the plan is still non-terminal.
+    `registry`, `policy` and `environment` are replaced by `AiidaTasks.reload`.
     """
+
+    registry: Registry
+    policy: Policy
+    environment: dict[str, Any] | None
 
     def advance(self, plan_id: str) -> None: ...
 
@@ -191,6 +198,14 @@ class AiidaTasks:
 
     def reconcile(self) -> dict[str, Any]:
         return self.worker.run(self._reconcile)
+
+    def reload(self) -> ReloadResponse:
+        """Load the tasks, views and policy again, so a newly installed plugin, an edited manifest
+        in `tasks_dir` or an edited `policy.yaml` takes effect without a restart. A policy that
+        does not load, or that names a target missing from the config, changes nothing. The
+        operator config and the plan database are not re-read. Plans already approved pause with
+        `fingerprint_changed` at their next advance when their task changed."""
+        return self.worker.run(self._reload)
 
     # ---- investigations, sessions and polling -------------------------------------------
 
@@ -390,6 +405,41 @@ class AiidaTasks:
             log.exception("closing idle sessions failed")
             summary.setdefault("errors", {})["sessions"] = str(exc)
         return summary
+
+    def _reload(self) -> ReloadResponse:
+        try:
+            clear_entry_point_cache()
+            registry = Registry(tasks_dir=self.settings.tasks_dir)
+            views = ViewRegistry()
+            policy = Policy.load(self.settings.policy_path)
+            policy.check_targets(self.settings.targets)
+            environment = self.execution.environment
+            if environment is not None:
+                environment = environment_record(self.settings, registry)
+        except Exception as exc:
+            log.warning("reload failed; keeping the loaded tasks and policy: %s", exc)
+            raise TaskError([Issue(code="reload_failed", message=str(exc))], status=422) from exc
+        self.registry = registry
+        self.policy = policy
+        self.planner.registry = registry
+        self.planner.policy = policy
+        self.planner.availability.clear()
+        self.execution.registry = registry
+        self.execution.policy = policy
+        self.execution.environment = environment
+        self.results.registry = registry
+        self.results.views = views
+        problems = policy.problems(registry)
+        for problem in problems:
+            log.warning("policy: %s", problem)
+        log.info("reloaded %d task version(s)", len(registry.list()))
+        return ReloadResponse(
+            loaded=sorted(f"{task.id}@{task.version}" for task in registry.list()),
+            skipped=dict(registry.skipped),
+            delisted=dict(registry.delisted),
+            taskset_hash=registry.taskset_hash,
+            policy_problems=problems,
+        )
 
     def _close_idle_sessions(self) -> list[str]:
         at = datetime.now(timezone.utc)

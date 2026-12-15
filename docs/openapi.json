@@ -882,6 +882,53 @@
         "title": "ProposeResponse",
         "type": "object"
       },
+      "ReloadResponse": {
+        "additionalProperties": false,
+        "description": "What the service has loaded after an operator-triggered reload.",
+        "properties": {
+          "delisted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Delisted",
+            "type": "object"
+          },
+          "loaded": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Loaded",
+            "type": "array"
+          },
+          "policy_problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Policy Problems",
+            "type": "array"
+          },
+          "skipped": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "object"
+          },
+          "taskset_hash": {
+            "title": "Taskset Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loaded",
+          "skipped",
+          "delisted",
+          "taskset_hash",
+          "policy_problems"
+        ],
+        "title": "ReloadResponse",
+        "type": "object"
+      },
       "ResolvedStep": {
         "additionalProperties": false,
         "properties": {
@@ -2729,6 +2776,52 @@
           }
         },
         "summary": "Propose Run"
+      }
+    },
+    "/reload": {
+      "post": {
+        "operationId": "reload_reload_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reload"
       }
     },
     "/results/{uuid}": {

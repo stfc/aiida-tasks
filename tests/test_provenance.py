@@ -133,6 +133,7 @@ def test_the_record_covers_the_core_the_task_distributions_and_their_requirement
         ),
         FakeDist("task-plugin", "3.0", requires=("Plugin_Lib>=1", "gone"), groups=("aiida.calcs",)),
         FakeDist("plugin-lib", "4.0"),
+        FakeDist("stub-distribution", "1.0"),
         FakeDist("lib-a", "9"),
         FakeDist("winonly", "9"),
     )
@@ -143,9 +144,32 @@ def test_the_record_covers_the_core_the_task_distributions_and_their_requirement
         "aiida-tasks": {"version": "0.1"},
         "task-plugin": {"version": "3.0"},
         "plugin-lib": {"version": "4.0"},
+        "stub-distribution": {"version": "1.0"},
         "gone": None,
     }
     assert record["taskset_hash"] == registry.taskset_hash
+
+
+def test_loaded_task_distributions_are_recorded_without_task_entry_points(world, settings):
+    from aiida_tasks.registry import Registry
+
+    add(
+        world,
+        FakeDist("aiida-core", "2.9.0"),
+        FakeDist("aiida-tasks", "0.1"),
+        FakeDist("manifest-plugin", "2.3", requires=("manifest-lib",), groups=("aiida.workflows",)),
+        FakeDist("manifest-lib", "0.9"),
+    )
+    entry = SimpleNamespace(
+        name="manifest-task",
+        dist=SimpleNamespace(name="manifest-plugin", version="2.3"),
+        load=lambda: NoopTask,
+    )
+    reg = Registry(entries=[entry])
+    record = environment_record(settings, reg)
+
+    assert packages(record)["manifest-plugin"] == {"version": "2.3"}
+    assert packages(record)["manifest-lib"] == {"version": "0.9"}
 
 
 def test_a_plugin_requirement_brings_its_own_requirements_but_a_plain_one_does_not(

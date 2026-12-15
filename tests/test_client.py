@@ -101,6 +101,7 @@ SAMPLE_CALLS = {
     "approve": lambda c: c.approve(PLAN_ID),
     "continue_": lambda c: c.continue_(PLAN_ID, override_flags=["converged"]),
     "stop": lambda c: c.stop(PLAN_ID),
+    "reload": lambda c: c.reload(),
 }
 
 

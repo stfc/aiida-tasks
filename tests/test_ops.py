@@ -10,8 +10,8 @@ from aiida_tasks.ops import (
 )
 
 
-def test_approver_operations_are_exactly_approve_continue_and_stop():
-    assert {op.name for op in approver_ops()} == {"approve", "continue_", "stop"}
+def test_approver_operations_are_exactly_approve_continue_stop_and_reload():
+    assert {op.name for op in approver_ops()} == {"approve", "continue_", "stop", "reload"}
 
 
 def test_every_operation_is_in_exactly_one_scope():
@@ -94,3 +94,10 @@ def test_investigation_session_and_polling_operations_are_agent_operations_with_
         assert (op.scope, op.method, op.path) == ("agent", method, path)
         assert op.mcp_name == name
         assert op.cli_name == name.replace("_", "-")
+
+
+def test_reload_is_an_approver_operation_with_a_command_and_no_tool():
+    reload = by_name("reload")
+    assert (reload.scope, reload.method, reload.path) == ("approver", "POST", "/reload")
+    assert reload.mcp_name is None
+    assert reload.cli_name == "reload"

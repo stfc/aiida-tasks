@@ -25,6 +25,9 @@ from aiida_tasks.task import Task, View
 log = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 200
+RECENT_LOG_LIMIT = 20
+RECENT_LOG_MAX_CHARS = 500
+DIAGNOSTIC_STATES = frozenset({"failed", "excepted", "killed", "needs_attention"})
 
 
 class Results:
@@ -40,8 +43,14 @@ class Results:
         return self.envelope(task, node)
 
     def envelope(self, task: Task, node: Any) -> Envelope:
+        envelope = task.summarise(node)
         refs = [_view_ref(view, node.uuid) for view in self.views.for_node(node)]
-        return task.summarise(node).model_copy(update={"views": refs})
+        updates: dict[str, Any] = {"views": refs}
+        if envelope.status in DIAGNOSTIC_STATES:
+            recent = _recent_logs(node)
+            if recent:
+                updates["extra"] = {**envelope.extra, "recent_logs": recent}
+        return envelope.model_copy(update=updates)
 
     def describe_node(self, node: Any) -> NodeDescriptor:
         """Identity, producer and a generic summary. Applicable views add their own facts to
@@ -132,6 +141,29 @@ def _producer(node: Any) -> Any | None:
     while proc is not None and "task_id" not in proc.base.extras:
         proc = proc.caller
     return proc
+
+
+def format_log_entry(entry: Any, *, max_chars: int) -> dict[str, Any]:
+    """One `orm.Log` entry as a plain dict, with `message` clipped to `max_chars`."""
+    message = entry.message
+    if len(message) > max_chars:
+        message = message[:max_chars] + "..."
+    return {
+        "time": entry.time.isoformat() if entry.time is not None else None,
+        "level": entry.levelname,
+        "logger": entry.loggername,
+        "message": message,
+    }
+
+
+def _recent_logs(node: Any) -> list[dict[str, Any]]:
+    if not isinstance(node, orm.ProcessNode):
+        return []
+    entries = sorted(orm.Log.collection.get_logs_for(node), key=lambda e: (e.time, e.pk))
+    return [
+        format_log_entry(entry, max_chars=RECENT_LOG_MAX_CHARS)
+        for entry in entries[-RECENT_LOG_LIMIT:]
+    ]
 
 
 def _producer_context(process: Any) -> dict[str, Any]:

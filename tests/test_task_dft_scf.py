@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 from importlib import metadata
-from importlib.metadata import entry_points
 
 import pytest
 import yaml
@@ -22,10 +21,12 @@ from task_fixtures import CUTOFFS_RY, sssp_family
 from aiida_tasks.compute import PRESET_PATH
 from aiida_tasks.config import TargetConfig
 from aiida_tasks.models import TaskError
+from aiida_tasks.registry import Registry
 from aiida_tasks.resolved import ResolvedStructure
 from aiida_tasks.structure import to_structure_data
 from aiida_tasks.task import BuildContext, PredictedStructure, Prediction, StepContext
 from aiida_tasks.tasks import qe_common
+from aiida_tasks.tasks.declarative import DeclarativeWorkChainTask
 from aiida_tasks.tasks.dft_scf import PROTOCOL, DftScfInputs, DftScfTask
 from aiida_tasks.tasks.qe_common import PSEUDO_FAMILY
 from aiida_tasks.tasks.workchain import check_pinned
@@ -99,8 +100,11 @@ def test_contract_and_entry_point(clean_db):
         name: port.valid_type.__name__ for name, port in spec.outputs.items()
     }
 
-    registered = {ep.name: ep.value for ep in entry_points(group="aiida_tasks.tasks")}
-    assert registered["dft.scf.v1"] == "aiida_tasks.tasks.dft_scf:DftScfTask"
+    registry = Registry()
+    assert registry.delisted == {}
+    loaded = registry.get("dft.scf.v1", 1)
+    assert isinstance(loaded, DeclarativeWorkChainTask)
+    assert (loaded.id, loaded.version) == ("dft.scf.v1", 1)
 
 
 def test_input_is_a_structure_and_parallel_settings_only():

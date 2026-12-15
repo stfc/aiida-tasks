@@ -113,6 +113,8 @@ class Settings(Model):
     environment_packages: list[str] | None = None
     oauth: OAuthSettings | None = None  # None: only the static agent and approver tokens
     approval_mode: Literal["elicitation", "url"] | None = None
+    # Directory of the operator's YAML task manifests (`*.yaml`), loaded beside the entry points.
+    tasks_dir: Path | None = None
 
     @property
     def effective_approval_mode(self) -> Literal["elicitation", "url"]:
@@ -145,6 +147,7 @@ class Settings(Model):
         "agent_token_file",
         "work_dir",
         "daemon_heartbeat_file",
+        "tasks_dir",
     )
     @classmethod
     def _expand_user(cls, value: Path | None) -> Path | None:

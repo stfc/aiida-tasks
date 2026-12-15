@@ -322,6 +322,16 @@ class WhatChanged(Model):
     next_after: int
 
 
+class ReloadResponse(Model):
+    """What the service has loaded after an operator-triggered reload."""
+
+    loaded: list[str]  # task_id@version, sorted
+    skipped: dict[str, str]  # entry point -> why its optional plugin is unavailable
+    delisted: dict[str, str]  # entry point -> why it failed to load
+    taskset_hash: str
+    policy_problems: list[str]
+
+
 class ApproveRequest(Model):
     """Body of `approve`. `approver_name` is free text until accounts exist (Phase 5)."""
 
