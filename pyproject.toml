@@ -53,6 +53,7 @@ aiida-tasks = "aiida_tasks.transports.cli:main"
 exafs-series = "aiida_tasks.tasks.exafs_series:ExafsSeriesView"
 structure = "aiida_tasks.tasks.structure_views:StructureView"
 trajectory = "aiida_tasks.tasks.structure_views:TrajectoryView"
+logs = "aiida_tasks.tasks.process_views:LogsView"
 
 [tool.setuptools.packages.find]
 where = ["src"]
