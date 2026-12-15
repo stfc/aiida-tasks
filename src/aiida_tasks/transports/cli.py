@@ -844,7 +844,7 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
             add("tokens", True, "agent token file is 0600 and non-empty; approver hash is set")
     except (OSError, ValueError) as exc:
         add("tokens", False, str(exc))
-    registry = Registry()
+    registry = Registry(tasks_dir=settings.tasks_dir)
     for key, reason in sorted(registry.delisted.items()):
         add(f"task {key}", False, f"delisted: {reason}")
     for key, reason in sorted(registry.skipped.items()):

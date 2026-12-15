@@ -42,7 +42,7 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     worker = AiiDAWorker()
     worker.load_profile(settings.profile)
     tokens = load_tokens(settings)
-    registry = Registry()
+    registry = Registry(tasks_dir=settings.tasks_dir)
     policy = Policy.load(settings.policy_path)
     _check_policy_targets(policy, settings)
     for problem in policy.problems(registry):

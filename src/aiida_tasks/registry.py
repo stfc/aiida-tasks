@@ -4,7 +4,8 @@ Tasks are keyed by (id, version) and every version must be named explicitly. Eac
 fingerprint over its declarations and the distribution that provided it. A broken entry point is
 delisted and logged, never fatal. An entry point whose class reports `is_available() == False` is
 skipped and logged, not delisted. Entry points that claim the same key are all delisted, so
-shadowing never picks a winner.
+shadowing never picks a winner. YAML task manifests (packaged, from the operator's `tasks_dir`, or
+given) load beside the entry points and share the same rules.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import logging
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -27,6 +29,7 @@ log = logging.getLogger(__name__)
 ENTRY_POINT_GROUP = "aiida_tasks.tasks"
 VIEW_ENTRY_POINT_GROUP = "aiida_tasks.views"
 UNKNOWN_DISTRIBUTION = ("unknown", "0")
+PACKAGED_MANIFESTS_DIR = Path(__file__).parent / "tasks" / "manifests"
 
 
 @dataclass(frozen=True)
@@ -49,22 +52,35 @@ class Registry:
     """Every loadable task, one instance per (id, version).
 
     `entries` replaces the installed entry points when given (objects with `name`, `load()`
-    and `dist`). Entries that fail to load, or that share an (id, version) with another, are
-    recorded in `delisted` and skipped. Entries whose task is unavailable are recorded in
-    `skipped`.
+    and `dist`). YAML manifests come from the packaged ones (only when `entries` is not given), the
+    `*.yaml` files of `tasks_dir`, and `manifests`. Entries that fail to load, or that share an
+    (id, version) with another, are recorded in `delisted` and skipped. Entries whose task is
+    unavailable are recorded in `skipped`.
     """
 
     def __init__(
-        self, group: str = ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
+        self,
+        group: str = ENTRY_POINT_GROUP,
+        entries: Iterable[Any] | None = None,
+        *,
+        tasks_dir: Path | None = None,
+        manifests: Iterable[Path] | None = None,
     ) -> None:
         self.delisted: dict[str, str] = {}
         self.skipped: dict[str, str] = {}
-        found = _discover(
-            entries if entries is not None else entry_points(group=group),
-            _load_task,
-            self.delisted,
-            self.skipped,
-        )
+        sources = list(entries if entries is not None else entry_points(group=group))
+        paths = [] if entries is not None else _manifest_paths(PACKAGED_MANIFESTS_DIR)
+        if tasks_dir is not None:
+            if tasks_dir.is_dir():
+                paths += _manifest_paths(tasks_dir)
+            else:
+                log.warning("tasks_dir %s is not a directory; loaded no manifests", tasks_dir)
+        paths += [Path(path) for path in manifests or ()]
+        if paths:
+            from aiida_tasks.tasks.declarative import manifest_entries
+
+            sources += manifest_entries(paths)
+        found = _discover(sources, _load_task, self.delisted, self.skipped)
         self._tasks: dict[str, dict[int, _TaskEntry]] = {}
         for (task_id, version), entry in found.items():
             self._tasks.setdefault(task_id, {})[version] = entry
@@ -196,6 +212,10 @@ def _discover[K: Hashable, V](
         else:
             kept[key] = found[0][1]
     return kept
+
+
+def _manifest_paths(directory: Path) -> list[Path]:
+    return sorted(directory.glob("*.yaml")) if directory.is_dir() else []
 
 
 def _delist(delisted: dict[str, str], name: str, exc: Exception) -> None:

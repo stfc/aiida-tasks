@@ -371,5 +371,7 @@ def test_installed_group_loads_the_in_repo_tasks():
         "dft.relax.v1",
         "dft.bands.v1",
     } <= ids, reg.delisted
+    declarative = {"dft.scf.v1": "aiida-quantumespresso", "exafs.chir.v1": "aiida-feff"}
     for task in reg.list():
-        assert reg.distribution(task)[0] == "aiida-tasks"
+        # An entry-point task is fingerprinted with aiida-tasks, a manifest with the plugin it runs.
+        assert reg.distribution(task)[0] == declarative.get(task.id, "aiida-tasks")

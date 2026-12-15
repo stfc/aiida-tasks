@@ -437,6 +437,8 @@ Task classes live in the aiida-tasks repository under `tasks/`, or in other plug
 
 Views are registered under `aiida_tasks.views` (today `exafs-series`).
 
+A task over one WorkChain or CalcJob can instead be declared in a YAML manifest (`tasks/declarative.py`: `TaskManifest`, compiled into a `DeclarativeWorkChainTask`). The registry loads the packaged manifests (`tasks/manifests/*.yaml`; today `dft.scf.v1` and `exafs.chir.v1`), the `*.yaml` files of the operator's `tasks_dir` setting, and any it is given, beside the entry points. The output types and each role's `metadata.options` namespaces are derived from the process spec (an ambiguous or missing options path delists the task; set `options_path`). An optional `hook` module supplies what a manifest cannot say. A manifest whose process entry point is not installed is skipped, not delisted, and its fingerprint covers the distribution of the AiiDA plugin that provides the process. Duplicate `(id, version)` across manifests and entry points delists all claimants.
+
 A broken provider or task is delisted and logged. It does not stop the registry. Two entry points that claim the same `(id, version)` are both delisted. The registry records a hash of the loaded task set (built from the fingerprints), and every response says which task set served it.
 
 ## 8. Policy

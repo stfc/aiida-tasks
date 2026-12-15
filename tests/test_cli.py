@@ -719,6 +719,9 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
         delisted = {"broken.v1": "ImportError: boom"}
         skipped: dict[str, str] = {}
 
+        def __init__(self, **kwargs):
+            pass
+
         def list(self):
             return []
 
@@ -737,6 +740,9 @@ def test_doctor_reports_skipped_tasks_as_ok_and_still_exits_0(config, monkeypatc
     class FakeRegistry:
         delisted: dict[str, str] = {}
         skipped = {"gated.v1": "GatedTask is unavailable (optional plugin not installed)"}
+
+        def __init__(self, **kwargs):
+            pass
 
         def list(self):
             return []

@@ -42,9 +42,7 @@ aiida-tasks = "aiida_tasks.transports.cli:main"
 "mlip.relax.v1" = "aiida_tasks.tasks.mlip_relax:MlipRelaxTask"
 "mlip.md.v1" = "aiida_tasks.tasks.mlip_md:MlipMdTask"
 "exafs.ensemble.v1" = "aiida_tasks.tasks.exafs_ensemble:ExafsEnsembleTask"
-"exafs.chir.v1" = "aiida_tasks.tasks.exafs_chir:ExafsChirTask"
 "exafs.compare.v1" = "aiida_tasks.tasks.exafs_compare:ExafsCompareTask"
-"dft.scf.v1" = "aiida_tasks.tasks.dft_scf:DftScfTask"
 "dft.relax.v1" = "aiida_tasks.tasks.dft_relax:DftRelaxTask"
 "dft.bands.v1" = "aiida_tasks.tasks.dft_bands:DftBandsTask"
 "script.shell.v1" = "aiida_tasks.tasks.script_shell:ScriptShellTask"
@@ -59,7 +57,7 @@ logs = "aiida_tasks.tasks.process_views:LogsView"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aiida_tasks = ["presets/*.yaml", "skills/*/SKILL.md", "transports/*.html", "transports/app_common.css", "transports/app_bridge.js"]
+aiida_tasks = ["presets/*.yaml", "tasks/manifests/*.yaml", "skills/*/SKILL.md", "transports/*.html", "transports/app_common.css", "transports/app_bridge.js"]
 
 [tool.uv]
 # pyFAI arrives through xraylarch and stopped publishing linux aarch64 wheels after 2025.1.0; without
