@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import click
 import pytest
+import yaml
 from aiida import orm
 from click.testing import CliRunner
 
@@ -828,6 +829,70 @@ def test_init_config_from_an_unknown_profile_is_a_clean_error(aiida_profile_clea
     assert result.exit_code == 1
     assert "no-such-profile" in result.output
     assert not base.exists()
+
+
+def test_init_config_from_profile_skips_discovery_when_nothing_will_be_written(
+    profile_with_codes, tmp_path, monkeypatch
+):
+    from aiida_tasks import discover
+
+    base = tmp_path / "cfg"
+    assert _init_from_profile(base, "--from-profile").exit_code == 0
+
+    def fail(*args, **kwargs):
+        raise AssertionError("discover_profile should not be called when files already exist")
+
+    monkeypatch.setattr(discover, "discover_profile", fail)
+    result = _init_from_profile(base, "--from-profile")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["written"] == []
+    assert "discovery" not in payload
+
+
+def test_init_config_from_profile_maps_targets_and_reads_tasks_dir(
+    aiida_profile_clean, aiida_computer, tmp_path
+):
+    from aiida_tasks.registry import PACKAGED_MANIFESTS_DIR
+
+    cluster = aiida_computer(label="cluster1")
+    orm.InstalledCode(
+        label="janus",
+        computer=cluster,
+        filepath_executable="/bin/true",
+        default_calc_job_plugin="mlip.md",
+    ).store()
+    orm.InstalledCode(
+        label="pwx",
+        computer=cluster,
+        filepath_executable="/bin/true",
+        default_calc_job_plugin="quantumespresso.pw",
+    ).store()
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+    data = yaml.safe_load((PACKAGED_MANIFESTS_DIR / "dft_scf.yaml").read_text(encoding="utf-8"))
+    data["id"] = "site.scf.v1"
+    data["targets"] = ["scarf"]
+    (tasks_dir / "site.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    base = tmp_path / "cfg"
+    result = _init_from_profile(
+        base, "--from-profile", "--target", "scarf=cluster1", "--tasks-dir", str(tasks_dir)
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["discovery"]["targets"]["scarf"]["computer"] == "cluster1"
+    assert {"mlip.md.v1@1", "site.scf.v1@1"} <= set(payload["discovery"]["enabled_tasks"])
+    settings = load_settings(base / "config.yaml")
+    assert settings.tasks_dir == tasks_dir
+
+
+def test_init_config_rejects_target_or_tasks_dir_without_from_profile(tmp_path):
+    base = tmp_path / "cfg"
+    for flag in (("--target", "local=mybox"), ("--tasks-dir", str(tmp_path))):
+        result = _init_from_profile(base, *flag)
+        assert result.exit_code == 2
+        assert "--from-profile" in result.output
 
 
 def test_init_config_without_from_profile_still_writes_the_presets(tmp_path):

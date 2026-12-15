@@ -421,11 +421,14 @@ def _fingerprint(tmp_path, data):
     return registry.fingerprint(task)
 
 
-def test_documentation_edits_keep_the_fingerprint(tmp_path):
+def test_documentation_and_role_plugin_edits_keep_the_fingerprint(tmp_path):
     base = _fingerprint(tmp_path, _data())
     edited = _data(usage="Other words.", examples=[{"task_id": "x", "version": 1, "inputs": {}}])
     assert _fingerprint(tmp_path, edited) == base
     assert _fingerprint(tmp_path, _data(description="Another description.")) == base
+    role_plugin_edited = _data()
+    role_plugin_edited["code_roles"]["pw"]["plugin"] = "quantumespresso.*"
+    assert _fingerprint(tmp_path, role_plugin_edited) == base
 
 
 @pytest.mark.parametrize(
@@ -437,10 +440,92 @@ def test_documentation_edits_keep_the_fingerprint(tmp_path):
         {"inputs": {"mpi_procs": {"type": "int", "optional": True, "ge": 2}}},
         {"inputs": {}},
         {"output_types": {"extra": "Dict"}},
+        {"protocol": "fast"},
+        {"builder": "direct", "protocol": None},
+        {"partial_exit_codes": [410]},
+        {"hook": None},
+        {"hook": "declarative_hook"},
+        {"calcjobs_default": 2},
+        {
+            "headlines": {
+                "total_energy": {"path": "output_parameters.energy_total", "unit": "eV"},
+                "fermi_energy": {"path": "output_parameters.fermi_energy", "unit": "eV"},
+            }
+        },
+        {
+            "inputs": {
+                "mpi_procs": {
+                    "type": "int",
+                    "optional": True,
+                    "ge": 1,
+                    "scheduler_override": {"role": "pw", "option": "num_machines"},
+                },
+                "omp_threads": {
+                    "type": "int",
+                    "optional": True,
+                    "ge": 1,
+                    "omp_threads_role": "pw",
+                },
+            }
+        },
     ],
 )
 def test_declaration_edits_change_the_fingerprint(tmp_path, changes):
     assert _fingerprint(tmp_path, _data(**changes)) != _fingerprint(tmp_path, _data())
+
+
+def test_direct_builder_port_routing_edits_change_the_fingerprint(tmp_path):
+    base = _data(
+        CHIR,
+        inputs={"x": {"type": "int", "optional": True, "port": "a"}},
+        hook=None,
+    )
+    other_port = _data(
+        CHIR,
+        inputs={"x": {"type": "int", "optional": True, "port": "b"}},
+        hook=None,
+    )
+    as_dict_port = _data(
+        CHIR,
+        inputs={"x": {"type": "int", "optional": True, "dict_port": "ft_params"}},
+        hook=None,
+    )
+    fp_base = _fingerprint(tmp_path, base)
+    assert _fingerprint(tmp_path, other_port) != fp_base
+    assert _fingerprint(tmp_path, as_dict_port) != fp_base
+
+
+def test_hook_distribution_version_feeds_the_fingerprint(tmp_path, monkeypatch):
+    import importlib.metadata
+
+    base = _fingerprint(tmp_path, _data())
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "9.9.9" if name == "aiida-tasks" else real_version(name),
+    )
+    assert _fingerprint(tmp_path, _data()) != base
+
+
+def test_compiling_a_hooked_manifest_imports_the_hook_without_double_compiling(monkeypatch):
+    import sys
+
+    from aiida_tasks.tasks import declarative
+
+    calls = 0
+    real_compile = declarative.compile_manifest
+
+    def counting_compile(manifest):
+        nonlocal calls
+        calls += 1
+        return real_compile(manifest)
+
+    monkeypatch.delitem(sys.modules, "aiida_tasks.tasks.dft_scf", raising=False)
+    monkeypatch.setattr(declarative, "compile_manifest", counting_compile)
+    cls = load_declarative_task(DFT)
+    assert calls == 1
+    assert hasattr(cls._hook, "envelope_extra")
 
 
 def test_the_loaded_fingerprint_is_stable():

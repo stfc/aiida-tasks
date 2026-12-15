@@ -101,7 +101,11 @@ def serve(
     tls_certfile: str | None,
     tls_keyfile: str | None,
 ) -> None:
-    """Run the HTTP API, the approval page, /mcp and the reconciler."""
+    """Run the HTTP API, the approval page, /mcp and the reconciler.
+
+    SIGHUP reloads tasks, views and the policy instead of terminating the process (use SIGINT or
+    SIGTERM to stop a foreground server).
+    """
     if bool(tls_certfile) != bool(tls_keyfile):
         raise click.UsageError("pass both --tls-certfile and --tls-keyfile, or neither")
     tls = bool(tls_certfile and tls_keyfile)
@@ -573,9 +577,29 @@ def approver_token(config_file: str | None) -> None:
     help="Inspect an existing AiiDA profile (default profile when omitted) and generate "
     "config.yaml and policy.yaml from its computers and codes.",
 )
+@click.option(
+    "--target",
+    "targets",
+    multiple=True,
+    metavar="TARGET=COMPUTER",
+    help="Map a task target name to a computer label (with --from-profile; repeatable).",
+)
+@click.option(
+    "--tasks-dir",
+    "tasks_dir",
+    type=click.Path(file_okay=False),
+    default=None,
+    help="Directory of YAML task manifests to include in --from-profile discovery "
+    "(also written to config.yaml).",
+)
 @click.pass_context
 def init_config(
-    ctx: click.Context, config_dir: str, force: bool, from_profile: str | None
+    ctx: click.Context,
+    config_dir: str,
+    force: bool,
+    from_profile: str | None,
+    targets: tuple[str, ...],
+    tasks_dir: str | None,
 ) -> None:
     """Write config.yaml and policy.yaml into a directory, and create a missing agent token file.
 
@@ -583,28 +607,45 @@ def init_config(
     With --from-profile the targets and the enabled tasks come from the profile's computers and
     codes instead of the example presets.
     """
+    if from_profile is None and (targets or tasks_dir is not None):
+        raise click.UsageError("--target and --tasks-dir require --from-profile")
+    target_map = dict(_parse_param(item, "--target") for item in targets) or None
+    resolved_tasks_dir = Path(tasks_dir).expanduser().absolute() if tasks_dir is not None else None
     base = Path(config_dir).expanduser().absolute()
     config_path = base / "config.yaml"
     policy_path = base / "policy.yaml"
+    write_config = force or not config_path.exists()
+    write_policy = force or not policy_path.exists()
     discovery = None
-    if from_profile is None:
-        config_text = _config_text(base, os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE)
-        policy_text = _preset_text("policy.example.yaml")
-    else:
-        from aiida_tasks.discover import discover_profile, render_config_yaml, render_policy_yaml
+    config_text = ""
+    policy_text = ""
+    if write_config or write_policy:
+        if from_profile is None:
+            config_text = _config_text(base, os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE)
+            policy_text = _preset_text("policy.example.yaml")
+        else:
+            from aiida_tasks.discover import (
+                discover_profile,
+                render_config_yaml,
+                render_policy_yaml,
+            )
 
-        try:
-            discovery = discover_profile(from_profile or None)
-        except Exception as exc:
-            raise click.ClickException(str(exc)) from exc
-        config_text = render_config_yaml(discovery, base)
-        policy_text = render_policy_yaml(discovery)
+            try:
+                discovery = discover_profile(
+                    from_profile or None,
+                    tasks_dir=resolved_tasks_dir,
+                    target_map=target_map,
+                )
+            except Exception as exc:
+                raise click.ClickException(str(exc)) from exc
+            config_text = render_config_yaml(discovery, base)
+            policy_text = render_policy_yaml(discovery)
     base.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
-    if force or not config_path.exists():
+    if write_config:
         config_path.write_text(config_text)
         written.append(str(config_path))
-    if force or not policy_path.exists():
+    if write_policy:
         policy_path.write_text(policy_text)
         written.append(str(policy_path))
     settings = load_settings(config_path)

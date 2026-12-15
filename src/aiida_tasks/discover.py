@@ -11,6 +11,7 @@ Nothing is written here; `render_config_yaml` and `render_policy_yaml` return te
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ class DiscoveryReport:
     excluded_tasks: dict[str, str] = field(default_factory=dict)
     unmapped_roles: dict[str, list[str]] = field(default_factory=dict)
     skipped_tasks: dict[str, str] = field(default_factory=dict)
+    tasks_dir: Path | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -74,15 +76,24 @@ def resolve_profile_name(profile: str | None) -> str:
 
 
 def discover_profile(
-    profile: str | None = None, *, registry: Registry | None = None, load: bool = True
+    profile: str | None = None,
+    *,
+    registry: Registry | None = None,
+    tasks_dir: Path | None = None,
+    target_map: Mapping[str, str] | None = None,
+    load: bool = True,
 ) -> DiscoveryReport:
     """Inspect a profile's computers and codes against the loaded tasks.
 
     With `load`, the named (or default) profile is loaded, which is a no-op when it is the one
     already loaded. Without it the currently loaded profile is inspected and `profile` is ignored.
+    `tasks_dir` adds operator YAML manifests to the discovery registry (and is written to
+    `config.yaml` by `render_config_yaml`). `target_map` maps target names to computer labels
+    (e.g. `{"remote": "cluster1"}`), overriding the default label-based target names.
 
     Raises:
-        ValueError: The profile cannot be resolved or loaded, or none is loaded.
+        ValueError: The profile cannot be resolved or loaded, none is loaded, or `target_map`
+            names an empty target or an unknown computer.
     """
     from aiida import load_profile, orm
     from aiida.manage.configuration import get_profile
@@ -96,27 +107,53 @@ def discover_profile(
     active = get_profile()
     if active is None:
         raise ValueError("no AiiDA profile is loaded")
-    registry = registry or Registry()
+    registry = registry or Registry(tasks_dir=tasks_dir)
     tasks = registry.list()
-    report = DiscoveryReport(profile=active.name, skipped_tasks=dict(registry.skipped))
+    report = DiscoveryReport(
+        profile=active.name,
+        skipped_tasks=dict(registry.skipped),
+        tasks_dir=tasks_dir,
+    )
 
     roles = sorted({role for task in tasks for role in task.code_roles})
     patterns = _role_patterns(tasks)
     computers = sorted(orm.Computer.collection.all(), key=lambda c: (c.label, c.pk))
+    by_label = {computer.label: computer for computer in computers}
+    requested = dict(target_map or {})
+    for target_name, computer_label in requested.items():
+        if not target_name:
+            raise ValueError("target name must not be empty")
+        if computer_label not in by_label:
+            raise ValueError(
+                f"target {target_name!r}: unknown computer {computer_label!r} "
+                f"(profile has {sorted(by_label)})"
+            )
     codes: dict[int, list[Any]] = {}
     for code in orm.Code.collection.all():
         computer = getattr(code, "computer", None)
         if computer is not None:
             codes.setdefault(computer.pk, []).append(code)
-    labels = {computer.label for computer in computers}
-    for computer in computers:
-        mapped = _map_codes(
+    mapped_by_label = {
+        computer.label: _map_codes(
             sorted(codes.get(computer.pk, []), key=lambda c: (c.label, c.pk)), roles, patterns
         )
+        for computer in computers
+    }
+    mapped_computers: set[str] = set()
+    for target_name in sorted(requested):
+        label = requested[target_name]
+        report.targets[target_name] = {"computer": label, "codes": dict(mapped_by_label[label])}
+        mapped_computers.add(label)
+    reserved = set(report.targets) | set(by_label)
+    for computer in computers:
+        if computer.label in mapped_computers:
+            continue
+        mapped = mapped_by_label[computer.label]
         is_local = computer.label == LOCAL_COMPUTER
         if mapped or is_local:
-            name = LOCAL_TARGET if is_local and LOCAL_TARGET not in labels else computer.label
-            report.targets[name] = {"computer": computer.label, "codes": mapped}
+            name = LOCAL_TARGET if is_local and LOCAL_TARGET not in reserved else computer.label
+            if name not in report.targets:
+                report.targets[name] = {"computer": computer.label, "codes": mapped}
     if not report.targets and computers:
         report.targets[computers[0].label] = {"computer": computers[0].label, "codes": {}}
 
@@ -138,14 +175,16 @@ def render_config_yaml(report: DiscoveryReport, base_dir: Path) -> str:
         "policy_path": str(base_dir / "policy.yaml"),
         "agent_token_file": str(base_dir / "agent.token"),
         "approver_token_sha256": PLACEHOLDER_SHA256,
-        "targets": {
-            name: {
-                "computer": target["computer"],
-                "codes": dict(target["codes"]),
-                "resources": {"default": dict(DEFAULT_RESOURCES)},
-            }
-            for name, target in report.targets.items()
-        },
+    }
+    if report.tasks_dir is not None:
+        data["tasks_dir"] = str(report.tasks_dir)
+    data["targets"] = {
+        name: {
+            "computer": target["computer"],
+            "codes": dict(target["codes"]),
+            "resources": {"default": dict(DEFAULT_RESOURCES)},
+        }
+        for name, target in report.targets.items()
     }
     header = (
         f"# Generated from AiiDA profile {report.profile!r} by `aiida-tasks init-config "
@@ -229,9 +268,12 @@ def _exclusion_reason(
     task: Task, report: DiscoveryReport, usable: list[str], required: set[str]
 ) -> str:
     if not usable:
+        hint = (
+            " (map a computer with --target TARGET=COMPUTER)" if report.targets else ""
+        )
         return (
             f"none of the task's targets {list(task.targets)} is among the discovered targets "
-            f"{sorted(report.targets)}"
+            f"{sorted(report.targets)}{hint}"
         )
     parts = []
     for name in usable:

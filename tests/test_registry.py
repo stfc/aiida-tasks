@@ -367,6 +367,13 @@ def test_entry_point_available_reports_installed_entry_points_only():
     assert entry_point_available("aiida_tasks.tasks", "nonexistent.v1") is False
 
 
+def test_custom_entry_point_group_skips_packaged_manifests():
+    reg = Registry(group="aiida_tasks.nonexistent_test_group")
+    assert reg.list() == []
+    assert reg.delisted == {}
+    assert reg.skipped == {}
+
+
 def test_installed_group_loads_the_in_repo_tasks():
     reg = Registry()
     ids = {task.id for task in reg.list()}

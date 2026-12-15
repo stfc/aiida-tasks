@@ -143,23 +143,27 @@ def _producer(node: Any) -> Any | None:
     return proc
 
 
+def format_log_entry(entry: Any, *, max_chars: int) -> dict[str, Any]:
+    """One `orm.Log` entry as a plain dict, with `message` clipped to `max_chars`."""
+    message = entry.message
+    if len(message) > max_chars:
+        message = message[:max_chars] + "..."
+    return {
+        "time": entry.time.isoformat() if entry.time is not None else None,
+        "level": entry.levelname,
+        "logger": entry.loggername,
+        "message": message,
+    }
+
+
 def _recent_logs(node: Any) -> list[dict[str, Any]]:
     if not isinstance(node, orm.ProcessNode):
         return []
     entries = sorted(orm.Log.collection.get_logs_for(node), key=lambda e: (e.time, e.pk))
     return [
-        {
-            "time": entry.time.isoformat() if entry.time is not None else None,
-            "level": entry.levelname,
-            "logger": entry.loggername,
-            "message": _clip(entry.message, RECENT_LOG_MAX_CHARS),
-        }
+        format_log_entry(entry, max_chars=RECENT_LOG_MAX_CHARS)
         for entry in entries[-RECENT_LOG_LIMIT:]
     ]
-
-
-def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _producer_context(process: Any) -> dict[str, Any]:

@@ -8,6 +8,7 @@ in the daemon.
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,20 @@ from aiida_tasks.tasks.declarative import load_declarative_task
 #: Four float64 arrays of up to ~1000 points (rmax at its ceiling), rounded up.
 _BYTES_PER_CHIR = 40_000
 _FT_KEYS = ("kmin", "kmax", "kweight", "dk", "rmax", "window")
+_MANIFEST = Path(__file__).parent / "manifests" / "exafs_chir.yaml"
 
-ExafsChirTask = load_declarative_task(Path(__file__).parent / "manifests" / "exafs_chir.yaml")
-ExafsChirInputs = ExafsChirTask.input_model
+
+@cache
+def _task():
+    return load_declarative_task(_MANIFEST)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ExafsChirTask":
+        return _task()
+    if name == "ExafsChirInputs":
+        return _task().input_model
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _ft_params(inputs: Any) -> dict[str, Any]:

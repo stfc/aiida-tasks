@@ -8,6 +8,7 @@ map the stored output onto the shared envelope. Nothing else is overridden.
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,22 @@ from aiida_tasks.tasks import qe_common
 from aiida_tasks.tasks.declarative import load_declarative_task
 from aiida_tasks.tasks.qe_common import PSEUDO_FAMILY, PW_ROLE
 
-DftScfTask = load_declarative_task(Path(__file__).parent / "manifests" / "dft_scf.yaml")
-DftScfInputs = DftScfTask.input_model
-PROTOCOL = DftScfTask._manifest.protocol
+_MANIFEST = Path(__file__).parent / "manifests" / "dft_scf.yaml"
+
+
+@cache
+def _task():
+    return load_declarative_task(_MANIFEST)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "DftScfTask":
+        return _task()
+    if name == "DftScfInputs":
+        return _task().input_model
+    if name == "PROTOCOL":
+        return _task()._manifest.protocol
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def preflight(task, target):
@@ -62,6 +76,6 @@ def _input_parameters(node: Any) -> dict[str, Any]:
 def envelope_extra(task, node):
     return {
         "pseudo_family": PSEUDO_FAMILY,
-        "protocol": PROTOCOL,
+        "protocol": task._manifest.protocol,
         "parameters": _input_parameters(node),
     }

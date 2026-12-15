@@ -14,6 +14,7 @@ from aiida.common.links import LinkType
 from pydantic import BaseModel, Field
 
 from aiida_tasks.models import Model
+from aiida_tasks.results import format_log_entry
 from aiida_tasks.task import View
 
 MAX_MESSAGE_CHARS = 2000
@@ -30,12 +31,6 @@ class LogsParams(Model):
         False,
         description="Include logs from called child processes (CalcJobs and sub-WorkChains).",
     )
-
-
-def _clip(message: str) -> str:
-    if len(message) <= MAX_MESSAGE_CHARS:
-        return message
-    return message[:MAX_MESSAGE_CHARS] + "..."
 
 
 def _children(proc: orm.ProcessNode) -> list[orm.ProcessNode]:
@@ -59,12 +54,7 @@ def _processes(node: orm.ProcessNode, include_children: bool) -> list[orm.Proces
 
 
 def _format(proc: orm.ProcessNode, entry: orm.Log, include_children: bool) -> dict[str, Any]:
-    row = {
-        "time": entry.time.isoformat() if entry.time is not None else None,
-        "level": entry.levelname,
-        "logger": entry.loggername,
-        "message": _clip(entry.message),
-    }
+    row = format_log_entry(entry, max_chars=MAX_MESSAGE_CHARS)
     if include_children:
         row["process_pk"] = proc.pk
         row["process_label"] = proc.process_label

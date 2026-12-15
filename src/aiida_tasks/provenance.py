@@ -28,7 +28,7 @@ from packaging.utils import canonicalize_name
 
 from aiida_tasks.config import Settings
 from aiida_tasks.plans import PlanRecord
-from aiida_tasks.registry import ENTRY_POINT_GROUP, Registry
+from aiida_tasks.registry import ENTRY_POINT_GROUP, UNKNOWN_DISTRIBUTION, Registry
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +63,8 @@ def environment_record(settings: Settings, registry: Registry) -> dict[str, Any]
 
     `packages` maps each distribution name (normalised) to `{"version"}`, plus `editable: true`
     and `source_sha256` for an editable install, or to None when the distribution is not
-    installed. The packages are aiida-core, aiida-tasks, every distribution providing an
-    `aiida_tasks.tasks` entry point and `settings.environment_packages`; their direct
+    installed. The packages are aiida-core, aiida-tasks, every distribution providing a loaded
+    task or an `aiida_tasks.tasks` entry point and `settings.environment_packages`; their direct
     requirements (markers evaluated, extras ignored); and the direct requirements of each of those
     that is itself an AiiDA plugin, so libraries used on the plugin side are caught.
     `lock_sha256` and `image_digest` come from `$AIIDA_TASKS_LOCK_PATH` and
@@ -76,7 +76,8 @@ def environment_record(settings: Settings, registry: Registry) -> dict[str, Any]
     return {
         "python_version": platform.python_version(),
         "packages": {
-            name: _package(name) for name in sorted(_package_names(settings.environment_packages))
+            name: _package(name)
+            for name in sorted(_package_names(settings.environment_packages, registry))
         },
         "lock_sha256": _lock_sha256(),
         "image_digest": image_digest,
@@ -84,11 +85,15 @@ def environment_record(settings: Settings, registry: Registry) -> dict[str, Any]
     }
 
 
-def _package_names(extra: list[str] | None) -> set[str]:
+def _package_names(extra: list[str] | None, registry: Registry) -> set[str]:
     roots = {canonicalize_name(name) for name in (*CORE_PACKAGES, *(extra or []))}
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         if ep.dist is not None:
             roots.add(canonicalize_name(ep.dist.name))
+    for task in registry.list():
+        dist = registry.distribution(task)
+        if dist != UNKNOWN_DISTRIBUTION:
+            roots.add(canonicalize_name(dist[0]))
     direct = roots | {name for root in roots for name in _requirements(root)}
     plugin_side = {name for pkg in direct if _is_plugin(pkg) for name in _requirements(pkg)}
     return direct | plugin_side

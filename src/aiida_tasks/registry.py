@@ -41,7 +41,7 @@ class _TaskEntry:
     fingerprint: str
 
 
-class _Skipped(Exception):
+class Skipped(Exception):
     """An entry point whose class is not available here, so it is not an error."""
 
 
@@ -69,10 +69,10 @@ class Registry:
     """Every loadable task, one instance per (id, version).
 
     `entries` replaces the installed entry points when given (objects with `name`, `load()`
-    and `dist`). YAML manifests come from the packaged ones (only when `entries` is not given), the
-    `*.yaml` files of `tasks_dir`, and `manifests`. Entries that fail to load, or that share an
-    (id, version) with another, are recorded in `delisted` and skipped. Entries whose task is
-    unavailable are recorded in `skipped`.
+    and `dist`). YAML manifests come from the packaged ones (only when `entries` is not given and
+    `group` is `ENTRY_POINT_GROUP`), the `*.yaml` files of `tasks_dir`, and `manifests`. Entries
+    that fail to load, or that share an (id, version) with another, are recorded in `delisted` and
+    skipped. Entries whose task is unavailable are recorded in `skipped`.
     """
 
     def __init__(
@@ -101,7 +101,11 @@ class Registry:
         sources = list(
             self._entries if self._entries is not None else entry_points(group=self._group)
         )
-        paths = [] if self._entries is not None else _manifest_paths(PACKAGED_MANIFESTS_DIR)
+        paths = (
+            _manifest_paths(PACKAGED_MANIFESTS_DIR)
+            if self._entries is None and self._group == ENTRY_POINT_GROUP
+            else []
+        )
         if self._tasks_dir is not None:
             if self._tasks_dir.is_dir():
                 paths += _manifest_paths(self._tasks_dir)
@@ -237,7 +241,7 @@ def _discover[K: Hashable, V](
     for ep in entries:
         try:
             key, value = build(ep)
-        except _Skipped as exc:
+        except Skipped as exc:
             skipped[ep.name] = str(exc)
             log.info("skipped entry point %s: %s", ep.name, exc)
             continue
@@ -268,10 +272,11 @@ def _delist(delisted: dict[str, str], name: str, exc: Exception) -> None:
 def _load_task(ep: Any) -> tuple[tuple[str, int], _TaskEntry]:
     cls = ep.load()
     if isinstance(cls, type) and issubclass(cls, Task) and not cls.is_available():
-        raise _Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
+        raise Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
     task = _instantiate(cls)
     distribution = _distribution(ep)
-    entry = _TaskEntry(task, distribution, _fingerprint(task, distribution))
+    extra = getattr(ep, "fingerprint_extra", None)
+    entry = _TaskEntry(task, distribution, _fingerprint(task, distribution, extra))
     return (task.id, task.version), entry
 
 
@@ -280,7 +285,7 @@ def _load_view(ep: Any) -> tuple[str, View]:
     if not (isinstance(cls, type) and issubclass(cls, View)):
         raise TypeError(f"{cls!r} is not a View subclass")
     if not cls.is_available():
-        raise _Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
+        raise Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
     if not isinstance(getattr(cls, "name", None), str) or not cls.name:
         raise TypeError(f"{cls.__name__} must define a non-empty string name")
     return cls.name, cls()
@@ -313,10 +318,12 @@ def _distribution(ep: Any) -> tuple[str, str]:
     return dist.name, dist.version
 
 
-def _fingerprint(task: Task, distribution: tuple[str, str]) -> str:
+def _fingerprint(
+    task: Task, distribution: tuple[str, str], extra: dict[str, Any] | None = None
+) -> str:
     """Over the declarations that decide what runs. `usage` and `examples` are documentation and
     are left out, so editing them never invalidates an approval."""
-    payload = {
+    payload: dict[str, Any] = {
         "id": task.id,
         "version": task.version,
         "input_schema": task.input_model.model_json_schema(),
@@ -332,6 +339,8 @@ def _fingerprint(task: Task, distribution: tuple[str, str]) -> str:
         "pins": task.pins,
         "distribution": {"name": distribution[0], "version": distribution[1]},
     }
+    if extra is not None:
+        payload["manifest"] = extra
     try:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:

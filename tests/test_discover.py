@@ -340,6 +340,63 @@ def test_resolve_profile_name_prefers_the_argument(aiida_profile_clean):
     assert resolve_profile_name(None) == get_profile().name
 
 
+def test_target_map_maps_custom_computers_to_declared_task_targets(
+    aiida_profile_clean, aiida_localhost, aiida_computer
+):
+    cluster = aiida_computer(label="cluster1")
+    _code("eng-code", cluster, "eng.sp")
+    report = discover_profile(
+        registry=_registry(ALPHA), target_map={"remote": "cluster1"}, load=False
+    )
+    assert report.targets == {
+        "local": {"computer": "localhost", "codes": {}},
+        "remote": {"computer": "cluster1", "codes": {"alpha": "eng-code@cluster1"}},
+    }
+    assert report.enabled_tasks["t.alpha.v1@1"]["targets"] == ["remote"]
+    assert report.enabled_tasks["t.alpha.v1@1"]["default_target"] == "remote"
+
+
+def test_target_map_to_local_does_not_collide_with_localhost(
+    aiida_profile_clean, aiida_localhost, aiida_computer
+):
+    box = aiida_computer(label="mybox")
+    _code("eng-code", box, "eng.sp")
+    report = discover_profile(
+        registry=_registry(ALPHA), target_map={"local": "mybox"}, load=False
+    )
+    assert report.targets["local"] == {"computer": "mybox", "codes": {"alpha": "eng-code@mybox"}}
+    assert report.targets["localhost"] == {"computer": "localhost", "codes": {}}
+    assert report.enabled_tasks["t.alpha.v1@1"]["targets"] == ["local"]
+
+
+def test_target_map_rejects_an_unknown_computer(aiida_profile_clean, aiida_localhost):
+    with pytest.raises(ValueError, match="unknown computer 'ghost'"):
+        discover_profile(registry=_registry(ALPHA), target_map={"remote": "ghost"}, load=False)
+
+
+def test_tasks_dir_manifests_participate_in_discovery_and_rendered_config(
+    aiida_profile_clean, aiida_computer, tmp_path
+):
+    from aiida_tasks.registry import PACKAGED_MANIFESTS_DIR
+
+    tasks_dir = tmp_path / "manifests"
+    tasks_dir.mkdir()
+    data = yaml.safe_load((PACKAGED_MANIFESTS_DIR / "dft_scf.yaml").read_text(encoding="utf-8"))
+    data["id"] = "custom.scf.v1"
+    data["targets"] = ["cluster1"]
+    (tasks_dir / "custom.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    cluster = aiida_computer(label="cluster1")
+    _code("pwx", cluster, "quantumespresso.pw")
+    report = discover_profile(tasks_dir=tasks_dir, load=False)
+    assert "custom.scf.v1@1" in report.enabled_tasks
+    assert report.enabled_tasks["custom.scf.v1@1"]["targets"] == ["cluster1"]
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(render_config_yaml(report, tmp_path))
+    assert load_settings(cfg_path).tasks_dir == tasks_dir
+
+
 def test_resolve_profile_name_needs_a_default(aiida_profile_clean, monkeypatch):
     from aiida.manage import configuration
 

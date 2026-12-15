@@ -48,7 +48,7 @@ from aiida_tasks.models import (
     StructureInput,
     TaskError,
 )
-from aiida_tasks.registry import PACKAGED_MANIFESTS_DIR, _Skipped, entry_point_available
+from aiida_tasks.registry import PACKAGED_MANIFESTS_DIR, Skipped, entry_point_available
 from aiida_tasks.targets import OVERRIDABLE
 from aiida_tasks.task import BuildContext, Prediction, StepContext
 from aiida_tasks.tasks.workchain import WorkChainTask
@@ -557,20 +557,50 @@ def _process_entry_point(manifest: TaskManifest) -> importlib.metadata.EntryPoin
     """The AiiDA entry point of the manifest's process. Checked before anything is imported.
 
     Raises:
-        _Skipped: The plugin that provides it is not installed.
+        Skipped: The plugin that provides it is not installed.
     """
     group = ENTRY_POINT_GROUPS[manifest.process_group]
     for entry_point in importlib.metadata.entry_points(group=group):
         if entry_point.name == manifest.process:
             return entry_point
-    raise _Skipped(f"missing {group} entry point {manifest.process!r}")
+    raise Skipped(f"missing {group} entry point {manifest.process!r}")
+
+
+def _hook_distributions(hook: str | None) -> list[tuple[str, str]]:
+    """Sorted `(name, version)` of installed distributions that provide `hook`'s top-level
+    package, empty when `hook` is unset or comes from an unpackaged module."""
+    if not hook:
+        return []
+    top = hook.split(".", 1)[0]
+    names = importlib.metadata.packages_distributions().get(top, ())
+    found: list[tuple[str, str]] = []
+    for name in sorted(set(names)):
+        try:
+            found.append((name, importlib.metadata.version(name)))
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return found
+
+
+def _manifest_fingerprint_data(manifest: TaskManifest) -> dict[str, Any]:
+    """Every behaviour field of `manifest`, leaving out documentation (`description`, `usage`,
+    `examples`) and discovery hints (`code_roles.*.plugin`)."""
+    data = manifest.model_dump(mode="json", exclude={"description", "usage", "examples"})
+    for role in data["code_roles"].values():
+        role.pop("plugin", None)
+    hook_dists = _hook_distributions(manifest.hook)
+    if hook_dists:
+        data["hook_distributions"] = [
+            {"name": name, "version": version} for name, version in hook_dists
+        ]
+    return data
 
 
 def load_declarative_task(path: Path) -> type[DeclarativeWorkChainTask]:
     """Read, check and compile the manifest at `path`.
 
     Raises:
-        _Skipped: The process's plugin is not installed.
+        Skipped: The process's plugin is not installed.
     """
     manifest = read_manifest(path)
     _process_entry_point(manifest)
@@ -580,10 +610,12 @@ def load_declarative_task(path: Path) -> type[DeclarativeWorkChainTask]:
 @dataclass
 class _ManifestEntry:
     """An entry-point look-alike for `Registry`. `dist` is the distribution of the AiiDA plugin
-    that provides the process, known once loaded, so the fingerprint follows the plugin."""
+    that provides the process, known once loaded, so the fingerprint follows the plugin.
+    `fingerprint_extra` carries the manifest's behaviour fields (and any hook distribution)."""
 
     path: Path
     dist: Any = None
+    fingerprint_extra: dict[str, Any] | None = None
 
     @property
     def name(self) -> str:
@@ -592,7 +624,9 @@ class _ManifestEntry:
     def load(self) -> type[DeclarativeWorkChainTask]:
         manifest = read_manifest(self.path)
         self.dist = _process_entry_point(manifest).dist
-        return compile_manifest(manifest)
+        cls = compile_manifest(manifest)
+        self.fingerprint_extra = _manifest_fingerprint_data(manifest)
+        return cls
 
 
 def manifest_entries(paths: Iterable[Path]) -> list[_ManifestEntry]:
