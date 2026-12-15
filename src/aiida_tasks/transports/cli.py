@@ -847,7 +847,12 @@ def _doctor_checks(config_path: str | None) -> list[dict[str, Any]]:
     registry = Registry()
     for key, reason in sorted(registry.delisted.items()):
         add(f"task {key}", False, f"delisted: {reason}")
-    add("tasks", True, f"{len(registry.list())} loaded")
+    for key, reason in sorted(registry.skipped.items()):
+        add(f"task {key}", True, f"skipped: {reason}")
+    summary = f"{len(registry.list())} loaded"
+    if registry.skipped:
+        summary += f", {len(registry.skipped)} skipped"
+    add("tasks", True, summary)
     policy = _doctor_policy(settings, registry, add)
     try:
         from aiida import load_profile

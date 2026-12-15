@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel, create_model
 
 from aiida_tasks.models import TaskError
-from aiida_tasks.registry import Registry, ViewRegistry
+from aiida_tasks.registry import Registry, ViewRegistry, entry_point_available
 from aiida_tasks.task import Task, View
 
 _INPUTS = create_model("Inputs", n=(int, 1))
@@ -307,6 +307,54 @@ def test_view_shadowing_and_invalid_views_are_delisted():
     )
     assert set(reg.delisted) == {"first", "second", "not-a-view", "broken"}
     assert [v.name for v in reg.list()] == ["fine"]
+
+
+def test_unavailable_task_is_skipped_not_delisted_and_does_not_shadow_a_loaded_one():
+    unavailable = _task("mlip.md.v1", 1, is_available=classmethod(lambda cls: False))
+    reg = Registry(
+        entries=[
+            _EntryPoint("gated", unavailable),
+            _EntryPoint("loaded", _task("mlip.md.v1", 1)),
+        ]
+    )
+    assert "unavailable" in reg.skipped["gated"]
+    assert reg.delisted == {}
+    assert [(t.id, t.version) for t in reg.list()] == [("mlip.md.v1", 1)]
+    assert reg.get("mlip.md.v1", 1).is_available() is True
+
+
+def test_task_whose_is_available_raises_is_delisted():
+    def probe(cls):
+        raise RuntimeError("probe failed")
+
+    broken = _task("bad.v1", 1, is_available=classmethod(probe))
+    reg = Registry(entries=[_EntryPoint("probe", broken)])
+    assert "RuntimeError" in reg.delisted["probe"]
+    assert reg.skipped == {}
+    assert reg.list() == []
+
+
+def test_unavailable_view_is_skipped_not_delisted():
+    gated = type(
+        "GatedView",
+        (View,),
+        {
+            "name": "gated",
+            "description": "stub",
+            "applies": lambda self, node: True,
+            "render": lambda self, node, params: {},
+            "is_available": classmethod(lambda cls: False),
+        },
+    )
+    reg = ViewRegistry(entries=[_EntryPoint("gated", gated), _EntryPoint("ok", _view("ok"))])
+    assert "unavailable" in reg.skipped["gated"]
+    assert reg.delisted == {}
+    assert [v.name for v in reg.list()] == ["ok"]
+
+
+def test_entry_point_available_reports_installed_entry_points_only():
+    assert entry_point_available("aiida_tasks.tasks", "mlip.md.v1") is True
+    assert entry_point_available("aiida_tasks.tasks", "nonexistent.v1") is False
 
 
 def test_installed_group_loads_the_in_repo_tasks():

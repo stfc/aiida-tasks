@@ -140,6 +140,12 @@ class Task(ABC):
     def process_class(cls) -> type:
         """The AiiDA CalcJob or WorkChain class, named in code (never a free string)."""
 
+    @classmethod
+    def is_available(cls) -> bool:
+        """Whether the plugin this task needs is installed. False makes the registry record the
+        task as `skipped`, not `delisted`. Default: True."""
+        return True
+
     def preflight(self, target: TargetConfig) -> list[Issue]:
         """Check this task's runtime on `target`. Any error issue marks the task unavailable
         for that target (visible in search_tasks, not delisted). Default: nothing to check."""
@@ -213,6 +219,12 @@ class View(ABC):
     name: ClassVar[str]
     description: ClassVar[str]
     params_model: ClassVar[type[BaseModel] | None] = None
+
+    @classmethod
+    def is_available(cls) -> bool:
+        """Whether the plugin this view needs is installed. False makes the registry record the
+        view as `skipped`, not `delisted`. Default: True."""
+        return True
 
     @abstractmethod
     def applies(self, node: Any) -> bool:

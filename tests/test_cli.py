@@ -717,6 +717,7 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
 
     class FakeRegistry:
         delisted = {"broken.v1": "ImportError: boom"}
+        skipped: dict[str, str] = {}
 
         def list(self):
             return []
@@ -728,6 +729,30 @@ def test_doctor_lists_delisted_tasks_and_fails(config, monkeypatch):
     delisted = next(item for item in checks if item["check"] == "task broken.v1")
     assert delisted["ok"] is False
     assert "boom" in delisted["detail"]
+
+
+def test_doctor_reports_skipped_tasks_as_ok_and_still_exits_0(config, monkeypatch):
+    config_path, _ = config
+
+    class FakeRegistry:
+        delisted: dict[str, str] = {}
+        skipped = {"gated.v1": "GatedTask is unavailable (optional plugin not installed)"}
+
+        def list(self):
+            return []
+
+    monkeypatch.setattr(cli, "Registry", FakeRegistry)
+    monkeypatch.setattr(cli, "_doctor_policy", lambda settings, registry, add: None)
+    monkeypatch.setattr(cli, "_aiida_checks", lambda settings, registry, policy, add: None)
+    monkeypatch.setattr("aiida.load_profile", lambda profile: None)
+    result = CliRunner().invoke(main, ["--config", str(config_path), "doctor"])
+    assert result.exit_code == 0, result.output
+    checks = json.loads(result.output)
+    skipped = next(item for item in checks if item["check"] == "task gated.v1")
+    assert skipped["ok"] is True
+    assert skipped["detail"].startswith("skipped: GatedTask is unavailable")
+    summary = next(item for item in checks if item["check"] == "tasks")
+    assert summary["detail"] == "0 loaded, 1 skipped"
 
 
 def test_doctor_names_the_config_file_it_read(config, monkeypatch):

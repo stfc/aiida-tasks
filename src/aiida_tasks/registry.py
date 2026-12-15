@@ -2,7 +2,8 @@
 
 Tasks are keyed by (id, version) and every version must be named explicitly. Each task gets a
 fingerprint over its declarations and the distribution that provided it. A broken entry point is
-delisted and logged, never fatal. Entry points that claim the same key are all delisted, so
+delisted and logged, never fatal. An entry point whose class reports `is_available() == False` is
+skipped and logged, not delisted. Entry points that claim the same key are all delisted, so
 shadowing never picks a winner.
 """
 
@@ -35,22 +36,34 @@ class _TaskEntry:
     fingerprint: str
 
 
+class _Skipped(Exception):
+    """An entry point whose class is not available here, so it is not an error."""
+
+
+def entry_point_available(group: str, name: str) -> bool:
+    """True iff an entry point named `name` is installed in `group`."""
+    return any(ep.name == name for ep in entry_points(group=group))
+
+
 class Registry:
     """Every loadable task, one instance per (id, version).
 
     `entries` replaces the installed entry points when given (objects with `name`, `load()`
     and `dist`). Entries that fail to load, or that share an (id, version) with another, are
-    recorded in `delisted` and skipped.
+    recorded in `delisted` and skipped. Entries whose task is unavailable are recorded in
+    `skipped`.
     """
 
     def __init__(
         self, group: str = ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
     ) -> None:
         self.delisted: dict[str, str] = {}
+        self.skipped: dict[str, str] = {}
         found = _discover(
             entries if entries is not None else entry_points(group=group),
             _load_task,
             self.delisted,
+            self.skipped,
         )
         self._tasks: dict[str, dict[int, _TaskEntry]] = {}
         for (task_id, version), entry in found.items():
@@ -117,10 +130,12 @@ class ViewRegistry:
         self, group: str = VIEW_ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
     ) -> None:
         self.delisted: dict[str, str] = {}
+        self.skipped: dict[str, str] = {}
         self._views: dict[str, View] = _discover(
             entries if entries is not None else entry_points(group=group),
             _load_view,
             self.delisted,
+            self.skipped,
         )
 
     def get(self, name: str) -> View:
@@ -157,12 +172,17 @@ def _discover[K: Hashable, V](
     entries: Iterable[Any],
     build: Callable[[Any], tuple[K, V]],
     delisted: dict[str, str],
+    skipped: dict[str, str],
 ) -> dict[K, V]:
     """Build every entry, then keep only keys that exactly one entry claims."""
     claims: dict[K, list[tuple[str, V]]] = {}
     for ep in entries:
         try:
             key, value = build(ep)
+        except _Skipped as exc:
+            skipped[ep.name] = str(exc)
+            log.info("skipped entry point %s: %s", ep.name, exc)
+            continue
         except Exception as exc:
             _delist(delisted, ep.name, exc)
             continue
@@ -184,7 +204,10 @@ def _delist(delisted: dict[str, str], name: str, exc: Exception) -> None:
 
 
 def _load_task(ep: Any) -> tuple[tuple[str, int], _TaskEntry]:
-    task = _instantiate(ep.load())
+    cls = ep.load()
+    if isinstance(cls, type) and issubclass(cls, Task) and not cls.is_available():
+        raise _Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
+    task = _instantiate(cls)
     distribution = _distribution(ep)
     entry = _TaskEntry(task, distribution, _fingerprint(task, distribution))
     return (task.id, task.version), entry
@@ -194,6 +217,8 @@ def _load_view(ep: Any) -> tuple[str, View]:
     cls = ep.load()
     if not (isinstance(cls, type) and issubclass(cls, View)):
         raise TypeError(f"{cls!r} is not a View subclass")
+    if not cls.is_available():
+        raise _Skipped(f"{cls.__name__} is unavailable (optional plugin not installed)")
     if not isinstance(getattr(cls, "name", None), str) or not cls.name:
         raise TypeError(f"{cls.__name__} must define a non-empty string name")
     return cls.name, cls()
