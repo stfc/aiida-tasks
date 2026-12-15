@@ -31,6 +31,7 @@ from aiida_tasks.models import (
     NodeDescriptor,
     PlanSpec,
     ProposeResponse,
+    ReloadResponse,
     SearchTasksRequest,
     Session,
     SessionEnd,
@@ -215,6 +216,9 @@ class TasksClient:
     def stop(self, plan_id: str) -> CheckResponse:
         data = self._call("stop", plan_id=plan_id)
         return CheckResponse.model_validate(data)
+
+    def reload(self) -> ReloadResponse:
+        return ReloadResponse.model_validate(self._call("reload"))
 
     def _call(
         self,

@@ -75,6 +75,8 @@ To add or change a task over a WorkChain or CalcJob, use the `add-workchain-task
   not). A task that does not subclass `WorkChainTask` calls `workchain.apply_clean_workdir` itself.
 - Every task reports `calcjobs` in its prediction and in `quantities`. Operator limits name the other
   `Prediction.quantities` entries.
+- `role_plugins` (role -> fnmatch pattern over a code's `default_calc_job_plugin`) lets
+  `init-config --from-profile` map a profile's codes to the task's roles; it stays out of the fingerprint.
 - `usage` and `examples` document the task for clients and stay out of the fingerprint, so editing them
   needs no version bump. Each example validates against `input_model`.
 - Derived structures (a supercell) are the kernel's job, through `derive_structure` and

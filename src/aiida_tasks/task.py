@@ -121,6 +121,9 @@ class Task(ABC):
     code_roles: ClassVar[tuple[str, ...]] = ()  # role names; operator config maps role -> code
     # roles in code_roles that a target may leave unmapped; absent from BuildContext.codes then
     optional_code_roles: ClassVar[tuple[str, ...]] = ()
+    # code role -> fnmatch pattern over an AiiDA `default_calc_job_plugin`; read by profile
+    # discovery to map a profile's codes onto roles. NOT part of the fingerprint.
+    role_plugins: ClassVar[dict[str, str]] = {}
     structure_field: ClassVar[str | None] = None  # input holding a StructureInput
     supercell_field: ClassVar[str | None] = None  # input holding the supercell, if any (default
     # derive_structure reads it)

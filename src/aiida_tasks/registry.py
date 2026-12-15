@@ -11,8 +11,10 @@ given) load beside the entry points and share the same rules.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import logging
+import sys
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
@@ -43,6 +45,21 @@ class _Skipped(Exception):
     """An entry point whose class is not available here, so it is not an error."""
 
 
+def clear_entry_point_cache() -> None:
+    """Make newly installed or removed plugins visible to a running process.
+
+    Drops the import finder caches and, when AiiDA's entry-point module is already loaded, its
+    cached entry-point lists. Never imports AiiDA.
+    """
+    importlib.invalidate_caches()
+    module = sys.modules.get("aiida.plugins.entry_point")
+    for name in ("eps", "eps_select"):
+        cached = getattr(module, name, None)
+        clear = getattr(cached, "cache_clear", None)
+        if callable(clear):
+            clear()
+
+
 def entry_point_available(group: str, name: str) -> bool:
     """True iff an entry point named `name` is installed in `group`."""
     return any(ep.name == name for ep in entry_points(group=group))
@@ -66,16 +83,31 @@ class Registry:
         tasks_dir: Path | None = None,
         manifests: Iterable[Path] | None = None,
     ) -> None:
-        self.delisted: dict[str, str] = {}
-        self.skipped: dict[str, str] = {}
-        sources = list(entries if entries is not None else entry_points(group=group))
-        paths = [] if entries is not None else _manifest_paths(PACKAGED_MANIFESTS_DIR)
-        if tasks_dir is not None:
-            if tasks_dir.is_dir():
-                paths += _manifest_paths(tasks_dir)
+        self._group = group
+        self._entries = None if entries is None else list(entries)
+        self._tasks_dir = tasks_dir
+        self._manifests = [Path(path) for path in manifests or ()]
+        self._load()
+
+    def reload(self) -> None:
+        """Discover everything again: entry points (after clearing the caches), the packaged
+        manifests, `tasks_dir` and the given manifests. Fingerprints are recomputed."""
+        clear_entry_point_cache()
+        self._load()
+
+    def _load(self) -> None:
+        self.delisted = {}
+        self.skipped = {}
+        sources = list(
+            self._entries if self._entries is not None else entry_points(group=self._group)
+        )
+        paths = [] if self._entries is not None else _manifest_paths(PACKAGED_MANIFESTS_DIR)
+        if self._tasks_dir is not None:
+            if self._tasks_dir.is_dir():
+                paths += _manifest_paths(self._tasks_dir)
             else:
-                log.warning("tasks_dir %s is not a directory; loaded no manifests", tasks_dir)
-        paths += [Path(path) for path in manifests or ()]
+                log.warning("tasks_dir %s is not a directory; loaded no manifests", self._tasks_dir)
+        paths += self._manifests
         if paths:
             from aiida_tasks.tasks.declarative import manifest_entries
 
@@ -145,10 +177,20 @@ class ViewRegistry:
     def __init__(
         self, group: str = VIEW_ENTRY_POINT_GROUP, entries: Iterable[Any] | None = None
     ) -> None:
-        self.delisted: dict[str, str] = {}
-        self.skipped: dict[str, str] = {}
+        self._group = group
+        self._entries = None if entries is None else list(entries)
+        self._load()
+
+    def reload(self) -> None:
+        """Discover the views again, after clearing the entry-point caches."""
+        clear_entry_point_cache()
+        self._load()
+
+    def _load(self) -> None:
+        self.delisted = {}
+        self.skipped = {}
         self._views: dict[str, View] = _discover(
-            entries if entries is not None else entry_points(group=group),
+            self._entries if self._entries is not None else entry_points(group=self._group),
             _load_view,
             self.delisted,
             self.skipped,

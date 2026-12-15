@@ -529,6 +529,9 @@ def compile_manifest(manifest: TaskManifest) -> type[DeclarativeWorkChainTask]:
         "targets": tuple(manifest.targets),
         "code_roles": tuple(manifest.code_roles),
         "optional_code_roles": tuple(manifest.optional_code_roles),
+        "role_plugins": {
+            role: spec.plugin for role, spec in manifest.code_roles.items() if spec.plugin
+        },
         "structure_field": manifest.structure_field,
         "supercell_field": manifest.supercell_field,
         "ref_fields": dict(manifest.ref_fields),

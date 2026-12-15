@@ -192,6 +192,7 @@ class MlipTask(WorkChainTask):
     """
 
     code_roles: ClassVar[tuple[str, ...]] = (JANUS_ROLE,)
+    role_plugins: ClassVar[dict[str, str]] = {JANUS_ROLE: "mlip.*"}
     structure_field: ClassVar[str | None] = "structure"
     allowlisted_fields: ClassVar[dict[str, str]] = {"model": "model"}
     options_paths: ClassVar[dict[str, tuple[str, ...]]] = {JANUS_ROLE: ("",)}

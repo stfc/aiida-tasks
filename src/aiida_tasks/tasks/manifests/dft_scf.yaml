@@ -12,6 +12,7 @@ targets: [local]
 code_roles:
   pw:
     arg: code
+    plugin: quantumespresso.pw
 structure_field: structure
 inputs:
   mpi_procs:

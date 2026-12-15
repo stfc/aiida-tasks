@@ -346,6 +346,7 @@ class ExafsEnsembleTask(Task):
     targets: ClassVar[tuple[str, ...]] = ("local", "scarf")
     code_roles: ClassVar[tuple[str, ...]] = ("feff", "python")
     optional_code_roles: ClassVar[tuple[str, ...]] = ()
+    role_plugins: ClassVar[dict[str, str]] = {"feff": "feff.*"}
     structure_field: ClassVar[str | None] = None
     ref_fields: ClassVar[dict[str, str]] = {"trajectory": "TrajectoryData"}
     input_model: ClassVar[type[Model]] = ExafsEnsembleInputs

@@ -1,12 +1,22 @@
 import hashlib
 import logging
+import sys
+from functools import lru_cache
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+import yaml
 from pydantic import BaseModel, create_model
 
 from aiida_tasks.models import TaskError
-from aiida_tasks.registry import Registry, ViewRegistry, entry_point_available
+from aiida_tasks.registry import (
+    PACKAGED_MANIFESTS_DIR,
+    Registry,
+    ViewRegistry,
+    clear_entry_point_cache,
+    entry_point_available,
+)
 from aiida_tasks.task import Task, View
 
 _INPUTS = create_model("Inputs", n=(int, 1))
@@ -375,3 +385,93 @@ def test_installed_group_loads_the_in_repo_tasks():
     for task in reg.list():
         # An entry-point task is fingerprinted with aiida-tasks, a manifest with the plugin it runs.
         assert reg.distribution(task)[0] == declarative.get(task.id, "aiida-tasks")
+
+
+def test_role_plugins_are_not_part_of_the_fingerprint():
+    plain = _task("t.v1", 1, code_roles=("alpha",))
+    mapped = _task("t.v1", 1, code_roles=("alpha",), role_plugins={"alpha": "eng.*"})
+    assert _fingerprint_of(plain) == _fingerprint_of(mapped)
+
+
+def test_clear_entry_point_cache_clears_the_loaded_entry_point_listings(monkeypatch):
+    calls = []
+
+    @lru_cache
+    def listing():
+        calls.append(1)
+        return ()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "aiida.plugins.entry_point",
+        SimpleNamespace(eps=listing, eps_select=lru_cache(lambda: calls.append(2))),
+    )
+    listing()
+    listing()
+    assert calls == [1]
+    clear_entry_point_cache()
+    listing()
+    assert calls == [1, 1]
+
+
+def test_clear_entry_point_cache_ignores_a_missing_or_odd_module(monkeypatch):
+    monkeypatch.delitem(sys.modules, "aiida.plugins.entry_point", raising=False)
+    clear_entry_point_cache()
+    monkeypatch.setitem(sys.modules, "aiida.plugins.entry_point", SimpleNamespace(eps=object()))
+    clear_entry_point_cache()
+
+
+def _manifest(directory, name: str, **changes) -> None:
+    data = yaml.safe_load((PACKAGED_MANIFESTS_DIR / "dft_scf.yaml").read_text(encoding="utf-8"))
+    data.update(changes)
+    (directory / name).write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def test_reload_picks_up_added_edited_and_removed_manifests(tmp_path):
+    registry = Registry(entries=[], tasks_dir=tmp_path)
+    assert registry.list() == []
+    empty_hash = registry.taskset_hash
+
+    _manifest(tmp_path, "mine.yaml", id="mine.scf.v1", pins={"protocol": "balanced"})
+    assert registry.list() == []
+    registry.reload()
+    (task,) = registry.list()
+    assert task.id == "mine.scf.v1"
+    first = registry.fingerprint(task)
+    assert registry.taskset_hash != empty_hash
+
+    _manifest(tmp_path, "mine.yaml", id="mine.scf.v1", pins={"protocol": "fast"})
+    registry.reload()
+    (task,) = registry.list()
+    assert registry.fingerprint(task) != first
+
+    (tmp_path / "mine.yaml").unlink()
+    registry.reload()
+    assert registry.list() == []
+    assert registry.taskset_hash == empty_hash
+
+
+def test_reload_recomputes_delisted_and_skipped():
+    flaky = _EntryPoint("flaky", error=ImportError("gone"))
+    gated = _task("gated.v1", 1, is_available=classmethod(lambda cls: False))
+    registry = Registry(entries=[flaky, _EntryPoint("gated", gated)])
+    assert set(registry.delisted) == {"flaky"}
+    assert set(registry.skipped) == {"gated"}
+
+    flaky._error = None
+    flaky._target = _task("flaky.v1", 1)
+    registry.reload()
+    assert registry.delisted == {}
+    assert [task.id for task in registry.list()] == ["flaky.v1"]
+    assert set(registry.skipped) == {"gated"}
+
+
+def test_view_registry_reload_discovers_again():
+    flaky = _EntryPoint("flaky", error=ImportError("gone"))
+    registry = ViewRegistry(entries=[flaky, _EntryPoint("ok", _view("ok"))])
+    assert set(registry.delisted) == {"flaky"}
+    flaky._error = None
+    flaky._target = _view("flaky")
+    registry.reload()
+    assert registry.delisted == {}
+    assert [view.name for view in registry.list()] == ["flaky", "ok"]

@@ -215,6 +215,16 @@ class Execution:
         self._environment = environment
         self._environment_uuid: str | None = None
 
+    @property
+    def environment(self) -> dict[str, Any] | None:
+        return self._environment
+
+    @environment.setter
+    def environment(self, record: dict[str, Any] | None) -> None:
+        """Replace the environment record; its node is stored again at the next submission."""
+        self._environment = record
+        self._environment_uuid = None
+
     # ---- the Execution protocol (api.py) -----------------------------------------------
 
     def advance(self, plan_id: str) -> None:

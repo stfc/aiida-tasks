@@ -44,7 +44,7 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     tokens = load_tokens(settings)
     registry = Registry(tasks_dir=settings.tasks_dir)
     policy = Policy.load(settings.policy_path)
-    _check_policy_targets(policy, settings)
+    policy.check_targets(settings.targets)
     for problem in policy.problems(registry):
         log.warning("policy: %s", problem)
     settings.plan_db.parent.mkdir(parents=True, exist_ok=True)
@@ -64,16 +64,6 @@ def build_service(settings: Settings) -> tuple[AiidaTasks, Any, Reconciler]:
     )
     reconciler = Reconciler(api, interval_seconds=RECONCILE_INTERVAL_S)
     return api, app, reconciler
-
-
-def _check_policy_targets(policy: Policy, settings: Settings) -> None:
-    for key, entry in policy.tasks.items():
-        for name in {*entry.targets, entry.default_target}:
-            if name not in settings.targets:
-                raise ValueError(
-                    f"policy entry {key!r} names target {name!r}, which is not in the "
-                    f"operator config (targets: {sorted(settings.targets)})"
-                )
 
 
 def assemble_app(

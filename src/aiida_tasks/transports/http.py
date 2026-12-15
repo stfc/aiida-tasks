@@ -46,6 +46,7 @@ from aiida_tasks.models import (
     PlanSpec,
     PlanState,
     ProposeResponse,
+    ReloadResponse,
     SearchTasksRequest,
     Session,
     SessionEnd,
@@ -132,7 +133,7 @@ def create_app(
                         Issue(
                             code="forbidden",
                             message=f"the {principal.role} token cannot perform this operation",
-                            hint="approve, continue and stop need the approver token",
+                            hint="approve, continue, stop and reload need the approver token",
                         )
                     ],
                     status=403,
@@ -326,6 +327,10 @@ def create_app(
     @route("stop", response_model=CheckResponse)
     def stop(plan_id: str) -> CheckResponse:
         return core.stop(plan_id)
+
+    @route("reload", response_model=ReloadResponse)
+    def reload() -> ReloadResponse:
+        return core.reload()
 
     return app
 

@@ -1,8 +1,9 @@
 """`aiida-tasks` command line. Agent and approver commands call the HTTP API through `TasksClient`.
 
 `serve`, `token`, `approver-token`, `init-config`, `compute`, `doctor`, `openapi`, `skill` and `mcp`
-run in this process. `approve`, `continue` and `stop` read the approver token from a terminal prompt
-and refuse to run without one; `approve` and `continue` then ask for the approver's name.
+run in this process. `approve`, `continue`, `stop` and `reload` read the approver token from a
+terminal prompt and refuse to run without one; `approve` and `continue` then ask for the approver's
+name.
 `approver-token` prints a token and refuses unless stdout is a terminal. Output is
 JSON on stdout for scripts (`--pretty` indents it; `doctor --pretty` prints a table). Errors are
 JSON on stderr with exit code 1.
@@ -15,7 +16,9 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, get_args
 
@@ -128,12 +131,39 @@ def serve(
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(name)s: %(message)s")
     logging.getLogger("aiida_tasks").setLevel(logging.INFO)
 
-    _api, app, reconciler = build_service(settings)
+    api, app, reconciler = build_service(settings)
     reconciler.start()
+    previous = _install_reload_handler(api)
     try:
         uvicorn.run(app, host=host, port=port, ssl_certfile=tls_certfile, ssl_keyfile=tls_keyfile)
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGHUP, previous)
         reconciler.stop()
+
+
+def _install_reload_handler(api: Any) -> Any:
+    """Reload the tasks and policy on SIGHUP, off the signal handler's thread. Returns the previous
+    handler to restore, or None where there is no SIGHUP or handlers cannot be set here."""
+    if not hasattr(signal, "SIGHUP"):
+        return None
+
+    def reload_now() -> None:
+        try:
+            response = api.reload()
+        except Exception:
+            log.exception("reload on SIGHUP failed; keeping the loaded tasks and policy")
+        else:
+            log.info("reloaded on SIGHUP: %d task version(s)", len(response.loaded))
+
+    def on_sighup(signum: int, frame: Any) -> None:
+        threading.Thread(target=reload_now, name="aiida-tasks-reload", daemon=True).start()
+
+    try:
+        previous = signal.signal(signal.SIGHUP, on_sighup)
+    except ValueError:
+        return None
+    return signal.SIG_DFL if previous is None else previous
 
 
 @main.command()
@@ -451,6 +481,18 @@ def stop(ctx: click.Context, plan_id: str) -> None:
 
 @main.command()
 @click.pass_context
+def reload(ctx: click.Context) -> None:
+    """Reload tasks, views and the policy in the running service (prompts for the approver token).
+
+    Picks up a newly installed plugin, an edited task manifest in tasks_dir and an edited policy
+    file. A plan that was approved for a task that has since changed pauses at its next advance.
+    The operator config is not re-read. `kill -HUP <pid>` on the service does the same.
+    """
+    _run(ctx, "approver", lambda client: client.reload())
+
+
+@main.command()
+@click.pass_context
 def mcp(ctx: click.Context) -> None:
     """Serve the agent tools over stdio, proxying to the HTTP API with the agent token."""
     from aiida_tasks.transports.mcp import mcp_stdio_main
@@ -521,29 +563,63 @@ def approver_token(config_file: str | None) -> None:
     show_default=True,
 )
 @click.option("--force", is_flag=True, help="Overwrite an existing config.yaml and policy.yaml.")
+@click.option(
+    "--from-profile",
+    "from_profile",
+    is_flag=False,
+    flag_value="",
+    default=None,
+    metavar="[PROFILE]",
+    help="Inspect an existing AiiDA profile (default profile when omitted) and generate "
+    "config.yaml and policy.yaml from its computers and codes.",
+)
 @click.pass_context
-def init_config(ctx: click.Context, config_dir: str, force: bool) -> None:
+def init_config(
+    ctx: click.Context, config_dir: str, force: bool, from_profile: str | None
+) -> None:
     """Write config.yaml and policy.yaml into a directory, and create a missing agent token file.
 
     The config carries a placeholder approver hash; set a real one with `approver-token`.
+    With --from-profile the targets and the enabled tasks come from the profile's computers and
+    codes instead of the example presets.
     """
     base = Path(config_dir).expanduser().absolute()
-    base.mkdir(parents=True, exist_ok=True)
     config_path = base / "config.yaml"
     policy_path = base / "policy.yaml"
+    discovery = None
+    if from_profile is None:
+        config_text = _config_text(base, os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE)
+        policy_text = _preset_text("policy.example.yaml")
+    else:
+        from aiida_tasks.discover import discover_profile, render_config_yaml, render_policy_yaml
+
+        try:
+            discovery = discover_profile(from_profile or None)
+        except Exception as exc:
+            raise click.ClickException(str(exc)) from exc
+        config_text = render_config_yaml(discovery, base)
+        policy_text = render_policy_yaml(discovery)
+    base.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
     if force or not config_path.exists():
-        config_path.write_text(_config_text(base, os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE))
+        config_path.write_text(config_text)
         written.append(str(config_path))
     if force or not policy_path.exists():
-        policy_path.write_text(_preset_text("policy.example.yaml"))
+        policy_path.write_text(policy_text)
         written.append(str(policy_path))
     settings = load_settings(config_path)
     agent = {
         "path": str(settings.agent_token_file),
         "created": _write_token_file(settings.agent_token_file),
     }
-    _emit(ctx, {"config": str(config_path), "written": written, "tokens": {"agent": agent}})
+    payload: dict[str, Any] = {
+        "config": str(config_path),
+        "written": written,
+        "tokens": {"agent": agent},
+    }
+    if discovery is not None:
+        payload["discovery"] = discovery.summary()
+    _emit(ctx, payload)
 
 
 @main.group()

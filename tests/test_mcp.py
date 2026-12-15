@@ -414,7 +414,7 @@ def test_no_approver_operation_is_a_tool():
     names = {tool.name for tool in _list_tools()}
     approver_names = {op.name for op in approver_ops()}
     assert not names & approver_names
-    assert not names & {"approve", "continue", "stop", "continue_"}
+    assert not names & {"approve", "continue", "stop", "continue_", "reload"}
 
 
 def test_schemas_carry_no_credential_argument():
